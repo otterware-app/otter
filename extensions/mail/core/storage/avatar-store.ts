@@ -85,13 +85,13 @@ const fromPeopleApi = Effect.fnUntraced(function* (accountId: string, email: str
     `https://people.googleapis.com/v1/otherContacts:search?query=${query}&${readMask}`,
   ];
   for (const endpoint of endpoints) {
-    const results = yield* attempt(async () => {
+    const results = yield* attempt(async (signal) => {
       const response = await fetch(endpoint, {
         headers,
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        signal,
       });
       return response.ok ? (people.parse(await response.json()).results ?? []) : [];
-    });
+    }).pipe(Effect.timeout(FETCH_TIMEOUT_MS));
     const photo = photoFromPeopleResults(results, email);
     if (!photo) continue;
     const dataUrl = yield* fetchImage(photo.includes("=") ? photo : `${photo}=s128`);

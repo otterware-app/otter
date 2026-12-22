@@ -14,7 +14,7 @@ import {
 import * as store from "@otter/extension-mail/core/storage/mail-store";
 import {
   listSchedules,
-  processSchedules,
+  processDue,
   scheduleSend,
 } from "@otter/extension-mail/core/sync/mail-schedule";
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -48,7 +48,7 @@ async function open(preferences: Record<string, string> = {}) {
   const close = vi.fn();
   const watch = vi.fn((_id: string, _change: () => void) => close);
   gmailProvider.watch = watch;
-  const sync = vi.spyOn(gmailProvider, "sync").mockResolvedValue();
+  const sync = vi.spyOn(gmailProvider, "sync").mockReturnValue(Effect.void);
   const send = vi.spyOn(gmailProvider, "send").mockReturnValue(Effect.succeed({}));
   vi.spyOn(gmailProvider, "needsBackfill").mockReturnValue(false);
   vi.spyOn(gmailProvider.signatures!, "get").mockReturnValue(Effect.succeed(""));
@@ -232,7 +232,7 @@ it.each(["calendar", "mail"] as const)(
         services: ["mail", "calendar"],
       });
       db.exec("UPDATE mail_schedule SET dueAt=0");
-      await processSchedules();
+      await Effect.runPromise(processDue);
       expect(send).not.toHaveBeenCalled();
       expect(getEvent(accountId, "primary", "event")).toBeFalsy();
     } finally {
@@ -442,12 +442,12 @@ it("leaves due local schedules pending while Mail or its resource is off", async
   await Effect.runPromise(scheduleSend(accountId, mail, Date.now() + 60_000));
   await mailbox(true);
   db.exec("UPDATE mail_schedule SET dueAt=0");
-  await processSchedules();
+  await Effect.runPromise(processDue);
   expect(send).not.toHaveBeenCalled();
   expect(await backend.invoke("gmail:listSchedules")).toEqual([]);
   await packages({ "extension:mail": false });
   await mailbox(false);
-  await processSchedules();
+  await Effect.runPromise(processDue);
   expect(send).not.toHaveBeenCalled();
   expect(listSchedules()).toMatchObject([{ state: "pending" }]);
   await packages({});
@@ -471,7 +471,7 @@ it.each(["manual", "resume"])(
     );
     await Effect.runPromise(scheduleSend(accountId, mail, Date.now() + 60_000));
     db.exec("UPDATE mail_schedule SET dueAt=0");
-    const pending = source === "manual" ? processSchedules() : undefined;
+    const pending = source === "manual" ? Effect.runPromise(processDue) : undefined;
     if (!pending) for (const resume of resumes) resume();
     await started.promise;
     try {

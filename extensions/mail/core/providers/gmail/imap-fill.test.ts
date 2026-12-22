@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 import type { SyncContext } from "../provider.ts";
 import { fillOverImap } from "./imap-fill.ts";
@@ -27,11 +28,13 @@ vi.mock("../../protocols/index.ts", async (original) => ({
 }));
 
 it("gives mail the label a user named after a built-in property", async () => {
-  await fillOverImap("me@gmail.test", {
-    update() {},
-    bumpRevision() {},
-    assertActive() {},
-    newMail: async () => {},
-  } satisfies SyncContext);
+  await Effect.runPromise(
+    fillOverImap("me@gmail.test", {
+      update() {},
+      bumpRevision() {},
+      assertActive() {},
+      newMail: () => Effect.void,
+    } satisfies SyncContext),
+  );
   expect(state.rows.map((row) => row.labelIds)).toEqual([["INBOX", "Label_1"]]);
 });

@@ -1,3 +1,7 @@
+import * as Effect from "effect/Effect";
+import { evaluate } from "@otter/runtime/effects";
+import * as Result from "effect/Result";
+import { mailActivity } from "../../activity.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import { logger } from "@otter/runtime/logger";
 import { platform } from "@otter/runtime/platform";
@@ -17,8 +21,25 @@ import { fillOverImap } from "./imap-fill.ts";
 import { listLabelNames, listLabels } from "./labels.ts";
 import { listAllIds, listMessageIdsPage } from "./listing.ts";
 import { fetchMessagesForIds, fetchMetadataForIds } from "./messages.ts";
-import { inCallersLane } from "./quota.ts";
-import { gmailPages } from "./request.ts";
+const forEachPage = Effect.fnUntraced(function* <A extends { nextPageToken?: string | null }>(
+  accountId: string,
+  read: (token?: string) => Effect.Effect<A, Error>,
+  visit: (page: A) => Effect.Effect<void, Error>,
+  token?: string,
+) {
+  const active = evaluate(mailActivity(accountId).assertActive);
+  const seen = new Set<string>();
+  do {
+    yield* active;
+    if (token) seen.add(token);
+    const page = yield* read(token);
+    yield* active;
+    token = page.nextPageToken ?? undefined;
+    if (token && seen.has(token))
+      return yield* Effect.fail(new Error("Gmail repeated a page token."));
+    yield* visit(page);
+  } while (token);
+});
 
 // Kept in kv, so a backfill survives quitting and picks up where it stopped.
 const seedKey = (accountId: string) => `fullSyncSeed:${accountId}`;
@@ -28,24 +49,27 @@ const replayKey = (accountId: string) => `replayFrom:${accountId}`;
 const spamTrashKey = (accountId: string) => `spamTrashBackfilled:${accountId}`;
 const lastRefresh = mailboxState(() => ({ labelsAt: 0, labelsDirty: true, draftsAt: 0 }));
 
-export async function syncGmail(accountId: string, ctx: SyncContext): Promise<void> {
+export const syncGmail = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   ctx.update({ phase: "incremental" });
   let historyId = store.getSyncState(accountId).historyId;
   if (!historyId) {
     // A new mailbox. Labels first — the sidebar and message chips depend on
     // them; then the feed starts now, and a backfill lists what came before.
     ctx.update({ phase: "labels" });
-    if (await refreshLabels(accountId, true, ctx)) ctx.bumpRevision();
-    historyId = await startFeed(accountId, ctx);
+    if (yield* refreshLabels(accountId, true, ctx)) ctx.bumpRevision();
+    historyId = yield* startFeed(accountId, ctx);
   }
 
-  const delta = await incrementalSync(accountId, historyId, ctx);
-  ctx.assertActive();
-  if (await refreshLabels(accountId, delta.changed, ctx)) ctx.bumpRevision();
-  await ctx.newMail(delta.added);
-  ctx.assertActive();
-  await learnDraftIds(accountId, delta.changed, ctx);
-}
+  const delta = yield* incrementalSync(accountId, historyId, ctx);
+  yield* evaluate(ctx.assertActive);
+  if (yield* refreshLabels(accountId, delta.changed, ctx)) ctx.bumpRevision();
+  yield* ctx.newMail(delta.added);
+  yield* evaluate(ctx.assertActive);
+  yield* learnDraftIds(accountId, delta.changed, ctx);
+});
 
 export function needsBackfill(accountId: string): boolean {
   return (
@@ -55,22 +79,29 @@ export function needsBackfill(accountId: string): boolean {
   );
 }
 
-export async function backfillGmail(accountId: string, ctx: SyncContext): Promise<void> {
+export const backfillGmail = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   // The feed starts first (syncGmail), so nothing is missed meanwhile.
   if (!store.getSyncState(accountId).historyId) return;
-  if (store.getKv(refreshKey(accountId)) === "1") await refreshMailbox(accountId, ctx);
-  else if (!store.getSyncState(accountId).fullSyncDone) await fillMailbox(accountId, ctx);
-  ctx.assertActive();
-  if (store.getKv(spamTrashKey(accountId)) !== "1") await backfillSpamTrash(accountId, ctx);
-}
+  if (store.getKv(refreshKey(accountId)) === "1") yield* refreshMailbox(accountId, ctx);
+  else if (!store.getSyncState(accountId).fullSyncDone) yield* fillMailbox(accountId, ctx);
+  yield* evaluate(ctx.assertActive);
+  if (store.getKv(spamTrashKey(accountId)) !== "1") yield* backfillSpamTrash(accountId, ctx);
+});
 
-async function startFeed(accountId: string, ctx: SyncContext): Promise<string> {
-  const seed = (await getProfile(accountId)).historyId;
-  if (!seed) throw new Error("Gmail didn't say where the mailbox's history starts.");
-  ctx.assertActive();
+const startFeed = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<string, Error> {
+  const seed = (yield* getProfile(accountId)).historyId;
+  if (!seed)
+    return yield* Effect.fail(new Error("Gmail didn't say where the mailbox's history starts."));
+  yield* evaluate(ctx.assertActive);
   store.setSyncCheckpoint(accountId, { historyId: seed }, { [seedKey(accountId)]: seed });
   return seed;
-}
+});
 
 function finishBackfill(accountId: string): void {
   const seed = store.getKv(seedKey(accountId));
@@ -95,12 +126,12 @@ const WRITE_BATCH = 25;
  * `new`: mail the labels' counts don't have yet, which moves them. A backfill's are in the
  * server's counts already.
  */
-async function fetchAndStore(
+const fetchAndStore = Effect.fnUntraced(function* (
   accountId: string,
   ids: string[],
   ctx: SyncContext,
   mail: "new" | "uncached",
-): Promise<MessageSummary[]> {
+): Effect.fn.Return<MessageSummary[], Error> {
   const uncached = <T extends MessageSummary>(fetched: T[]): T[] => {
     if (mail === "new") return fetched;
     const unknown = new Set(
@@ -112,51 +143,51 @@ async function fetchAndStore(
     return fetched.filter((m) => unknown.has(m.id));
   };
   const counted = mail === "new";
-  const write = async <T extends MessageSummary>(
+  const write = Effect.fnUntraced(function* <T extends MessageSummary>(
     fetched: T[],
     upsert: (accountId: string, messages: T[], opts: { counted: boolean }) => void,
-  ) => {
-    ctx.assertActive();
+  ) {
+    yield* evaluate(ctx.assertActive);
     for (let i = 0; i < fetched.length; i += WRITE_BATCH) {
-      if (i > 0) {
-        await yieldThread();
+      if (i > 0) yield* Effect.promise(yieldThread);
+      yield* evaluate(() => {
         ctx.assertActive();
-      }
-      upsert(accountId, uncached(fetched.slice(i, i + WRITE_BATCH)), { counted });
+        upsert(accountId, uncached(fetched.slice(i, i + WRITE_BATCH)), { counted });
+      });
     }
     return fetched;
-  };
+  });
   return platform().offlineDownloads
-    ? write(await inCallersLane(fetchMessagesForIds(accountId, ids)), store.upsertMessageDetails)
-    : write(await inCallersLane(fetchMetadataForIds(accountId, ids)), store.upsertMessages);
-}
+    ? yield* write(yield* fetchMessagesForIds(accountId, ids), store.upsertMessageDetails)
+    : yield* write(yield* fetchMetadataForIds(accountId, ids), store.upsertMessages);
+});
 
 const LABEL_DETAIL_MIN_GAP_MS = 60_000;
 const LABEL_DETAIL_MAX_AGE_MS = 10 * 60_000;
 
-async function refreshLabels(
+const refreshLabels = Effect.fnUntraced(function* (
   accountId: string,
   mailChanged: boolean,
   ctx: SyncContext,
-): Promise<boolean> {
+): Effect.fn.Return<boolean, Error> {
   const state = lastRefresh(mailboxSession(accountId));
   if (mailChanged) state.labelsDirty = true;
   const age = Date.now() - state.labelsAt;
   let due = age > LABEL_DETAIL_MAX_AGE_MS || (state.labelsDirty && age > LABEL_DETAIL_MIN_GAP_MS);
   if (!due) {
-    const names = await inCallersLane(listLabelNames(accountId, "sync"));
-    ctx.assertActive();
+    const names = yield* listLabelNames(accountId);
+    yield* evaluate(ctx.assertActive);
     const cached = new Map(store.getLabels(accountId).map((l) => [l.id, l.name]));
     due = names.length !== cached.size || names.some((l) => cached.get(l.id) !== l.name);
   }
   if (!due) return false;
-  const labels = await inCallersLane(listLabels(accountId, "sync"));
-  ctx.assertActive();
+  const labels = yield* listLabels(accountId);
+  yield* evaluate(ctx.assertActive);
   store.upsertLabels(accountId, labels);
   state.labelsAt = Date.now();
   state.labelsDirty = false;
   return true;
-}
+});
 
 const META_CHUNK = 100;
 
@@ -170,133 +201,152 @@ const META_CHUNK = 100;
  * Resumable: the page cursor is kept after every page, so a failure (rate
  * limits, sleep, quit) continues where it stopped instead of starting over.
  */
-async function fillMailbox(accountId: string, ctx: SyncContext): Promise<void> {
+const fillMailbox = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   if (platform().kind === "desktop") {
-    try {
-      await fillOverImap(accountId, ctx);
-      ctx.assertActive();
-      await fillCategories(accountId, ctx);
-      ctx.assertActive();
-      finishBackfill(accountId);
-      store.setKv(spamTrashKey(accountId), "1");
-      return;
-    } catch (err) {
-      if (err instanceof SyncCancelled) throw err;
-      ctx.assertActive();
-      logger.info("mail-sync", `filling ${accountId} through the API: ${describeError(err)}`);
-    }
+    const result = yield* Effect.result(
+      Effect.gen(function* () {
+        yield* fillOverImap(accountId, ctx);
+        yield* evaluate(ctx.assertActive);
+        yield* fillCategories(accountId, ctx);
+        yield* evaluate(() => {
+          ctx.assertActive();
+          finishBackfill(accountId);
+          store.setKv(spamTrashKey(accountId), "1");
+        });
+      }),
+    );
+    if (Result.isSuccess(result)) return;
+    if (result.failure instanceof SyncCancelled) return yield* Effect.fail(result.failure);
+    yield* evaluate(ctx.assertActive);
+    logger.info(
+      "mail-sync",
+      `filling ${accountId} through the API: ${describeError(result.failure)}`,
+    );
   }
 
-  let total: number | null = null;
-  try {
-    total = (await getProfile(accountId)).messagesTotal || null;
-  } catch (error) {
-    if (error instanceof SyncCancelled) throw error;
-  }
-  ctx.assertActive();
+  const profile = yield* Effect.result(getProfile(accountId));
+  if (Result.isFailure(profile) && profile.failure instanceof SyncCancelled)
+    return yield* Effect.fail(profile.failure);
+  const total = Result.isSuccess(profile) ? profile.success.messagesTotal || null : null;
+  yield* evaluate(ctx.assertActive);
   const resume = store.getKv(cursorKey(accountId)) || undefined;
   let synced = store.countAllMessages(accountId);
   ctx.update({ phase: "full", synced, total });
   if (resume) logger.info("mail-sync", `full sync resuming for ${accountId} at ${synced}`);
 
-  const inbox = await inCallersLane(
-    listMessageIdsPage(accountId, { labelIds: ["INBOX"], maxResults: 500, spamTrash: false }),
-  );
-  ctx.assertActive();
+  const inbox = yield* listMessageIdsPage(accountId, {
+    labelIds: ["INBOX"],
+    maxResults: 500,
+    spamTrash: false,
+  });
+  yield* evaluate(ctx.assertActive);
   const inboxFresh = store.filterUnknownIds(accountId, inbox.ids);
   for (let i = 0; i < inboxFresh.length; i += META_CHUNK) {
-    synced += (await fetchAndStore(accountId, inboxFresh.slice(i, i + META_CHUNK), ctx, "uncached"))
-      .length;
+    synced += (yield* fetchAndStore(
+      accountId,
+      inboxFresh.slice(i, i + META_CHUNK),
+      ctx,
+      "uncached",
+    )).length;
     ctx.update({ synced });
     ctx.bumpRevision();
   }
 
-  const pages = gmailPages(
+  yield* forEachPage(
     accountId,
-    async (pageToken) => {
-      try {
-        return await inCallersLane(listMessageIdsPage(accountId, { pageToken, spamTrash: false }));
-      } catch (err) {
-        if (
-          !resume ||
-          pageToken !== resume ||
-          !(err instanceof GmailApiError) ||
-          err.status !== 400
-        )
-          throw err;
-        ctx.assertActive();
-        store.setKv(cursorKey(accountId), "");
-        return inCallersLane(listMessageIdsPage(accountId, { spamTrash: false }));
-      }
-    },
+    (pageToken) =>
+      listMessageIdsPage(accountId, { pageToken, spamTrash: false }).pipe(
+        Effect.catchIf(
+          (err) =>
+            !!resume && pageToken === resume && err instanceof GmailApiError && err.status === 400,
+          () =>
+            Effect.gen(function* () {
+              yield* evaluate(ctx.assertActive);
+              yield* evaluate(() => store.setKv(cursorKey(accountId), ""));
+              return yield* listMessageIdsPage(accountId, { spamTrash: false });
+            }),
+        ),
+      ),
+    (page) =>
+      Effect.gen(function* () {
+        yield* evaluate(ctx.assertActive);
+        if (total === null && page.resultSizeEstimate)
+          ctx.update({ total: page.resultSizeEstimate });
+
+        const fresh = store.filterUnknownIds(accountId, page.ids);
+        for (let i = 0; i < fresh.length; i += META_CHUNK) {
+          synced += (yield* fetchAndStore(
+            accountId,
+            fresh.slice(i, i + META_CHUNK),
+            ctx,
+            "uncached",
+          )).length;
+          ctx.update({ synced });
+          ctx.bumpRevision();
+        }
+
+        yield* evaluate(ctx.assertActive);
+        store.setKv(cursorKey(accountId), page.nextPageToken ?? "");
+      }),
     resume,
   );
-  for await (const page of pages) {
-    ctx.assertActive();
-    if (total === null && page.resultSizeEstimate) ctx.update({ total: page.resultSizeEstimate });
 
-    const fresh = store.filterUnknownIds(accountId, page.ids);
-    for (let i = 0; i < fresh.length; i += META_CHUNK) {
-      synced += (await fetchAndStore(accountId, fresh.slice(i, i + META_CHUNK), ctx, "uncached"))
-        .length;
-      ctx.update({ synced });
-      ctx.bumpRevision();
-    }
-
-    ctx.assertActive();
-    store.setKv(cursorKey(accountId), page.nextPageToken ?? "");
-  }
-
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   finishBackfill(accountId);
-}
+});
 
-async function applyChanges(
+const applyChanges = Effect.fnUntraced(function* (
   accountId: string,
   changes: Iterable<store.HistoryOp[]>,
   ctx: SyncContext,
   { counted = true } = {},
-): Promise<string[]> {
+): Effect.fn.Return<string[], Error> {
   const unknown = new Set<string>();
   let batch: store.HistoryOp[] = [];
   let rows = 0;
-  const write = () => {
+  const write = evaluate(() => {
     ctx.assertActive();
     for (const op of batch) if (op.kind === "deleted") unknown.delete(op.id);
     for (const id of store.applyHistoryChanges(accountId, batch, { counted, keepPending: true })
       .unknownIds) {
       unknown.add(id);
     }
-  };
+  });
   for (const ops of changes) {
     if (rows === WRITE_BATCH) {
-      write();
-      await yieldThread();
+      yield* write;
+      yield* Effect.promise(yieldThread);
       batch = [];
       rows = 0;
     }
     for (const op of ops) batch.push(op);
     rows++;
   }
-  if (rows) write();
+  if (rows) yield* write;
   return [...unknown];
-}
+});
 
-async function fillCategories(accountId: string, ctx: SyncContext): Promise<void> {
+const fillCategories = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   for (const label of store.getLabels(accountId)) {
     if (!label.id.startsWith("CATEGORY_")) continue;
-    const ids = await inCallersLane(listAllIds(accountId, label.id));
-    await applyChanges(
+    const ids = yield* listAllIds(accountId, label.id);
+    yield* applyChanges(
       accountId,
       ids.map((id) => [{ kind: "labelsAdded", id, labelIds: [label.id] }]),
       ctx,
       { counted: false },
     );
-    ctx.assertActive();
-    store.recountLabels(accountId, [label.id]);
+    yield* evaluate(ctx.assertActive);
+    yield* evaluate(() => store.recountLabels(accountId, [label.id]));
   }
   ctx.bumpRevision();
-}
+});
 
 /**
  * After the history feed expired, Gmail can't say what changed while we were
@@ -306,21 +356,24 @@ async function fillCategories(accountId: string, ctx: SyncContext): Promise<void
  * listed, mail Gmail no longer has is dropped, and what the cache lacks is
  * fetched.
  */
-async function refreshMailbox(accountId: string, ctx: SyncContext): Promise<void> {
+const refreshMailbox = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   logger.info("mail-sync", `comparing ${accountId} with Gmail's listings`);
   ctx.update({ phase: "full", synced: 0, total: null });
   // What the cache held before listing; rows written after are the feed's,
   // newer than the listing.
   const cached = store.getAllMessageLabels(accountId);
-  const all = await inCallersLane(listAllIds(accountId));
+  const all = yield* listAllIds(accountId);
   ctx.update({ total: all.length });
   const listed = new Set(all);
   const members = new Map<string, Set<string>>();
   for (const label of store.getLabels(accountId)) {
-    members.set(label.id, new Set(await inCallersLane(listAllIds(accountId, label.id))));
+    members.set(label.id, new Set(yield* listAllIds(accountId, label.id)));
   }
 
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   const changes: store.HistoryOp[][] = [];
   for (const [id, labelIds] of cached) {
     if (!listed.has(id)) {
@@ -339,7 +392,7 @@ async function refreshMailbox(accountId: string, ctx: SyncContext): Promise<void
     if (ops.length) changes.push(ops);
   }
   // Gmail's counts were read before this listing: the cache's labels decide them.
-  await applyChanges(accountId, changes, ctx, { counted: false });
+  yield* applyChanges(accountId, changes, ctx, { counted: false });
   if (changes.length > 0) {
     const touched = new Set<string>();
     for (const ops of changes) {
@@ -348,7 +401,7 @@ async function refreshMailbox(accountId: string, ctx: SyncContext): Promise<void
         if (op.kind !== "deleted") for (const label of op.labelIds) touched.add(label);
       }
     }
-    ctx.assertActive();
+    yield* evaluate(ctx.assertActive);
     store.recountLabels(accountId, [...touched]);
     ctx.bumpRevision();
   }
@@ -358,15 +411,15 @@ async function refreshMailbox(accountId: string, ctx: SyncContext): Promise<void
   let synced = all.length - missing.length;
   ctx.update({ synced });
   for (let i = 0; i < missing.length; i += META_CHUNK) {
-    synced += (await fetchAndStore(accountId, missing.slice(i, i + META_CHUNK), ctx, "uncached"))
+    synced += (yield* fetchAndStore(accountId, missing.slice(i, i + META_CHUNK), ctx, "uncached"))
       .length;
     ctx.update({ synced });
     ctx.bumpRevision();
   }
 
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   finishBackfill(accountId);
-}
+});
 
 const DRAFT_CHECK_MAX_AGE_MS = 10 * 60_000;
 
@@ -377,73 +430,85 @@ const DRAFT_CHECK_MAX_AGE_MS = 10 * 60_000;
  * elsewhere) would otherwise linger in Drafts and its count. Runs when the
  * history feed reported changes (drafts show up there) or every 10 minutes.
  */
-async function learnDraftIds(
+const learnDraftIds = Effect.fnUntraced(function* (
   accountId: string,
   mailChanged: boolean,
   ctx: SyncContext,
-): Promise<void> {
+): Effect.fn.Return<void, Error> {
   const state = lastRefresh(mailboxSession(accountId));
   const recent = Date.now() - state.draftsAt < DRAFT_CHECK_MAX_AGE_MS;
   if (!mailChanged && recent) return;
   const local = store.getMessageIdsForLabel(accountId, "DRAFT");
   if (!local.length && (recent || !store.getSyncState(accountId).fullSyncDone)) return;
-  try {
-    const listedAt = Date.now();
-    const { drafts, complete } = await inCallersLane(listDraftIds(accountId));
-    ctx.assertActive();
-    state.draftsAt = listedAt;
-    if (store.getSyncState(accountId).fullSyncDone) {
-      const missing = store.filterUnknownIds(
-        accountId,
-        drafts.map((d) => d.messageId),
-      );
-      if (missing.length) {
-        await fetchAndStore(accountId, missing, ctx, "uncached");
+  const result = yield* Effect.result(
+    Effect.gen(function* () {
+      const listedAt = Date.now();
+      const { drafts, complete } = yield* listDraftIds(accountId);
+      yield* evaluate(ctx.assertActive);
+      state.draftsAt = listedAt;
+      if (store.getSyncState(accountId).fullSyncDone) {
+        const missing = store.filterUnknownIds(
+          accountId,
+          drafts.map((d) => d.messageId),
+        );
+        if (missing.length) {
+          yield* fetchAndStore(accountId, missing, ctx, "uncached");
+          yield* evaluate(ctx.assertActive);
+          ctx.bumpRevision();
+        }
+      }
+      yield* evaluate(() => {
         ctx.assertActive();
-        ctx.bumpRevision();
-      }
-    }
-    for (const d of drafts) store.setDraftId(accountId, d.messageId, d.draftId);
-    if (complete) {
-      const current = new Set(drafts.map((d) => d.messageId));
-      const stale = store
-        .getMessageDates(accountId, local)
-        .filter((m) => !current.has(m.id) && m.date < listedAt - 60_000)
-        .map((m) => m.id);
-      for (const id of stale) {
-        const labels = store.getMessageLabelIds(accountId, id);
-        if (labels?.includes("DRAFT") && !labels.includes("TRASH") && !labels.includes("SPAM"))
-          store.deleteMessage(accountId, id);
-      }
-      if (stale.length > 0) {
-        logger.info("mail-sync", `removed ${stale.length} stale draft rows`);
-        ctx.bumpRevision();
-      }
-    }
-  } catch (err) {
-    if (err instanceof SyncCancelled) throw err;
+        for (const d of drafts) store.setDraftId(accountId, d.messageId, d.draftId);
+        if (complete) {
+          const current = new Set(drafts.map((d) => d.messageId));
+          const stale = store
+            .getMessageDates(accountId, local)
+            .filter((m) => !current.has(m.id) && m.date < listedAt - 60_000)
+            .map((m) => m.id);
+          for (const id of stale) {
+            const labels = store.getMessageLabelIds(accountId, id);
+            if (labels?.includes("DRAFT") && !labels.includes("TRASH") && !labels.includes("SPAM"))
+              store.deleteMessage(accountId, id);
+          }
+          if (stale.length > 0) {
+            logger.info("mail-sync", `removed ${stale.length} stale draft rows`);
+            ctx.bumpRevision();
+          }
+        }
+      });
+    }),
+  );
+  if (Result.isFailure(result)) {
+    const err = result.failure;
+    if (err instanceof SyncCancelled) return yield* Effect.fail(err);
     logger.info("mail-sync", `draft id refresh skipped: ${describeError(err)}`);
   }
-}
+});
 
-async function backfillSpamTrash(accountId: string, ctx: SyncContext): Promise<void> {
+const backfillSpamTrash = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   for (const labelId of ["SPAM", "TRASH"]) {
-    const pages = gmailPages(accountId, (pageToken) =>
-      inCallersLane(listMessageIdsPage(accountId, { pageToken, labelIds: [labelId] })),
+    yield* forEachPage(
+      accountId,
+      (pageToken) => listMessageIdsPage(accountId, { pageToken, labelIds: [labelId] }),
+      (page) =>
+        Effect.gen(function* () {
+          yield* evaluate(ctx.assertActive);
+          const fresh = store.filterUnknownIds(accountId, page.ids);
+          if (fresh.length > 0) {
+            yield* fetchAndStore(accountId, fresh, ctx, "uncached");
+            ctx.bumpRevision();
+          }
+        }),
     );
-    for await (const page of pages) {
-      ctx.assertActive();
-      const fresh = store.filterUnknownIds(accountId, page.ids);
-      if (fresh.length > 0) {
-        await fetchAndStore(accountId, fresh, ctx, "uncached");
-        ctx.bumpRevision();
-      }
-    }
   }
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   store.setKv(spamTrashKey(accountId), "1");
   logger.info("mail-sync", `spam/trash backfill done for ${accountId}`);
-}
+});
 
 type HistoryDelta = {
   latestHistoryId: string;
@@ -476,31 +541,34 @@ function followEntry({ addedIds, opsByMessage }: HistoryDelta, entry: HistoryEnt
   }
 }
 
-async function readWholeHistory(
+const readWholeHistory = Effect.fnUntraced(function* (
   accountId: string,
   startHistoryId: string,
   ctx: SyncContext,
-): Promise<HistoryDelta | "expired"> {
+): Effect.fn.Return<HistoryDelta | "expired", Error> {
   const delta: HistoryDelta = {
     latestHistoryId: startHistoryId,
     addedIds: new Set(),
     opsByMessage: new Map(),
   };
-  const pages = gmailPages(accountId, (pageToken) =>
-    listHistory(accountId, startHistoryId, pageToken),
+  const result = yield* Effect.result(
+    forEachPage(
+      accountId,
+      (token) => listHistory(accountId, startHistoryId, token),
+      (page) =>
+        evaluate(() => {
+          ctx.assertActive();
+          if (page.historyId) delta.latestHistoryId = page.historyId;
+          for (const entry of page.history ?? []) followEntry(delta, entry);
+        }),
+    ),
   );
-  try {
-    for await (const page of pages) {
-      ctx.assertActive();
-      if (page.historyId) delta.latestHistoryId = page.historyId;
-      for (const entry of page.history ?? []) followEntry(delta, entry);
-    }
-  } catch (err) {
-    if (isHistoryExpiredError(err)) return "expired";
-    throw err;
+  if (Result.isFailure(result)) {
+    if (isHistoryExpiredError(result.failure)) return "expired";
+    return yield* Effect.fail(result.failure);
   }
   return delta;
-}
+});
 
 function saveHistoryPosition(
   accountId: string,
@@ -514,45 +582,49 @@ function saveHistoryPosition(
   }
 }
 
-async function incrementalSync(
+const incrementalSync = Effect.fnUntraced(function* (
   accountId: string,
   historyId: string,
   ctx: SyncContext,
-): Promise<{ added: MessageSummary[]; changed: boolean }> {
+): Effect.fn.Return<{ added: MessageSummary[]; changed: boolean }, Error> {
   ctx.update({ phase: "incremental", synced: 0 });
   const replay = store.getKv(replayKey(accountId)) || null;
-  const delta = await readWholeHistory(accountId, replay ?? historyId, ctx);
-  ctx.assertActive();
+  const delta = yield* readWholeHistory(accountId, replay ?? historyId, ctx);
+  yield* evaluate(ctx.assertActive);
   if (delta === "expired") {
-    await restartFeed(accountId, ctx);
+    yield* restartFeed(accountId, ctx);
     return { added: [], changed: false };
   }
 
   const { addedIds, opsByMessage, latestHistoryId } = delta;
-  const uncachedIds = await applyChanges(accountId, opsByMessage.values(), ctx);
+  const uncachedIds = yield* applyChanges(accountId, opsByMessage.values(), ctx);
   const toFetch = (ids: string[]) => (replay ? store.filterUnknownIds(accountId, ids) : ids);
   const newIds = toFetch([...addedIds]);
   const missedIds = toFetch(uncachedIds.filter((id) => !addedIds.has(id)));
-  const added = newIds.length > 0 ? await fetchAndStore(accountId, newIds, ctx, "new") : [];
-  if (missedIds.length > 0) await fetchAndStore(accountId, missedIds, ctx, "uncached");
+  const added = newIds.length > 0 ? yield* fetchAndStore(accountId, newIds, ctx, "new") : [];
+  if (missedIds.length > 0) yield* fetchAndStore(accountId, missedIds, ctx, "uncached");
   const fetched = newIds.length + missedIds.length;
   if (fetched > 0) ctx.update({ synced: fetched });
 
   const changed = opsByMessage.size > 0 || fetched > 0;
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   saveHistoryPosition(accountId, latestHistoryId, replay);
   if (changed) ctx.bumpRevision();
   return { added, changed };
-}
+});
 
-async function restartFeed(accountId: string, ctx: SyncContext): Promise<void> {
+const restartFeed = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   logger.info("mail-sync", `history expired for ${accountId}; refreshing the mailbox`);
-  const { historyId } = await getProfile(accountId);
-  if (!historyId) throw new Error("Gmail didn't say where the mailbox's history starts.");
-  ctx.assertActive();
+  const { historyId } = yield* getProfile(accountId);
+  if (!historyId)
+    return yield* Effect.fail(new Error("Gmail didn't say where the mailbox's history starts."));
+  yield* evaluate(ctx.assertActive);
   store.setSyncCheckpoint(
     accountId,
     { historyId },
     { [seedKey(accountId)]: historyId, [replayKey(accountId)]: "", [refreshKey(accountId)]: "1" },
   );
-}
+});

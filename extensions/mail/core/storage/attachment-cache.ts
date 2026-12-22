@@ -26,10 +26,12 @@ function cacheId(accountId: string): string {
 }
 
 const pathFor = (accountId: string, messageId: string, attachmentId: string) =>
-  attempt(async () => {
-    const id = cacheId(accountId);
-    const revision = getStoredDraftRevision(accountId, messageId);
-    const hash = await sha256Hex(JSON.stringify([messageId, attachmentId, revision]));
+  Effect.gen(function* () {
+    const id = yield* evaluate(() => cacheId(accountId));
+    const revision = yield* evaluate(() => getStoredDraftRevision(accountId, messageId));
+    const hash = yield* attempt(() =>
+      sha256Hex(JSON.stringify([messageId, attachmentId, revision])),
+    );
     return `${DIR}/${id}_${hash}`;
   }).pipe(Effect.orElseSucceed(() => null));
 

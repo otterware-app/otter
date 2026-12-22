@@ -18,14 +18,7 @@ import {
   isSyncPreconditionFailure,
   isNetworkError,
 } from "./errors.ts";
-import {
-  budgetOf,
-  inCallersLane,
-  quotaCost,
-  reportQuotaExceeded,
-  spentLastMinute,
-  takeQuota,
-} from "./quota.ts";
+import { budgetOf, quotaCost, reportQuotaExceeded, spentLastMinute, takeQuota } from "./quota.ts";
 
 const BASE_URL = "https://gmail.googleapis.com/gmail/v1/users/me";
 
@@ -37,7 +30,6 @@ const REQUEST_TIMEOUT_MS = 90_000;
 type GmailRequest = {
   method?: "POST" | "PUT" | "PATCH" | "DELETE";
   body?: object;
-  background?: boolean;
   opened?: Opened;
 };
 
@@ -86,24 +78,6 @@ function quotaDelay(accountId: string, error: GmailApiError, retries: number, ba
   if (retries >= (background ? BACKGROUND_MAX_RETRIES : FOREGROUND_RETRY_DELAYS_MS.length)) return;
   if (retryAfterMs > 0) return retryAfterMs;
   return background ? Math.min(1000 * 2 ** retries, 32_000) : FOREGROUND_RETRY_DELAYS_MS[retries];
-}
-
-export async function* gmailPages<T extends { nextPageToken?: string }>(
-  accountId: string,
-  read: (pageToken?: string) => Promise<T>,
-  pageToken?: string,
-) {
-  const owner = mailActivity(accountId);
-  const seen = new Set<string>();
-  do {
-    owner.assertActive();
-    if (pageToken) seen.add(pageToken);
-    const page = await read(pageToken);
-    owner.assertActive();
-    pageToken = page.nextPageToken;
-    if (pageToken && seen.has(pageToken)) throw new Error("Gmail repeated a page token.");
-    yield page;
-  } while (pageToken);
 }
 
 type GmailCall = {
@@ -189,7 +163,7 @@ const request = Effect.fnUntraced(function* (
 ): Effect.fn.Return<unknown, Error> {
   const { method = "GET", opened } = init;
   const body = JSON.stringify(init.body);
-  const background = init.background || (yield* CurrentLane) !== undefined;
+  const background = (yield* CurrentLane) !== undefined;
   const owner =
     method === "GET" && (opened || background)
       ? mailActivity(accountId)
@@ -257,11 +231,3 @@ export const submitGmail = (
 /** A request whose answer says nothing the caller needs. */
 export const tellGmail = (accountId: string, path: string, init: GmailRequest) =>
   Effect.asVoid(request(accountId, path, init));
-
-export async function gmailFetch<T = void>(
-  accountId: string,
-  path: string,
-  init: GmailRequest = {},
-): Promise<T> {
-  return inCallersLane(request(accountId, path, init)) as Promise<T>;
-}

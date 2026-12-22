@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/runtime/effects";
+import { CurrentLane } from "@otter/runtime/connections/requests";
 import { IMAP_CAPABILITIES } from "@otter/contracts";
 
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -55,18 +58,22 @@ export async function resetImapConnection(accountId: string) {
   reads.forgetMoves(accountId);
 }
 
+const inLane = (work: () => Promise<void>) =>
+  Effect.flatMap(CurrentLane, (lane) =>
+    Effect.uninterruptible(attempt(() => (lane ? tier().run(lane, work) : work()))),
+  );
+
 export const imapProvider = {
   kind: "imap",
   capabilities: IMAP_CAPABILITIES,
 
   isSignedIn: hasImapPassword,
   signedOutMessage: "Enter this mailbox's password to sync it.",
-  removeAccount: resetImapConnection,
+  removeAccount: (id) => inLane(() => resetImapConnection(id)),
 
-  sync: syncImap,
+  sync: (id, ctx) => inLane(() => syncImap(id, ctx)),
   needsBackfill: needsDeliveredTo,
-  backfill: backfillDeliveredTo,
-  background: (lane, fn) => tier().run(lane, fn),
+  backfill: (id, ctx) => inLane(() => backfillDeliveredTo(id, ctx)),
   errorKind,
   describeError,
 

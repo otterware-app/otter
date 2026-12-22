@@ -1,6 +1,6 @@
 import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
-import type { ErrorKind, Lane, Opened } from "@otter/runtime/connections/requests";
+import type { ErrorKind, Opened } from "@otter/runtime/connections/requests";
 export {
   SyncCancelled,
   type ErrorKind,
@@ -32,7 +32,7 @@ export interface SyncContext {
   bumpRevision(): void;
   /** Throws a SyncCancelled once the account was removed; call before every cache write. */
   assertActive(): void;
-  newMail(messages: MessageSummary[]): Promise<void>;
+  newMail(messages: MessageSummary[]): Effect.Effect<void, Error>;
 }
 
 export type LabelChange = { addLabelIds?: string[]; removeLabelIds?: string[] };
@@ -119,9 +119,9 @@ export interface MailProvider {
 
   isSignedIn(accountId: string): boolean;
   readonly signedOutMessage: string;
-  removeAccount?(accountId: string): Promise<void>;
+  removeAccount?(accountId: string): Effect.Effect<void, Error>;
 
-  sync(accountId: string, ctx: SyncContext): Promise<void>;
+  sync(accountId: string, ctx: SyncContext): Effect.Effect<void, Error>;
   /**
    * Whether there's long work to do on the whole mailbox (Gmail: the first
    * sync, or re-reading it after the history feed expired). The engine runs
@@ -129,13 +129,12 @@ export interface MailProvider {
    */
   needsBackfill?(accountId: string): boolean;
   /** Does that work; resolves once there's none left. Safe to stop and run again. */
-  backfill?(accountId: string, ctx: SyncContext): Promise<void>;
-  background<T>(lane: Lane, fn: () => Promise<T>): Promise<T>;
+  backfill?(accountId: string, ctx: SyncContext): Effect.Effect<void, Error>;
   isCoolingDown?(accountId: string): boolean;
   errorKind(err: unknown): ErrorKind | null;
   describeError(err: unknown): string;
 
-  watchViaRelay?(accountId: string, topic: string): Promise<boolean>;
+  watchViaRelay?(accountId: string, topic: string): Effect.Effect<boolean, Error>;
   /** Otherwise the device watches itself (IMAP IDLE): `onChange` on news; returns a stop. */
   watch?(accountId: string, onChange: () => void): () => void | Promise<void>;
 

@@ -246,6 +246,7 @@ const listFolders = Effect.fnUntraced(function* (
 export const readMailbox = Effect.fnUntraced(function* (
   accountId: string,
   opened?: Opened,
+  assertActive?: () => void,
 ): Effect.fn.Return<Mailbox, Error> {
   const asked = { accountId, opened };
   const previous = mailboxOf(accountId);
@@ -260,7 +261,10 @@ export const readMailbox = Effect.fnUntraced(function* (
     askGraph(answers.categories, accountId, MASTER_CATEGORIES, { opened }),
     { value: [] },
   );
-  yield* evaluate(() => throwIfAborted(opened?.signal));
+  yield* evaluate(() => {
+    throwIfAborted(opened?.signal);
+    assertActive?.();
+  });
 
   const categories = value.map((c) => ({ name: c.displayName, color: c.color ?? "none" }));
   const mailbox: Mailbox = { wellKnown, folders, categories };

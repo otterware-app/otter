@@ -2,7 +2,7 @@ import { mailEnabled, turnedOffMailboxes } from "../visibility.ts";
 import { background } from "@otter/runtime/background";
 import * as Effect from "effect/Effect";
 import { mailActivity } from "../activity.ts";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import * as mailStore from "../storage/mail-store.ts";
 import { pageWithLiveFill, reconcileUnread } from "../sync/live-paging.ts";
@@ -101,10 +101,7 @@ export const inbox = {
       const maxResults = asNumber(p?.maxResults) ?? LOCAL_PAGE_SIZE;
       const offset = pageToken ? Number.parseInt(pageToken, 10) || 0 : 0;
 
-      yield* background(
-        "Mail.syncAll",
-        attempt(() => mailSync.syncAllAccounts()),
-      );
+      yield* background("Mail.syncAll", mailSync.syncAll());
 
       const sources = rules.map((r) => ({ accountId: r.accountId, labelId: r.allOf[0] ?? null }));
       const page = yield* pageWithLiveFill(sources, maxResults, () =>

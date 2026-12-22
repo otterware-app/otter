@@ -30,6 +30,7 @@ const mailbox = z.object({
 });
 export const message: z.ZodType<ApiMessage> = z.object({
   id: z.string(),
+  "@removed": maybe(z.object({ reason: maybe(z.string()) })),
   conversationId: maybe(z.string()),
   changeKey: maybe(z.string()),
   subject: maybe(z.string()),

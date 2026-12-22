@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/runtime/effects";
 // IMAP avoids Gmail API quota during initial sync but lacks snippets and category labels; the API fills those later.
 
 import { platform } from "@otter/runtime/platform";
@@ -33,74 +35,88 @@ const FOLDERS: [SpecialUse, string | null][] = [
   ["\\Trash", "TRASH"],
 ];
 
-export async function fillOverImap(accountId: string, ctx: SyncContext): Promise<void> {
-  const account = await getAccount(accountId);
-  ctx.assertActive();
-  const accessToken = await platform().google.getAccessToken(accountId);
-  ctx.assertActive();
-  const client = await connectImap({
-    host: "imap.gmail.com",
-    port: 993,
-    security: "tls",
-    auth: {
-      user: account?.email ?? accountId,
-      accessToken,
-    },
-  });
-  try {
-    ctx.assertActive();
-    const folders = await client.list();
-    ctx.assertActive();
-    const userLabels = new Map(
-      store
-        .getLabels(accountId)
-        .filter((l) => l.type === "user")
-        .map((l) => [l.name, l.id]),
-    );
-    let synced = 0;
-    let total = 0;
-    ctx.update({ phase: "full", synced, total: null });
-    for (const [use, folderLabel] of FOLDERS) {
-      const folder = folders.find((f) => f.specialUse === use);
-      if (!folder) {
-        if (use === "\\All") throw new Error("Gmail shows no All Mail folder over IMAP.");
-        continue;
-      }
-      await client.select(folder.path, { readOnly: true });
-      ctx.assertActive();
-      const uids = (await client.search("ALL")).sort((a, b) => b - a);
-      total += uids.length;
-      ctx.update({ total });
-      for (let i = 0; i < uids.length; i += ROWS_PER_FETCH) {
-        const fetched = await client.fetch(uids.slice(i, i + ROWS_PER_FETCH), {
-          flags: true,
-          internalDate: true,
-          headers: HEADERS,
-          gmail: true,
-        });
-        const rows = fetched
-          .map((m) => rowOf(m, folderLabel, userLabels))
-          .filter((row): row is MessageSummary => row !== null);
-        ctx.assertActive();
-        const fresh = new Set(
-          store.filterUnknownIds(
-            accountId,
-            rows.map((row) => row.id),
-          ),
+export const fillOverImap = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
+  const account = yield* attempt(() => getAccount(accountId));
+  yield* evaluate(ctx.assertActive);
+  const accessToken = yield* attempt(() => platform().google.getAccessToken(accountId));
+  yield* evaluate(ctx.assertActive);
+  const connect = attempt(() =>
+    connectImap({
+      host: "imap.gmail.com",
+      port: 993,
+      security: "tls",
+      auth: {
+        user: account?.email ?? accountId,
+        accessToken,
+      },
+    }),
+  );
+  yield* Effect.acquireUseRelease(
+    connect,
+    (client) =>
+      Effect.gen(function* () {
+        yield* evaluate(ctx.assertActive);
+        const folders = yield* attempt(() => client.list());
+        yield* evaluate(ctx.assertActive);
+        const userLabels = new Map(
+          store
+            .getLabels(accountId)
+            .filter((l) => l.type === "user")
+            .map((l) => [l.name, l.id]),
         );
-        store.upsertMessages(
-          accountId,
-          rows.filter((row) => fresh.has(row.id)),
-        );
-        synced += rows.length;
-        ctx.update({ synced });
-        ctx.bumpRevision();
-      }
-    }
-  } finally {
-    await client.logout().catch(() => client.close());
-  }
-}
+        let synced = 0;
+        let total = 0;
+        ctx.update({ phase: "full", synced, total: null });
+        for (const [use, folderLabel] of FOLDERS) {
+          const folder = folders.find((f) => f.specialUse === use);
+          if (!folder) {
+            if (use === "\\All")
+              return yield* Effect.fail(new Error("Gmail shows no All Mail folder over IMAP."));
+            continue;
+          }
+          yield* attempt(() => client.select(folder.path, { readOnly: true }));
+          yield* evaluate(ctx.assertActive);
+          const uids = (yield* attempt(() => client.search("ALL"))).sort((a, b) => b - a);
+          total += uids.length;
+          ctx.update({ total });
+          for (let i = 0; i < uids.length; i += ROWS_PER_FETCH) {
+            const fetched = yield* attempt(() =>
+              client.fetch(uids.slice(i, i + ROWS_PER_FETCH), {
+                flags: true,
+                internalDate: true,
+                headers: HEADERS,
+                gmail: true,
+              }),
+            );
+            yield* evaluate(() => {
+              ctx.assertActive();
+              const rows = fetched
+                .map((m) => rowOf(m, folderLabel, userLabels))
+                .filter((row): row is MessageSummary => row !== null);
+              const fresh = new Set(
+                store.filterUnknownIds(
+                  accountId,
+                  rows.map((row) => row.id),
+                ),
+              );
+              store.upsertMessages(
+                accountId,
+                rows.filter((row) => fresh.has(row.id)),
+              );
+              synced += rows.length;
+              ctx.update({ synced });
+              ctx.bumpRevision();
+            });
+          }
+        }
+      }),
+    (client) =>
+      attempt(() => client.logout()).pipe(Effect.catch(() => Effect.sync(() => client.close()))),
+  );
+});
 
 function rowOf(
   m: FetchedMessage,

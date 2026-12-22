@@ -1,7 +1,6 @@
 import * as Effect from "effect/Effect";
 import { backendCache } from "@otter/runtime/cache";
 import { evaluate } from "@otter/runtime/effects";
-import { platform } from "@otter/runtime/platform";
 import { throwIfAborted, unlessAborted } from "@otter/runtime/pool";
 import { CurrentLane, type Lane } from "@otter/runtime/connections/requests";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
@@ -52,7 +51,6 @@ function record(accountId: string, units: number): void {
   if (list.length > 2000) list.splice(0, list.length - 1000);
   spent().set(accountId, list);
 }
-const tier = backendCache(() => platform().asyncContext<Lane>());
 
 function bucketFor(accountId: string): Bucket {
   let bucket = buckets().get(accountId);
@@ -77,10 +75,6 @@ function bucketFor(accountId: string): Bucket {
 
 function unitsPerSecond(bucket: Bucket): number {
   return Math.max(1, (bucket.budget - CAPACITY) / 60);
-}
-
-export function inTier<T>(lane: Lane, fn: () => Promise<T>): Promise<T> {
-  return tier().run(lane, fn);
 }
 
 export function isCoolingDown(accountId: string): boolean {
@@ -155,13 +149,6 @@ const takeInTurn = (
 
 const wait = (ms: number, signal: AbortSignal | undefined) =>
   unlessAborted(Effect.sleep(ms), signal);
-
-export const acquireQuota = (...params: Parameters<typeof takeQuota>) =>
-  inCallersLane(takeQuota(...params));
-
-/** Runs what a Promise caller asked for in the lane `inTier` put it in. */
-export const inCallersLane = <A>(work: Effect.Effect<A, Error>) =>
-  Effect.runPromise(Effect.provideService(work, CurrentLane, tier().get()));
 
 /**
  * Gmail said the quota is exhausted: drain the bucket so everyone slows down,

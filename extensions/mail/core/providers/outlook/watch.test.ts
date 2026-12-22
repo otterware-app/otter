@@ -1,3 +1,5 @@
+import { answering } from "@otter/runtime/testing";
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { closeMailbox } from "@otter/runtime/connections/session";
@@ -7,7 +9,10 @@ import { renewSubscription } from "./watch.ts";
 const graph = vi.hoisted(() => vi.fn());
 const logger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), failure: vi.fn() }));
 const kv = vi.hoisted(() => new Map<string, string>());
-vi.mock("@otter/runtime/connections/graph", async (original) => ({ ...(await original()), graph }));
+vi.mock("@otter/runtime/connections/graph", async (original) => ({
+  ...(await original()),
+  askGraph: answering(graph),
+}));
 vi.mock("@otter/runtime/logger", () => ({ logger }));
 vi.mock("@otter/runtime/identity/otter-account", () => ({
   relayRequest: async () => ({
@@ -38,13 +43,13 @@ describe("an Outlook mail subscription Graph can't validate", () => {
         "Failed to resolve domain relay.otterware.app: No such host is known",
       ),
     );
-    expect(await renewSubscription(ME)).toBe(false);
+    expect(await Effect.runPromise(renewSubscription(ME))).toBe(false);
     expect(logger.warn).toHaveBeenCalledOnce();
     expect(logger.failure).not.toHaveBeenCalled();
     expect(kv.size).toBe(0);
 
     graph.mockResolvedValueOnce({ id: "live" });
-    expect(await renewSubscription(ME)).toBe(true);
+    expect(await Effect.runPromise(renewSubscription(ME))).toBe(true);
     expect(kv.get(`outlookSubscription:${ME}`)).toContain('"live"');
   });
 
@@ -52,7 +57,7 @@ describe("an Outlook mail subscription Graph can't validate", () => {
     graph.mockRejectedValueOnce(
       new GraphError(400, "InvalidRequest", "Subscription validation request failed."),
     );
-    expect(await renewSubscription(ME)).toBe(false);
+    expect(await Effect.runPromise(renewSubscription(ME))).toBe(false);
     expect(logger.failure).toHaveBeenCalledOnce();
     expect(logger.warn).not.toHaveBeenCalled();
   });

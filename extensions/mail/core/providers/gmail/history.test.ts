@@ -1,8 +1,9 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { isHistoryExpiredError, listHistory } from "./history.ts";
-import { inTier } from "./quota.ts";
+import { CurrentLane } from "@otter/runtime/connections/requests";
 
 const PRECONDITION = {
   status: 400,
@@ -23,17 +24,10 @@ beforeEach(() => {
   vi.useFakeTimers();
   replies = [];
   calls = [];
-  let current: unknown;
   setPlatform({
     google: { getAccessToken: async () => "token" },
     log: () => {},
-    asyncContext: () => ({
-      run: (value: unknown, fn: () => unknown) => {
-        current = value;
-        return fn();
-      },
-      get: () => current,
-    }),
+    asyncContext: () => ({ get: () => undefined }),
   } as unknown as Platform);
   vi.stubGlobal("fetch", async (url: string) => {
     calls.push(new URL(url).pathname.replace("/gmail/v1/users/me", ""));
@@ -48,7 +42,9 @@ afterEach(() => {
 });
 
 function syncHistory() {
-  return inTier("sync", () => listHistory("me@example.com", "1000"));
+  return Effect.runPromise(
+    listHistory("me@example.com", "1000").pipe(Effect.provideService(CurrentLane, "sync")),
+  );
 }
 
 describe("Gmail history feed", () => {

@@ -7,10 +7,8 @@ import * as answers from "./answers.ts";
 import { GmailApiError } from "./errors.ts";
 import { askGmail, tellGmail } from "./request.ts";
 
-export const listLabelNames = (accountId: string, source?: "sync") =>
-  askGmail(answers.labels, accountId, "/labels", { background: source === "sync" }).pipe(
-    Effect.map(({ labels = [] }) => labels),
-  );
+export const listLabelNames = (accountId: string) =>
+  askGmail(answers.labels, accountId, "/labels").pipe(Effect.map(({ labels = [] }) => labels));
 
 /** Gmail can refuse detail for an otherwise valid label, or it can disappear after listing. */
 const labelDetail = (accountId: string, id: string) =>
@@ -23,9 +21,9 @@ const labelDetail = (accountId: string, id: string) =>
     }),
   );
 
-export const listLabels = Effect.fnUntraced(function* (accountId: string, source?: "sync") {
+export const listLabels = Effect.fnUntraced(function* (accountId: string) {
   const assertActive = evaluate(mailboxSession(accountId).assertActive);
-  const labels = yield* listLabelNames(accountId, source);
+  const labels = yield* listLabelNames(accountId);
   const result = yield* Effect.forEach(
     labels,
     Effect.fnUntraced(function* (label) {

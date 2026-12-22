@@ -69,7 +69,7 @@ vi.mock("@otter/extension-mail/core/protocols/index", async (original) => ({
   connectSmtp: actions.connectSmtp,
 }));
 vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
-  forgetAccount: (id: string) => closeMailbox(id),
+  forgetAccount: (id: string) => Effect.promise(() => Promise.resolve(closeMailbox(id))),
   syncAccount: actions.sync,
 }));
 vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
@@ -80,7 +80,7 @@ vi.mock("@otter/extension-mail/core/sync/mail-schedule", () => ({
   markMailboxSchedulesForReview: vi.fn(),
 }));
 vi.mock("@otter/extension-mail/core/providers/imap/index", () => ({
-  resetImapConnection: vi.fn(),
+  resetImapConnection: vi.fn(async () => {}),
 }));
 vi.mock("@otter/extension-mail/core/sync/live-paging", () => ({ forgetLiveCursors: vi.fn() }));
 vi.mock("@otter/extension-mail/core/storage/attachment-cache", () => ({

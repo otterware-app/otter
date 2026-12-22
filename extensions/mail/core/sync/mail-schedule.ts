@@ -101,10 +101,45 @@ export function markMailboxSchedulesForReview(accountId: string, previous: ImapS
   broadcast("gmail:schedule-failed");
 }
 
-type ScheduleRow = Omit<MailSchedule, "onServer"> & {
-  serverId: string | null;
-  originalMailbox: string | null;
-};
+const scheduledMail = z.object({
+  draftId: z.string().optional(),
+  from: z.string().optional(),
+  to: z.string(),
+  cc: z.string().optional(),
+  bcc: z.string().optional(),
+  subject: z.string(),
+  body: z.string(),
+  bodyHtml: z.string().optional(),
+  threadId: z.string().optional(),
+  inReplyTo: z.string().optional(),
+  references: z.string().optional(),
+  attachments: z
+    .array(
+      z.object({
+        key: z.string().optional(),
+        name: z.string(),
+        mimeType: z.string(),
+        size: z.number(),
+        base64: z.string(),
+      }),
+    )
+    .optional(),
+});
+
+const scheduleRows = z.array(
+  z.object({
+    id: z.string(),
+    accountId: z.string(),
+    kind: z.enum(["send", "snooze"]),
+    dueAt: z.number(),
+    state: z.enum(["pending", "running", "failed"]),
+    subject: z.string(),
+    threadId: z.string().nullable(),
+    error: z.string().nullable(),
+    serverId: z.string().nullable(),
+    originalMailbox: z.string().nullable(),
+  }),
+);
 
 function schedules() {
   const rows = stmt(
@@ -113,8 +148,8 @@ function schedules() {
               mailboxKey AS originalMailbox
          FROM mail_schedule LEFT JOIN mail_schedule_origins USING (id)
         ORDER BY dueAt`,
-  ).all() as unknown as ScheduleRow[];
-  return rows.map(({ originalMailbox, serverId, ...row }) => {
+  ).all();
+  return scheduleRows.parse(rows).map(({ originalMailbox, serverId, ...row }) => {
     const entry: MailSchedule = { ...row, onServer: serverId !== null };
     if (originalMailbox !== null) {
       const current = imapSettingsOf(entry.accountId);
@@ -364,7 +399,7 @@ const cancelSend = Effect.fnUntraced(function* (id: string, owner: MailboxSessio
   const { mail, serverId } = yield* evaluate(() => {
     const row = db().prepare("SELECT payload, serverId FROM mail_schedule WHERE id = ?").get(id)!;
     return {
-      mail: JSON.parse(String(row.payload)) as OutgoingMail & { draftId?: string },
+      mail: scheduledMail.parse(JSON.parse(String(row.payload))),
       serverId: row.serverId == null ? null : String(row.serverId),
     };
   });
@@ -421,7 +456,7 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
     const { mail, provider } = yield* evaluate(() => {
       const row = db().prepare("SELECT payload FROM mail_schedule WHERE id = ?").get(entry.id)!;
       return {
-        mail: JSON.parse(String(row.payload)) as OutgoingMail,
+        mail: scheduledMail.parse(JSON.parse(String(row.payload))),
         provider: providerFor(entry.accountId),
       };
     });
@@ -475,10 +510,6 @@ const tick = Effect.gen(function* () {
 export const processDue = Effect.suspend(() =>
   tick.pipe(lock().withPermitsIfAvailable(1), Effect.asVoid),
 );
-
-export function processSchedules() {
-  return Effect.runPromise(processDue);
-}
 
 export function recoverSchedules() {
   db()

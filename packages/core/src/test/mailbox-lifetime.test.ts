@@ -1,4 +1,3 @@
-import type { Lane } from "@otter/runtime/connections/requests";
 import type { Promised } from "@otter/runtime/testing";
 import { mailProvider } from "./mail-provider.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -40,11 +39,10 @@ const detail: MessageDetail = {
 const fresh = { ...detail, subject: "New mailbox", bodyText: "New message" };
 const provider = {
   kind: "gmail",
-  background: (_lane: Lane, run: () => Promise<unknown>) => run(),
   fetchAttachment: vi.fn<Promised<MailProvider["fetchAttachment"]>>(),
   getMessage: vi.fn<Promised<MailProvider["getMessage"]>>(),
   getThread: vi.fn<Promised<NonNullable<MailProvider["getThread"]>>>(),
-  sync: vi.fn<MailProvider["sync"]>(),
+  sync: vi.fn<Promised<MailProvider["sync"]>>(),
   describeError: String,
   errorKind: (err: unknown) => (err instanceof Error && err.message === "gone" ? "notFound" : null),
 };
@@ -57,7 +55,7 @@ vi.mock("@otter/extension-mail/core/providers/index", () => ({
 
 const files = { read: vi.fn<() => Promise<Uint8Array | null>>(), write: vi.fn() };
 let database: DatabaseSync;
-let shutdown: ReturnType<typeof openMailSync>;
+let shutdown: () => Promise<void>;
 
 beforeEach(() => {
   database = new DatabaseSync(":memory:");
@@ -75,7 +73,8 @@ beforeEach(() => {
   provider.getMessage.mockReset().mockResolvedValue(fresh);
   provider.getThread.mockReset();
   provider.sync.mockReset().mockResolvedValue(undefined);
-  shutdown = openMailSync();
+  const close = openMailSync();
+  shutdown = () => Effect.runPromise(close);
 });
 
 afterEach(async () => {
@@ -98,7 +97,7 @@ it.each([false, true])(
     });
     const first = read(prefetch);
     await started.promise;
-    await forgetAccount(accountId);
+    await Effect.runPromise(forgetAccount(accountId));
     const next = read(prefetch);
     release.resolve();
     expect(await first).toBeNull();
@@ -140,7 +139,7 @@ it("drops an old thread hydration before it can overwrite new mail or trigger a 
     reading.getThread({ accountId, threadId: detail.threadId, hydrate: true }),
   );
   await started.promise;
-  await forgetAccount(accountId);
+  await Effect.runPromise(forgetAccount(accountId));
   store.upsertMessageDetail(accountId, fresh);
   release.resolve();
   expect(await request).toEqual([]);
@@ -159,7 +158,7 @@ it("lets a reconnected mailbox sync immediately and ignores a late failure of it
   });
   syncAccount(accountId, { force: true });
   await started.promise;
-  await forgetAccount(accountId);
+  await Effect.runPromise(forgetAccount(accountId));
   syncAccount(accountId, { force: true });
   await Effect.runPromise(Effect.yieldNow);
   const calls = provider.sync.mock.calls.length;
@@ -180,7 +179,7 @@ it("a late not-found from the offline download cannot delete a replacement's mes
   });
   syncAccount(accountId, { force: true });
   await started.promise;
-  await forgetAccount(accountId);
+  await Effect.runPromise(forgetAccount(accountId));
   store.removeAccountData(accountId);
   store.upsertMessageDetail(accountId, fresh);
   syncAccount(accountId, { force: true });
@@ -199,7 +198,7 @@ it("drops a download before caching or returning bytes from a removed account", 
   });
   const result = Effect.runPromise(getAttachmentBytes(accountId, detail.id, "a"));
   await started.promise;
-  await forgetAccount(accountId);
+  await Effect.runPromise(forgetAccount(accountId));
   release.resolve();
   await expect(result).rejects.toThrow();
   expect(files.write).not.toHaveBeenCalled();
@@ -215,7 +214,7 @@ it("doesn't restart a delayed cache miss in a replacement mailbox", async () => 
   });
   const result = Effect.runPromise(getAttachmentBytes(accountId, detail.id, "a"));
   await started.promise;
-  await forgetAccount(accountId);
+  await Effect.runPromise(forgetAccount(accountId));
   release.resolve();
   await expect(result).rejects.toThrow();
   expect(provider.fetchAttachment).not.toHaveBeenCalled();

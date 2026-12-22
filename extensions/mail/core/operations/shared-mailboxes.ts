@@ -59,10 +59,12 @@ const connection = Effect.fnUntraced(function* (accountId: unknown) {
 
 const discoverFolders = (id: string) =>
   useImap(id, (client) =>
-    attempt(async () => {
-      const shared = await client.sharedFolders();
+    Effect.gen(function* () {
+      const shared = yield* attempt(() => client.sharedFolders());
       if (!shared.length) return [];
-      const listed = new Set((await client.list()).filter((f) => f.selectable).map((f) => f.path));
+      const listed = new Set(
+        (yield* attempt(() => client.list())).filter((f) => f.selectable).map((f) => f.path),
+      );
       return shared.map(({ path }) => ({ path, included: listed.has(path) }));
     }),
   );
@@ -204,15 +206,21 @@ export const sharedMailboxes = {
           assertActive();
           signal.throwIfAborted();
         };
-        return commitAuthorization(id, assertWanted, async () => {
-          const accounts = await listAccounts();
-          assertWanted();
-          if (
-            accounts.some((a) => a.id === email || (graphUserId && a.graphUserId === graphUserId))
-          )
-            throw new UserError(`${email} is already added.`);
-          await addAccount(mailbox, assertWanted);
-        });
+        return commitAuthorization(id, assertWanted, () =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const accounts = yield* attempt(listAccounts);
+              yield* evaluate(assertWanted);
+              if (
+                accounts.some(
+                  (a) => a.id === email || (graphUserId && a.graphUserId === graphUserId),
+                )
+              )
+                return yield* Effect.fail(new UserError(`${email} is already added.`));
+              yield* attempt(() => addAccount(mailbox, assertWanted));
+            }),
+          ),
+        );
       });
       yield* evaluate(assertActive);
       broadcast("gmail:accounts-changed");

@@ -1,3 +1,6 @@
+import { CurrentLane } from "@otter/runtime/connections/requests";
+import { sent, sendAsList } from "./answers.ts";
+import { getProfile } from "./history.ts";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -10,18 +13,18 @@ import { DraftChanged, SendUncertain } from "../provider.ts";
 import { createLabel, listLabelNames, listLabels } from "./labels.ts";
 import { fetchMetadataForIds, getMessage } from "./messages.ts";
 import { gmailProvider } from "./index.ts";
-import { acquireQuota, inCallersLane, spentLastMinute } from "./quota.ts";
-import { gmailFetch } from "./request.ts";
+import { takeQuota, spentLastMinute } from "./quota.ts";
+import { askGmail } from "./request.ts";
 
 const id = "me@example.test";
 const request = vi.fn<typeof fetch>();
 const token = vi.fn(async (_id: string, options?: { forceRefresh?: boolean }) =>
   options?.forceRefresh ? "new" : "token",
 );
-function host(background = false, bypassQuota = false) {
+function host(bypassQuota = false) {
   setPlatform({
     google: { getAccessToken: token, bypassGmailQuota: () => bypassQuota },
-    asyncContext: () => ({ get: () => (background ? "sync" : undefined) }),
+    asyncContext: () => ({ get: () => undefined }),
     log: vi.fn(),
   } as unknown as Platform);
 }
@@ -40,7 +43,7 @@ afterEach(() => {
 });
 
 it("aborts a background Gmail fetch without closing the connection", async () => {
-  host(true);
+  host();
   const started = gate(),
     aborted = vi.fn();
   const connection = mailboxSession(id);
@@ -53,7 +56,9 @@ it("aborts a background Gmail fetch without closing the connection", async () =>
       }),
     );
   });
-  const reading = inCallersLane(getMessage(id, "old"));
+  const reading = Effect.runPromise(
+    getMessage(id, "old").pipe(Effect.provideService(CurrentLane, "sync")),
+  );
   await started.promise;
   const rejected = expect(reading).rejects.toThrow();
   await stopMailActivity(id);
@@ -63,7 +68,7 @@ it("aborts a background Gmail fetch without closing the connection", async () =>
 });
 
 it("does not charge a replacement backend for an old quota waiter", async () => {
-  await acquireQuota(id, 600);
+  await Effect.runPromise(takeQuota(id, 600));
   const old = Effect.runPromise(getMessage(id, "old")).catch((error: unknown) => error);
   host();
   await vi.advanceTimersByTimeAsync(1_000);
@@ -84,7 +89,7 @@ it("stops a delayed retry before asking for the reconnected mailbox's token", as
 });
 
 it("closes a quota wait without making shutdown wait for a refill", async () => {
-  await acquireQuota(id, 600);
+  await Effect.runPromise(takeQuota(id, 600));
   const result = Effect.runPromise(getMessage(id, "old")).catch((error: unknown) => error);
   expect(vi.getTimerCount()).toBe(1);
   await closeMailbox(id);
@@ -147,7 +152,9 @@ it("retries the sync label list without async context, then reads the returned l
       Response.json({ labels: [{ id: "INBOX", name: "INBOX", type: "system" }] }),
     )
     .mockResolvedValueOnce(Response.json({ messagesUnread: 3 }));
-  const labels = Effect.runPromise(listLabels(id, "sync")).catch((error: unknown) => error);
+  const labels = Effect.runPromise(
+    listLabels(id).pipe(Effect.provideService(CurrentLane, "sync")),
+  ).catch((error: unknown) => error);
   await vi.advanceTimersByTimeAsync(999);
   expect(request).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(1);
@@ -161,9 +168,9 @@ it("propagates a persistent label list refusal instead of returning an empty lis
   request.mockImplementation(async () =>
     Response.json({ error: { message: "Precondition check failed." } }, { status: 400 }),
   );
-  const failed = expect(Effect.runPromise(listLabelNames(id, "sync"))).rejects.toThrow(
-    "Precondition check failed.",
-  );
+  const failed = expect(
+    Effect.runPromise(listLabelNames(id).pipe(Effect.provideService(CurrentLane, "sync"))),
+  ).rejects.toThrow("Precondition check failed.");
   await vi.runAllTimersAsync();
   await failed;
   expect(request).toHaveBeenCalledTimes(4);
@@ -172,7 +179,9 @@ it("propagates a persistent label list refusal instead of returning an empty lis
 it("cancels the label list retry when Mail stops without closing the connection", async () => {
   request.mockResolvedValueOnce(refusedLabels());
   const connection = mailboxSession(id);
-  const failed = expect(Effect.runPromise(listLabelNames(id, "sync"))).rejects.toThrow();
+  const failed = expect(
+    Effect.runPromise(listLabelNames(id).pipe(Effect.provideService(CurrentLane, "sync"))),
+  ).rejects.toThrow();
   await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(1);
   await stopMailActivity(id);
@@ -186,20 +195,26 @@ it("leaves other bad requests, foreground reads and label creation alone", async
   request.mockResolvedValueOnce(
     Response.json({ error: { message: "Bad request" } }, { status: 400 }),
   );
-  await expect(Effect.runPromise(listLabelNames(id, "sync"))).rejects.toThrow("Bad request");
+  await expect(
+    Effect.runPromise(listLabelNames(id).pipe(Effect.provideService(CurrentLane, "sync"))),
+  ).rejects.toThrow("Bad request");
   request.mockImplementation(async () => refusedLabels());
   await expect(Effect.runPromise(listLabelNames(id))).rejects.toThrow("400");
-  host(true);
-  await expect(Effect.runPromise(createLabel(id, "Travel"))).rejects.toThrow("400");
+  host();
+  await expect(
+    Effect.runPromise(createLabel(id, "Travel").pipe(Effect.provideService(CurrentLane, "sync"))),
+  ).rejects.toThrow("400");
   expect(request).toHaveBeenCalledTimes(3);
 });
 
 it("never retries a background create after the server may have applied it", async () => {
-  host(true);
+  host();
   request
     .mockResolvedValueOnce(new Response("", { status: 503 }))
     .mockResolvedValueOnce(new Response('{"id":"duplicate","name":"Travel"}'));
-  const result = Effect.runPromise(createLabel(id, "Travel")).catch((error: unknown) => error);
+  const result = Effect.runPromise(
+    createLabel(id, "Travel").pipe(Effect.provideService(CurrentLane, "sync")),
+  ).catch((error: unknown) => error);
   await vi.runAllTimersAsync();
   expect(await result).toBeInstanceOf(Error);
   expect(request).toHaveBeenCalledOnce();
@@ -246,10 +261,12 @@ it("does not empty a folder using a listing with a repeated continuation token",
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-const submit = () =>
-  gmailFetch(id, "/messages/send", { method: "POST", body: { raw: "mail" } }).catch(
-    (error: unknown) => error,
-  );
+const submit = (background = false) =>
+  Effect.runPromise(
+    askGmail(sent, id, "/messages/send", { method: "POST", body: { raw: "mail" } }).pipe(
+      Effect.provideService(CurrentLane, background ? "sync" : undefined),
+    ),
+  ).catch((error: unknown) => error);
 
 it.each([
   ["no answer", () => Promise.reject(new TypeError("fetch failed"))],
@@ -258,9 +275,9 @@ it.each([
   ["an unreadable acceptance", async () => new Response("{", { status: 200 })],
 ])("calls a send uncertain after %s, and never sends it again", async (_answer, respond) => {
   for (const background of [false, true]) {
-    host(background);
+    host();
     request.mockReset().mockImplementation(respond);
-    const sending = submit();
+    const sending = submit(background);
     await vi.runAllTimersAsync();
     expect(await sending).toBeInstanceOf(SendUncertain);
     expect(request).toHaveBeenCalledOnce();
@@ -268,7 +285,7 @@ it.each([
 });
 
 it("reports a refused send as refused, and sends again only after a sign-in or rate refusal", async () => {
-  host(false, true);
+  host(true);
   request.mockResolvedValueOnce(new Response("", { status: 400 }));
   expect(await submit()).toMatchObject({ status: 400 });
   expect(request).toHaveBeenCalledOnce();
@@ -284,7 +301,7 @@ it("reports a refused send as refused, and sends again only after a sign-in or r
 });
 
 it("never starts a send once its mailbox has closed, however late in signing in", async () => {
-  host(false, true);
+  host(true);
   for (let turns = 0; turns < 12; turns++) {
     const mailbox = mailboxSession(id);
     const openWhenSent: boolean[] = [];
@@ -299,7 +316,9 @@ it("never starts a send once its mailbox has closed, however late in signing in"
       })();
       return "token";
     });
-    const sending = gmailFetch(id, "/messages/send", { method: "POST", body: {} }).catch(() => {});
+    const sending = Effect.runPromise(
+      askGmail(sent, id, "/messages/send", { method: "POST", body: {} }),
+    ).catch(() => {});
     await vi.runAllTimersAsync();
     await sending;
     expect(openWhenSent).not.toContain(false);
@@ -323,9 +342,11 @@ it("confirms a send that was in flight when its mailbox closed", async () => {
 });
 
 it("retries a background read three times, waiting longer each time", async () => {
-  host(true);
+  host();
   request.mockImplementation(async () => new Response("", { status: 503 }));
-  const reading = gmailFetch(id, "/profile").catch((error: unknown) => error);
+  const reading = Effect.runPromise(
+    getProfile(id).pipe(Effect.provideService(CurrentLane, "sync")),
+  ).catch((error: unknown) => error);
   for (const [wait, attempts] of [
     [0, 1],
     [1_000, 2],
@@ -343,6 +364,8 @@ it("asks for Gmail access when the grant lacks it, except for the optional setti
   request.mockImplementation(
     async () => new Response("ACCESS_TOKEN_SCOPE_INSUFFICIENT", { status: 403 }),
   );
-  await expect(gmailFetch(id, "/profile")).rejects.toThrow(GMAIL_ACCESS_MISSING_MESSAGE);
-  await expect(gmailFetch(id, "/settings/sendAs")).rejects.toMatchObject({ status: 403 });
+  await expect(Effect.runPromise(getProfile(id))).rejects.toThrow(GMAIL_ACCESS_MISSING_MESSAGE);
+  await expect(
+    Effect.runPromise(askGmail(sendAsList, id, "/settings/sendAs")),
+  ).rejects.toMatchObject({ status: 403 });
 });

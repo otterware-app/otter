@@ -77,9 +77,9 @@ export type DraftContent = {
 };
 
 export const draftFingerprint = (content: DraftContent) =>
-  attempt(async () => {
+  Effect.gen(function* () {
     const attachments = content.attachments?.length
-      ? await attachmentFingerprint(content.attachments)
+      ? yield* attachmentFingerprint(content.attachments)
       : "";
     const parts = [
       content.from ?? "",
@@ -91,7 +91,7 @@ export const draftFingerprint = (content: DraftContent) =>
       content.bodyHtml ?? "",
       attachments,
     ];
-    return sha256Hex(JSON.stringify(parts));
+    return yield* attempt(() => sha256Hex(JSON.stringify(parts)));
   });
 
 /**

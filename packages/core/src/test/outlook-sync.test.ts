@@ -233,7 +233,6 @@ function handle(method: string, url: URL, body: unknown): Response {
     if (since < 0 && listing.pageSize) {
       const skip = Number(url.searchParams.get("skip") ?? 0);
       if (listing.failAt?.folder === folder && listing.failAt.skip === skip) {
-        listing.failAt = undefined;
         return json({ error: { code: "ErrorInternalServerError", message: "Test failure." } }, 500);
       }
       const all = [...messages.values()]
@@ -401,11 +400,22 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
 }
 
 async function until(check: () => boolean, what: string): Promise<void> {
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < (vi.isFakeTimers() ? 800 : 400); i++) {
     if (check()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error(`Timed out waiting for ${what}`);
+}
+
+async function withRetries(sync: () => Promise<void>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const running = sync();
+    await vi.advanceTimersByTimeAsync(8000);
+    await running;
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 async function boot() {
@@ -784,8 +794,9 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       moveAll();
       remove("gone");
       listing = { pageSize: 1, failAt: { folder: "inbox", skip: 1 } };
-      await sync();
+      await withRetries(sync);
       await until(() => status().error != null && !status().syncing, "the interrupted listing");
+      listing.failAt = undefined;
 
       expect(labelsOf("gone")).toContain("INBOX");
       expect(labelsOf("k2")).toContain("INBOX");
@@ -895,7 +906,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       const before = status().lastSyncAt!;
       const clock = vi.spyOn(Date, "now").mockReturnValue(before);
       try {
-        await sync();
+        await withRetries(sync);
         expect(status().lastSyncAt).toBe(before);
       } finally {
         clock.mockRestore();
@@ -1125,12 +1136,14 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
     );
     failedReads = true;
     await expect(
-      provider.sync(account.id, {
-        update: () => {},
-        assertActive: () => {},
-        bumpRevision: () => {},
-        newMail: async () => {},
-      }),
+      Effect.runPromise(
+        provider.sync(account.id, {
+          update: () => {},
+          assertActive: () => {},
+          bumpRevision: () => {},
+          newMail: () => Effect.void,
+        }),
+      ),
     ).rejects.toThrow("Test failure");
     expect(mailStore.getKv(`outlookDelta:${account.id}`)).toBe(cursor);
     expect(mailStore.getThreadsPage(account.id, "INBOX", 0, 10).messages).toEqual(before);

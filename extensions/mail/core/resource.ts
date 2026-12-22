@@ -23,7 +23,7 @@ import {
   pauseMailbox,
   setPushedAccounts,
   syncAccount,
-  syncAllAccounts,
+  syncAll,
 } from "./sync/mail-sync.ts";
 import { updateDockBadge } from "./sync/notifier.ts";
 import { mailAvailable, mailEnabled } from "./visibility.ts";
@@ -50,7 +50,7 @@ const refreshPush = Effect.fn("Mail.watch")(function* (pushTopic: string) {
         )
           return;
         const session = mailActivity(account.id);
-        const active = yield* Effect.result(attempt(() => watch(account.id, pushTopic)));
+        const active = yield* Effect.result(watch(account.id, pushTopic));
         if (!session.current()) return;
         if (active._tag === "Failure")
           logger.failure("otter-account", "Couldn't watch mailbox", active.failure);
@@ -72,16 +72,19 @@ export const mailResource: AccountResource = {
     hasCachedAttachment: (...file) => Effect.runPromise(hasCachedAttachment(...file)),
   },
   enabled: mailEnabled,
-  async onPush(email) {
-    if (!mailAvailable()) return;
-    if (!email) return syncAllAccounts({ force: true, trigger: "push" });
-    const owner = captureMailbox();
-    const accounts = await listAccounts();
-    if (!owner.current()) return;
-    const account = accounts.find((a) => a.email.toLowerCase() === email.toLowerCase());
-    if (account && resourceEnabled(account, "mail"))
-      syncAccount(account.id, { force: true, trigger: "push" });
-  },
+  onPush: (email) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        if (!mailAvailable()) return;
+        if (!email) return yield* syncAll({ force: true, trigger: "push" });
+        const owner = captureMailbox();
+        const accounts = yield* attempt(listAccounts);
+        if (!owner.current()) return;
+        const account = accounts.find((a) => a.email.toLowerCase() === email.toLowerCase());
+        if (account && resourceEnabled(account, "mail"))
+          syncAccount(account.id, { force: true, trigger: "push" });
+      }),
+    ),
   onRelayRefresh: refreshPush,
   onRelayOffline: () => setPushedAccounts([]),
   onSignIn: (account, check) =>
@@ -93,19 +96,25 @@ export const mailResource: AccountResource = {
       else yield* background("Mail.signatures", refreshSignatures(check));
     }),
   onGrantLost: pauseMailbox,
-  async stop(id) {
-    const provider = findProvider(id);
-    removeAccountSchedules(id);
-    await forgetAccount(id);
-    await provider?.removeAccount?.(id);
-  },
-  async removeData(id, running) {
-    if (!running) {
-      if (hasTable("mail_schedule")) removeAccountSchedules(id, false);
-      if (!hasTable("messages")) return;
-    }
-    removeAccountData(id);
-    if (running) updateDockBadge();
-    await Effect.runPromise(pruneAttachmentCache);
-  },
+  stop: (id) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const provider = findProvider(id);
+        removeAccountSchedules(id);
+        yield* forgetAccount(id);
+        if (provider?.removeAccount) yield* provider.removeAccount(id);
+      }),
+    ),
+  removeData: (id, running) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        if (!running) {
+          if (hasTable("mail_schedule")) removeAccountSchedules(id, false);
+          if (!hasTable("messages")) return;
+        }
+        removeAccountData(id);
+        if (running) updateDockBadge();
+        yield* pruneAttachmentCache;
+      }),
+    ),
 };

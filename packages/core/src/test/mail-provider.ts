@@ -2,6 +2,10 @@ import type * as Effect from "effect/Effect";
 import { answering } from "@otter/runtime/testing";
 
 const ANSWERED_WITH_EFFECTS = [
+  "sync",
+  "backfill",
+  "watchViaRelay",
+  "removeAccount",
   "listLabels",
   "getSummaries",
   "getMessage",

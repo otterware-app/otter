@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 
 import {
@@ -186,9 +187,10 @@ async function boot({
   const mailStore = await import("@otter/extension-mail/core/storage/mail-store");
   const { imapProvider } = await import("@otter/extension-mail/core/providers/imap/index");
 
-  imapProvider.sync = async (accountId) => {
-    imapSyncs.push(accountId);
-  };
+  imapProvider.sync = (accountId) =>
+    Effect.sync(() => {
+      imapSyncs.push(accountId);
+    });
   imapProvider.watch = (accountId, onChange) => {
     imapWatch = { accountId, onChange, stopped: false };
     const watch = imapWatch;

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { turnedOffMailboxes } from "../visibility.ts";
 import { captureMailActivity } from "../activity.ts";
 import { platform } from "@otter/runtime/platform";
@@ -38,12 +39,17 @@ import {
   requiredString,
 } from "./input.ts";
 
+const pictureInput = z.object({ address: z.unknown().optional(), picture: z.unknown().optional() });
+
 export const accounts = {
   listAccounts: accountViews,
   addAccount: (p) => signIn("google", p),
   addOutlookAccount: (p) => signIn("microsoft", p),
   mailProviders: () =>
-    attempt(async () => ({ outlook: (await platform().microsoft?.available()) ?? false })),
+    Effect.gen(function* () {
+      const { microsoft } = platform();
+      return { outlook: microsoft ? yield* attempt(() => microsoft.available()) : false };
+    }),
   cancelAddAccount: cancelSignIn,
   removeAccount: (p) => removeConnection(p?.accountId).pipe(Effect.as({ ok: true })),
 
@@ -76,7 +82,7 @@ export const accounts = {
         return yield* Effect.fail(new Error("That picture is too large, or isn't an image."));
       }
       // { address, picture }: one alias mailbox's; "" removes it.
-      const aliasPicture = p?.aliasPicture as { address?: unknown; picture?: unknown } | undefined;
+      const aliasPicture = p?.aliasPicture && (pictureInput.safeParse(p.aliasPicture).data ?? {});
       let aliasEdit: { address: string; picture: string } | undefined;
       if (aliasPicture) {
         const address = (yield* requiredString(
@@ -122,9 +128,9 @@ export const accounts = {
       if (edited.length > 0)
         yield* background(
           "Identity.editMailbox",
-          attempt(async () => {
-            if (owner.current()) await accountEdited(updated, edited);
-          }),
+          Effect.suspend(() =>
+            owner.current() ? attempt(() => accountEdited(updated, edited)) : Effect.void,
+          ),
         );
       yield* evaluate(owner.assertActive);
       updateDockBadge();

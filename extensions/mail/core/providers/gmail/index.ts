@@ -17,7 +17,7 @@ import {
   getThread,
   getUnsubscribeHeaders,
 } from "./messages.ts";
-import { inTier, isCoolingDown } from "./quota.ts";
+import { isCoolingDown } from "./quota.ts";
 import { saveDraft, sendDraft, sendMessage, sendRawMessage } from "./send.ts";
 import { getSendAs, getSignature, setSignature } from "./settings.ts";
 import { backfillGmail, needsBackfill, syncGmail } from "./sync.ts";
@@ -34,7 +34,6 @@ export const gmailProvider: MailProvider = {
   sync: syncGmail,
   needsBackfill,
   backfill: backfillGmail,
-  background: inTier,
   isCoolingDown,
   errorKind,
   describeError,

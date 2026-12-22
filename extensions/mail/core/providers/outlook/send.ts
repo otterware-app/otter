@@ -13,7 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { z } from "zod";
 import { toBase64, utf8Encode } from "@otter/shared/bytes";
-import { asError, attempt, evaluate } from "@otter/runtime/effects";
+import { asError, evaluate } from "@otter/runtime/effects";
 import { logger, UserError } from "@otter/runtime/logger";
 import { sharedMailbox } from "@otter/runtime/connections/account-store";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
@@ -433,7 +433,7 @@ export const saveDraft = Effect.fnUntraced(function* (
   draft: DraftSave,
 ): Effect.fn.Return<SavedDraft, Error | DraftChanged> {
   const owner = mailboxSession(accountId);
-  const fingerprint = yield* attempt(() => attachmentFingerprint(draft.attachments));
+  const fingerprint = yield* attachmentFingerprint(draft.attachments);
   yield* evaluate(owner.assertActive);
   const { saved, uploaded } = yield* writeDraft(accountId, draft, fingerprint);
   yield* evaluate(owner.assertActive);

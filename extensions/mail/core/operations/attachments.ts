@@ -26,7 +26,7 @@ export const attachments = {
     Effect.gen(function* () {
       const files = yield* filesForCall;
       const existingBytes = asNumber(p?.existingBytes) ?? 0;
-      return yield* attempt(() => pickComposeAttachments(existingBytes, files));
+      return yield* pickComposeAttachments(existingBytes, files);
     }),
 
   getAttachmentData: (p) =>

@@ -1,3 +1,4 @@
+import { evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { isAccountId } from "@otter/runtime/connections/account-store";
 import { UserError } from "@otter/runtime/logger";
@@ -18,37 +19,47 @@ function mailbox(accountId: string) {
   return active;
 }
 
-export async function selectedSubject({ accountId, messageId }: Selection) {
-  mailbox(accountId);
-  const subject = getMessageSubject(accountId, messageId);
-  if (subject === undefined) throw unavailable();
-  return subject;
-}
+const subjectOf = ({ accountId, messageId }: Selection) =>
+  evaluate(() => {
+    mailbox(accountId);
+    const subject = getMessageSubject(accountId, messageId);
+    if (subject === undefined) throw unavailable();
+    return subject;
+  });
 
-export async function selectedMessageLink(selection: Selection) {
-  await selectedSubject(selection);
-  const { accountId, messageId } = selection;
-  // This address also opens in versions installed before the /mail route.
-  return `https://mail.otterware.app/${encodeURIComponent(accountId)}/INBOX/${encodeURIComponent(messageId)}`;
-}
+export const selectedSubject = (selection: Selection) => Effect.runPromise(subjectOf(selection));
+
+export const selectedMessageLink = (selection: Selection) =>
+  Effect.runPromise(
+    subjectOf(selection).pipe(
+      Effect.map(() => {
+        const { accountId, messageId } = selection;
+        // This address also opens in versions installed before the /mail route.
+        return `https://mail.otterware.app/${encodeURIComponent(accountId)}/INBOX/${encodeURIComponent(messageId)}`;
+      }),
+    ),
+  );
 
 // Capture the mailbox before the destination service checks its own permissions.
-export function selectMailFile({
+function selectedFile({
   accountId,
   messageId,
   attachmentId,
 }: Selection & { attachmentId?: string }) {
   const owner = mailbox(accountId);
-  return async () => {
-    owner.assertActive();
-    const message = getMessageDetail(accountId, messageId);
-    if (!message) throw unavailable();
+  return Effect.gen(function* () {
+    const message = yield* evaluate(() => {
+      owner.assertActive();
+      return getMessageDetail(accountId, messageId);
+    });
+    if (!message) return yield* Effect.fail(unavailable());
     const { subject, bodyHtml, bodyText } = message;
     if (attachmentId === undefined) return { subject, bodyHtml, bodyText };
     const part = message.attachments.find((item) => item.id === attachmentId);
-    if (!part || !attachmentId) throw new UserError("That attachment isn't on this email.");
-    const bytes = await Effect.runPromise(getAttachmentBytes(accountId, messageId, attachmentId));
-    owner.assertActive();
+    if (!part || !attachmentId)
+      return yield* Effect.fail(new UserError("That attachment isn't on this email."));
+    const bytes = yield* getAttachmentBytes(accountId, messageId, attachmentId);
+    yield* evaluate(owner.assertActive);
     return {
       subject,
       attachment: {
@@ -57,11 +68,19 @@ export function selectMailFile({
         bytes,
       },
     };
-  };
+  });
 }
 
-export async function selectedAttachmentBytes(selection: Selection & { attachmentId: string }) {
-  const { attachment } = await selectMailFile(selection)();
-  if (!attachment) throw unavailable();
-  return attachment.bytes;
+export function selectMailFile(selection: Selection & { attachmentId?: string }) {
+  const read = selectedFile(selection);
+  return () => Effect.runPromise(read);
 }
+
+export const selectedAttachmentBytes = (selection: Selection & { attachmentId: string }) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { attachment } = yield* selectedFile(selection);
+      if (!attachment) return yield* Effect.fail(unavailable());
+      return attachment.bytes;
+    }),
+  );

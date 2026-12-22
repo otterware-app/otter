@@ -70,7 +70,7 @@ const mail = (id: string, patch: Partial<MessageSummary> = {}): MessageSummary =
 });
 const notify = async (...added: MessageSummary[]) => {
   state.notifications = [];
-  await notifyNewMail(session, added, LAST_SYNC);
+  await Effect.runPromise(notifyNewMail(session, added, LAST_SYNC));
   return state.notifications;
 };
 

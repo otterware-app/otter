@@ -1,3 +1,7 @@
+import * as Effect from "effect/Effect";
+import { evaluate } from "@otter/runtime/effects";
+import * as Result from "effect/Result";
+import { z } from "zod";
 import { backendCache } from "@otter/runtime/cache";
 // A delta removal can mean a move: look up the immutable message id before deleting its cached copy.
 
@@ -18,14 +22,13 @@ import {
   type Mailbox,
 } from "./folders.ts";
 import {
-  inCallersLane,
+  askGraph,
   GraphError,
-  graph,
   askGraphAll,
   isAccessDenied,
   type Page,
 } from "@otter/runtime/connections/graph";
-import { withId } from "./answers.ts";
+import { message, withId } from "./answers.ts";
 import {
   findApiMessages,
   getApiMessages,
@@ -39,34 +42,50 @@ import {
 const PAGE_SIZE = 100;
 const WRITE_BATCH = 25;
 
-async function writeSummaries(
+const writeSummaries = Effect.fnUntraced(function* (
   accountId: string,
   summaries: MessageSummary[],
   ctx: SyncContext,
   counted = false,
-): Promise<void> {
+): Effect.fn.Return<void, Error> {
   for (let i = 0; i < summaries.length; i += WRITE_BATCH) {
-    if (i > 0) await yieldThread();
-    ctx.assertActive();
+    if (i > 0) yield* Effect.promise(yieldThread);
+    yield* evaluate(ctx.assertActive);
     store.upsertMessages(accountId, summaries.slice(i, i + WRITE_BATCH), { counted });
   }
-}
+});
 
-type FolderDelta = {
-  link: string;
-  done: boolean;
-  draftDates?: boolean;
-  label?: string | null;
-  unlisted?: string[];
-};
-type DeltaState = Record<string, FolderDelta>;
+const deltaPage = z.object({
+  value: z
+    .array(message)
+    .nullish()
+    .transform((items) => items ?? []),
+  "@odata.nextLink": z
+    .string()
+    .nullish()
+    .transform((link) => link ?? undefined),
+  "@odata.deltaLink": z
+    .string()
+    .nullish()
+    .transform((link) => link ?? undefined),
+});
+const folderDelta = z.object({
+  link: z.string(),
+  done: z.boolean(),
+  draftDates: z.boolean().optional(),
+  label: z.string().nullish(),
+  unlisted: z.array(z.string()).optional(),
+});
+const deltaState = z.record(z.string(), folderDelta);
+type FolderDelta = z.infer<typeof folderDelta>;
+type DeltaState = z.infer<typeof deltaState>;
 
 const deltaKey = (accountId: string) => `outlookDelta:${accountId}`;
 const peekedKey = (accountId: string) => `outlookPeeked:${accountId}`;
 
 function readDelta(accountId: string): DeltaState {
   try {
-    return JSON.parse(store.getKv(deltaKey(accountId)) || "{}") as DeltaState;
+    return deltaState.parse(JSON.parse(store.getKv(deltaKey(accountId)) || "{}"));
   } catch {
     return {};
   }
@@ -121,12 +140,12 @@ const FOLDERS_MIN_GAP_MS = 30_000;
 const FOLDERS_MAX_AGE_MS = 2 * 60_000;
 const folderRefresh = backendCache(() => new Map<string, { at: number; dirty: boolean }>());
 
-async function refreshFolders(
+const refreshFolders = Effect.fnUntraced(function* (
   accountId: string,
   mailChanged: boolean,
   ctx: SyncContext,
   force = false,
-): Promise<Mailbox> {
+): Effect.fn.Return<Mailbox, Error> {
   const before = mailboxOf(accountId);
   let state = folderRefresh().get(accountId);
   if (!state) folderRefresh().set(accountId, (state = { at: 0, dirty: true }));
@@ -135,15 +154,15 @@ async function refreshFolders(
   if (!force && before && age < FOLDERS_MAX_AGE_MS && !(state.dirty && age > FOLDERS_MIN_GAP_MS)) {
     return before;
   }
-  const mailbox = await inCallersLane(readMailbox(accountId));
-  ctx.assertActive();
+  const mailbox = yield* readMailbox(accountId, undefined, ctx.assertActive);
+  yield* evaluate(ctx.assertActive);
   state.at = Date.now();
   state.dirty = false;
   followFolderChanges(accountId, before, mailbox);
   store.upsertLabels(accountId, labelsOf(accountId, mailbox));
   ctx.bumpRevision();
   return mailbox;
-}
+});
 
 function followFolderChanges(accountId: string, before: Mailbox | null, after: Mailbox): void {
   if (!before) return;
@@ -168,7 +187,11 @@ function followFolderChanges(accountId: string, before: Mailbox | null, after: M
  * Archive, which had none before ARCHIVE) moves its cached mail to the new
  * label. The cache can't tell which mail had none: Outlook lists the folder.
  */
-async function relabelFolders(accountId: string, mailbox: Mailbox, ctx: SyncContext) {
+const relabelFolders = Effect.fnUntraced(function* (
+  accountId: string,
+  mailbox: Mailbox,
+  ctx: SyncContext,
+) {
   for (const folder of mailbox.folders) {
     const state = readDelta(accountId)[folder.id];
     if (!state || isRefused(accountId, folder.id)) continue;
@@ -180,20 +203,20 @@ async function relabelFolders(accountId: string, mailbox: Mailbox, ctx: SyncCont
           ? null
           : folder.labelId;
     if (had !== folder.labelId) {
-      let ids: { id: string }[];
-      try {
-        ids = await inCallersLane(
-          askGraphAll(
-            withId,
-            accountId,
-            `/me/mailFolders/${encodeURIComponent(folder.id)}/messages?$select=id&$top=500`,
-          ),
-        );
-      } catch (err) {
-        if (refuse(accountId, folder, mailbox, err)) continue;
-        throw err;
+      const result = yield* Effect.result(
+        askGraphAll(
+          withId,
+          accountId,
+          `/me/mailFolders/${encodeURIComponent(folder.id)}/messages?$select=id&$top=500`,
+        ),
+      );
+      if (Result.isFailure(result)) {
+        yield* evaluate(ctx.assertActive);
+        if (refuse(accountId, folder, mailbox, result.failure)) continue;
+        return yield* Effect.fail(result.failure);
       }
-      ctx.assertActive();
+      const ids = result.success;
+      yield* evaluate(ctx.assertActive);
       store.applyHistoryChanges(
         accountId,
         ids.flatMap(({ id }) => [
@@ -211,22 +234,27 @@ async function relabelFolders(accountId: string, mailbox: Mailbox, ctx: SyncCont
       ctx.bumpRevision();
     }
     if (state.label !== folder.labelId) {
+      yield* evaluate(ctx.assertActive);
       setFolderDelta(accountId, folder.id, { ...state, label: folder.labelId });
     }
   }
-}
+});
 
-export async function syncOutlook(accountId: string, ctx: SyncContext): Promise<void> {
+export const syncOutlook = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   ctx.update({ phase: mailboxOf(accountId) ? "incremental" : "labels" });
   const lastRead = folderRefresh().get(accountId)?.at;
-  const mailbox = await refreshFolders(accountId, false, ctx);
+  const mailbox = yield* refreshFolders(accountId, false, ctx);
   // Counts just read from Outlook already hold what the deltas below move them by: read them
   // again after, rather than count those changes twice.
   const readNow = folderRefresh().get(accountId)?.at !== lastRead;
-  await relabelFolders(accountId, mailbox, ctx);
-  await repairRegularIds(accountId, ctx);
+  yield* relabelFolders(accountId, mailbox, ctx);
+  yield* repairRegularIds(accountId, ctx);
+  yield* evaluate(ctx.assertActive);
   dropSkippedFolderMail(accountId, ctx);
-  if (store.getKv(peekedKey(accountId)) !== "1") await peekInbox(accountId, mailbox, ctx);
+  if (store.getKv(peekedKey(accountId)) !== "1") yield* peekInbox(accountId, mailbox, ctx);
 
   ctx.update({ phase: "incremental", synced: 0 });
   const delta = readDelta(accountId);
@@ -237,6 +265,7 @@ export async function syncOutlook(accountId: string, ctx: SyncContext): Promise<
     // Delta links keep the old field selection. Re-list Drafts once to recover
     // previously collapsed siblings and date each by its own last modification.
     if (folder.labelId === "DRAFT" && state && !state.draftDates) {
+      yield* evaluate(ctx.assertActive);
       setFolderDelta(accountId, folder.id, {
         link: firstDelta(folder.id),
         done: false,
@@ -247,97 +276,104 @@ export async function syncOutlook(accountId: string, ctx: SyncContext): Promise<
       continue;
     }
     if (!state?.done || isRefused(accountId, folder.id)) continue;
-    const result = await followDelta(accountId, mailbox, folder, state.link, ctx);
+    const result = yield* followDelta(accountId, mailbox, folder, state.link, ctx);
     added.push(...result.added);
     changed ||= result.changed;
   }
   if (changed) {
     ctx.bumpRevision();
-    await refreshFolders(accountId, true, ctx, readNow);
+    yield* refreshFolders(accountId, true, ctx, readNow);
   }
-  await ctx.newMail(added.filter((m) => m.labelIds.includes("INBOX")));
-}
+  yield* ctx.newMail(added.filter((m) => m.labelIds.includes("INBOX")));
+});
 
-async function peekInbox(accountId: string, mailbox: Mailbox, ctx: SyncContext): Promise<void> {
+const peekInbox = Effect.fnUntraced(function* (
+  accountId: string,
+  mailbox: Mailbox,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   const inbox = mailbox.wellKnown.inbox!;
-  const page = await graph<Page<ApiMessage>>(
+  const page = yield* askGraph(
+    deltaPage,
     accountId,
     `/me/mailFolders/${encodeURIComponent(inbox)}/messages?$top=50&$orderby=receivedDateTime desc&$select=${SUMMARY_FIELDS}`,
   );
-  ctx.assertActive();
-  await writeSummaries(
+  yield* evaluate(ctx.assertActive);
+  yield* writeSummaries(
     accountId,
     (page.value ?? []).map((m) => toSummary(accountId, m)),
     ctx,
   );
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   store.recountLabels(accountId, ["INBOX", "UNREAD", "STARRED", "IMPORTANT"]);
   store.setKv(peekedKey(accountId), "1");
   ctx.bumpRevision();
-}
+});
 
 /**
  * Replays a folder's delta from its link. Every page is read before anything
  * is written, so a failure midway leaves the link and the cache as they were
  * and the next run asks again.
  */
-async function followDelta(
+const followDelta = Effect.fnUntraced(function* (
   accountId: string,
   mailbox: Mailbox,
   folder: Folder,
   link: string,
   ctx: SyncContext,
-): Promise<{ added: MessageSummary[]; changed: boolean }> {
+): Effect.fn.Return<{ added: MessageSummary[]; changed: boolean }, Error> {
   const present: ApiMessage[] = [];
   const removed: string[] = [];
   let next: string | undefined = link;
   let deltaLink = link;
-  try {
-    while (next) {
-      const page: Page<ApiMessage> = await graph<Page<ApiMessage>>(accountId, next, {
+  while (next) {
+    const result: Result.Result<Page<ApiMessage>, Error> = yield* Effect.result(
+      askGraph(deltaPage, accountId, next, {
         prefer: [`odata.maxpagesize=${PAGE_SIZE}`],
-      });
-      for (const message of page.value ?? []) {
-        if (message["@removed"]) removed.push(message.id);
-        else present.push(message);
+      }),
+    );
+    yield* evaluate(ctx.assertActive);
+    if (Result.isFailure(result)) {
+      const err = result.failure;
+      if (err instanceof GraphError && (err.status === 410 || /syncState|resync/i.test(err.code))) {
+        logger.info("outlook-sync", `delta expired for a folder of ${accountId}; listing it again`);
+        setFolderDelta(accountId, folder.id, {
+          link: firstDelta(folder.id),
+          done: false,
+          draftDates: folder.labelId === "DRAFT" || undefined,
+          label: folder.labelId,
+          unlisted: folder.labelId ? store.getMessageIdsForLabel(accountId, folder.labelId) : [],
+        });
+        return { added: [], changed: false };
       }
-      next = page["@odata.nextLink"];
-      if (page["@odata.deltaLink"]) deltaLink = page["@odata.deltaLink"];
+      if (refuse(accountId, folder, mailbox, err)) return { added: [], changed: false };
+      return yield* Effect.fail(err);
     }
-  } catch (err) {
-    if (err instanceof GraphError && (err.status === 410 || /syncState|resync/i.test(err.code))) {
-      logger.info("outlook-sync", `delta expired for a folder of ${accountId}; listing it again`);
-      setFolderDelta(accountId, folder.id, {
-        link: firstDelta(folder.id),
-        done: false,
-        draftDates: folder.labelId === "DRAFT" || undefined,
-        label: folder.labelId,
-        unlisted: folder.labelId ? store.getMessageIdsForLabel(accountId, folder.labelId) : [],
-      });
-      return { added: [], changed: false };
+    const page: Page<ApiMessage> = result.success;
+    for (const message of page.value ?? []) {
+      if (message["@removed"]) removed.push(message.id);
+      else present.push(message);
     }
-    if (refuse(accountId, folder, mailbox, err)) return { added: [], changed: false };
-    throw err;
+    next = page["@odata.nextLink"];
+    if (page["@odata.deltaLink"]) deltaLink = page["@odata.deltaLink"];
   }
 
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   // Read/flag changes can carry only part of a message. Resolve the current
   // summaries in batches before replacing any cached headers or labels.
-  const summaries = (
-    await inCallersLane(
-      getApiMessages(accountId, [...new Set(present.map((m) => m.id))], SUMMARY_FIELDS, true),
-    )
-  ).map((m) => toSummary(accountId, m));
+  const summaries = (yield* getApiMessages(
+    accountId,
+    [...new Set(present.map((m) => m.id))],
+    SUMMARY_FIELDS,
+    true,
+  )).map((m) => toSummary(accountId, m));
   const presentIds = new Set(present.map((m) => m.id));
   const gone = removed.filter((id) => !presentIds.has(id));
   const ops: store.HistoryOp[] = [];
   const moved: MessageSummary[] = [];
   if (gone.length > 0) {
     const found = new Map(
-      (await inCallersLane(getApiMessages(accountId, gone, SUMMARY_FIELDS, true))).map((m) => [
-        m.id,
-        m,
-      ]),
+      (yield* getApiMessages(accountId, gone, SUMMARY_FIELDS, true)).map((m) => [m.id, m]),
     );
     for (const id of gone) {
       const message = found.get(id);
@@ -347,21 +383,21 @@ async function followDelta(
     }
   }
 
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   const fresh = new Set(
     store.filterUnknownIds(
       accountId,
       summaries.map((m) => m.id),
     ),
   );
-  await writeSummaries(accountId, summaries, ctx, true);
+  yield* writeSummaries(accountId, summaries, ctx, true);
   for (let i = 0; i < ops.length; i += WRITE_BATCH) {
-    if (i > 0) await yieldThread();
-    ctx.assertActive();
+    if (i > 0) yield* Effect.promise(yieldThread);
+    yield* evaluate(ctx.assertActive);
     store.applyHistoryChanges(accountId, ops.slice(i, i + WRITE_BATCH));
   }
-  await writeSummaries(accountId, moved, ctx, true);
-  ctx.assertActive();
+  yield* writeSummaries(accountId, moved, ctx, true);
+  yield* evaluate(ctx.assertActive);
   setFolderDelta(accountId, folder.id, {
     ...readDelta(accountId)[folder.id],
     link: deltaLink,
@@ -372,7 +408,7 @@ async function followDelta(
     added: summaries.filter((m) => fresh.has(m.id) && m.unread),
     changed: summaries.length > 0 || gone.length > 0,
   };
-}
+});
 
 export function needsBackfill(accountId: string): boolean {
   const mailbox = mailboxOf(accountId);
@@ -411,7 +447,10 @@ const listedSummaries = (accountId: string, page: Page<ApiMessage>): MessageSumm
     .filter((m) => !m["@removed"] && isSyncedFolder(accountId, m.parentFolderId))
     .map((m) => toSummary(accountId, m));
 
-async function storeListedPage(listing: Listing, page: Page<ApiMessage>): Promise<void> {
+const storeListedPage = Effect.fnUntraced(function* (
+  listing: Listing,
+  page: Page<ApiMessage>,
+): Effect.fn.Return<void, Error> {
   const { accountId, folder, progress, ctx } = listing;
   const summaries = listedSummaries(accountId, page);
   const unknown = new Set(
@@ -420,13 +459,13 @@ async function storeListedPage(listing: Listing, page: Page<ApiMessage>): Promis
       summaries.map((m) => m.id),
     ),
   );
-  await writeSummaries(accountId, summaries, ctx);
+  yield* writeSummaries(accountId, summaries, ctx);
   progress.synced += unknown.size;
   const next = page["@odata.nextLink"];
   const before = readDelta(accountId)[folder.id] ?? { label: folder.labelId };
   const unlisted = before.unlisted && stillUnlisted(accountId, before.unlisted, page, summaries);
-  if (unlisted && !next) await reconcileUnlisted(accountId, unlisted, ctx);
-  ctx.assertActive();
+  if (unlisted && !next) yield* reconcileUnlisted(accountId, unlisted, ctx);
+  yield* evaluate(ctx.assertActive);
   setFolderDelta(accountId, folder.id, {
     ...before,
     draftDates: folder.labelId === "DRAFT" || undefined,
@@ -436,33 +475,40 @@ async function storeListedPage(listing: Listing, page: Page<ApiMessage>): Promis
   });
   ctx.update({ synced: progress.synced });
   if (summaries.length > 0) ctx.bumpRevision();
-}
+});
 
-async function listFolder(listing: Listing): Promise<"listed" | "refused"> {
+const listFolder = Effect.fnUntraced(function* (
+  listing: Listing,
+): Effect.fn.Return<"listed" | "refused", Error> {
   const { accountId, mailbox, folder, ctx } = listing;
   if (isRefused(accountId, folder.id)) return "refused";
   const state = readDelta(accountId)[folder.id];
   if (state?.done) return "listed";
   let next: string | undefined = state?.link ?? firstDelta(folder.id);
   while (next) {
-    let page: Page<ApiMessage>;
-    try {
-      page = await graph<Page<ApiMessage>>(accountId, next, {
+    const result: Result.Result<Page<ApiMessage>, Error> = yield* Effect.result(
+      askGraph(deltaPage, accountId, next, {
         prefer: [`odata.maxpagesize=${PAGE_SIZE}`],
-      });
-    } catch (err) {
-      if (!refuse(accountId, folder, mailbox, err)) throw err;
+      }),
+    );
+    yield* evaluate(ctx.assertActive);
+    if (Result.isFailure(result)) {
+      if (!refuse(accountId, folder, mailbox, result.failure))
+        return yield* Effect.fail(result.failure);
       return "refused";
     }
-    ctx.assertActive();
-    await storeListedPage(listing, page);
-    ctx.assertActive();
+    const page: Page<ApiMessage> = result.success;
+    yield* storeListedPage(listing, page);
+    yield* evaluate(ctx.assertActive);
     next = page["@odata.nextLink"];
   }
   return "listed";
-}
+});
 
-export async function backfillOutlook(accountId: string, ctx: SyncContext): Promise<void> {
+export const backfillOutlook = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   const mailbox = mailboxOf(accountId);
   if (!mailbox) return;
   const total = mailbox.folders.reduce((sum, f) => sum + f.total, 0);
@@ -470,11 +516,11 @@ export async function backfillOutlook(accountId: string, ctx: SyncContext): Prom
   ctx.update({ phase: "full", synced: progress.synced, total: total || null });
   let complete = true;
   for (const folder of mailbox.folders) {
-    const outcome = await listFolder({ accountId, mailbox, folder, progress, ctx });
-    ctx.assertActive();
+    const outcome = yield* listFolder({ accountId, mailbox, folder, progress, ctx });
+    yield* evaluate(ctx.assertActive);
     if (outcome === "refused") complete = false;
   }
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   store.recountLabels(
     accountId,
     labelsOf(accountId, mailbox).map((l) => l.id),
@@ -486,16 +532,16 @@ export async function backfillOutlook(accountId: string, ctx: SyncContext): Prom
     "outlook-sync",
     `listed ${complete ? "every folder" : "the folders it may read"} of ${accountId}`,
   );
-}
+});
 
-async function reconcileUnlisted(
+const reconcileUnlisted = Effect.fnUntraced(function* (
   accountId: string,
   ids: string[],
   ctx: SyncContext,
-): Promise<void> {
+): Effect.fn.Return<void, Error> {
   if (ids.length === 0) return;
-  const { found, gone } = await inCallersLane(findApiMessages(accountId, ids));
-  ctx.assertActive();
+  const { found, gone } = yield* findApiMessages(accountId, ids);
+  yield* evaluate(ctx.assertActive);
   const synced = found.filter((m) => isSyncedFolder(accountId, m.parentFolderId));
   const kept = new Set(synced.map((m) => m.id));
   store.applyHistoryChanges(accountId, [
@@ -507,35 +553,42 @@ async function reconcileUnlisted(
     synced.map((m) => toSummary(accountId, m)),
   );
   ctx.bumpRevision();
-}
+});
 
-async function repairRegularIds(accountId: string, ctx: SyncContext): Promise<void> {
+const repairRegularIds = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   const regular = REGULAR_ID_PREFIXES.flatMap((prefix) =>
     store.getMessageIdsWithPrefix(accountId, prefix),
   );
   if (regular.length === 0 || hasPendingLabelWrites(accountId)) return;
-  let immutable: Map<string, string>;
-  let gone: string[];
-  let fresh: ApiMessage[];
-  try {
-    immutable = await inCallersLane(toImmutableIds(accountId, regular));
-    ({ gone } = await inCallersLane(
-      findApiMessages(
+  const repair = yield* Effect.result(
+    Effect.gen(function* () {
+      const immutable = yield* toImmutableIds(accountId, regular);
+      const { gone } = yield* findApiMessages(
         accountId,
         regular.filter((id) => !immutable.has(id)),
-      ),
-    ));
-    fresh = await inCallersLane(
-      getApiMessages(accountId, [...new Set(immutable.values())], SUMMARY_FIELDS, true),
-    );
-  } catch (err) {
-    if (err instanceof SyncCancelled) throw err;
+      );
+      const fresh = yield* getApiMessages(
+        accountId,
+        [...new Set(immutable.values())],
+        SUMMARY_FIELDS,
+        true,
+      );
+      return { immutable, gone, fresh };
+    }),
+  );
+  if (Result.isFailure(repair)) {
+    const err = repair.failure;
+    if (err instanceof SyncCancelled) return yield* Effect.fail(err);
     logger.warn("outlook-sync", `couldn't repair regular ids of ${accountId}; trying next sync`, {
       error: (err as Error).message,
     });
     return;
   }
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
+  const { immutable, gone, fresh } = repair.success;
   const replaced = new Set(fresh.map((m) => m.id));
   const dropped = [
     ...regular.filter((id) => {
@@ -554,7 +607,7 @@ async function repairRegularIds(accountId: string, ctx: SyncContext): Promise<vo
   for (const m of summaries) for (const l of m.labelIds) touched.add(l);
   store.recountLabels(accountId, [...touched]);
   ctx.bumpRevision();
-}
+});
 
 function dropSkippedFolderMail(accountId: string, ctx: SyncContext): void {
   const ids = skippedFolderIds(accountId).flatMap((folderId) =>
