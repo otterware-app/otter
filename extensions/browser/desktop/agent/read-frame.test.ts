@@ -130,7 +130,7 @@ it("says what a control holds, never a password", () => {
       "- textbox "" value="vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv…" [disabled] [ref=s1f0e5]",
       "- checkbox "" type=checkbox [checked] [ref=s1f0e6]",
       "- radio "" type=radio [unchecked, selected] [ref=s1f0e7]",
-      "- button "its value" [expanded] [ref=s1f0e8]",
+      "- button "Menu" [expanded] [ref=s1f0e8]",
       "- textbox "note" value="note" [ref=s1f0e9]",
       "- text: note",
     ]

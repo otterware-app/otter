@@ -67,8 +67,10 @@ export function readFrame(prefix: string): string {
       ?.split(/\s+/)
       .map((id) => el.ownerDocument.getElementById(id)?.textContent ?? "")
       .join(" ");
-  const buttonValue = (input: HTMLInputElement) =>
-    ["button", "submit"].includes(input.type) ? input.value : "";
+  const inputButtonLabel = (el: Element) => {
+    const input = el as HTMLInputElement;
+    return el.tagName === "INPUT" && ["button", "submit"].includes(input.type) ? input.value : "";
+  };
   const nameOf = (el: Element): string =>
     clip(
       el.getAttribute("aria-label") ||
@@ -77,7 +79,7 @@ export function readFrame(prefix: string): string {
         el.getAttribute("placeholder") ||
         el.getAttribute("title") ||
         el.getAttribute("alt") ||
-        buttonValue(el as HTMLInputElement) ||
+        inputButtonLabel(el) ||
         (el as HTMLElement).innerText ||
         "",
     );

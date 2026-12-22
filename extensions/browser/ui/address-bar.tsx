@@ -106,6 +106,11 @@ export function AddressBar({
   );
 }
 
+function nextHighlight(at: number, by: 1 | -1, count: number): number {
+  if (by === 1) return (at + 1) % count;
+  return at <= 0 ? count - 1 : at - 1;
+}
+
 function inputClassName({
   start,
   compact,
@@ -156,10 +161,6 @@ function useAddressInput({
     const next = addressToUrl(draft);
     if (next) go(next);
   };
-  const moveHighlight = (by: 1 | -1) => {
-    const n = suggestions.length;
-    setHighlight((at) => (at + by + n) % n);
-  };
   const inputHandlers = {
     onFocus: (e: FocusEvent<HTMLInputElement>) => {
       setFocused(true);
@@ -191,7 +192,8 @@ function useAddressInput({
         else if (picked.url) go(picked.url);
       } else if (suggestions.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
-        moveHighlight(e.key === "ArrowDown" ? 1 : -1);
+        const by = e.key === "ArrowDown" ? 1 : -1;
+        setHighlight((at) => nextHighlight(at, by, suggestions.length));
       }
     },
   };
