@@ -33,7 +33,7 @@
     "release:ios:agents": "node scripts/release-ios.ts --app agents",
     "typecheck": "tsc -p scripts && vp run --filter '!@otter/monorepo' --parallel --concurrency-limit 4 typecheck",
     "lint": "vp lint --report-unused-disable-directives --deny-warnings",
-    "health": "knip && jscpd . && node --test scripts/health.test.ts",
+    "health": "knip && jscpd . && node --test scripts/health.test.ts && node scripts/unrun-effects.ts",
     "hotspots": "node scripts/hotspots.ts",
     "test": "vp run -r --parallel --concurrency-limit 4 test",
     "fmt": "vp fmt",

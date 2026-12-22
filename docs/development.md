@@ -83,13 +83,14 @@ the [local gateways](#agent-gateways) for a turn, delivery, approval and relay c
 CI refuses a change that makes the code worse in ways a tool can count. `pnpm lint` and
 `pnpm health` run the same checks:
 
-| Check                                                    | Limit          | Where                    |
-| -------------------------------------------------------- | -------------- | ------------------------ |
-| Branches in a function, as Oxlint counts them (`?.` too) | 30             | `vite.config.ts`         |
-| `any`, unexplained `@ts-` comments, lint warnings        | none           | `vite.config.ts`         |
-| Unused files, exports and dependencies (Knip)            | none           | `knip.jsonc`             |
-| Copied code (jscpd)                                      | 0.64% of lines | `.jscpd.json`            |
-| Suppressed rules, each with its reason                   | 73             | `scripts/health.test.ts` |
+| Check                                                    | Limit          | Where                      |
+| -------------------------------------------------------- | -------------- | -------------------------- |
+| Branches in a function, as Oxlint counts them (`?.` too) | 30             | `vite.config.ts`           |
+| `any`, unexplained `@ts-` comments, lint warnings        | none           | `vite.config.ts`           |
+| Unused files, exports and dependencies (Knip)            | none           | `knip.jsonc`               |
+| Copied code (jscpd)                                      | 0.64% of lines | `.jscpd.json`              |
+| Suppressed rules, each with its reason                   | 73             | `scripts/health.test.ts`   |
+| Effects awaited or dropped, so never run                 | none           | `scripts/unrun-effects.ts` |
 
 Tests and made-up services are exempt from the branch limit and may use `any`. Limits only come
 down: simplify the code rather than raise one.
