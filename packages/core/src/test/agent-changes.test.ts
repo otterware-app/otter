@@ -39,9 +39,8 @@ vi.mock("@otter/extension-mail/core/operations/mail", () => ({
 }));
 
 vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
-  getThreadMessages: (_accountId: string, threadId: string) => [
-    { subject: state.refreshed ? "" : `Subject ${threadId}` },
-  ],
+  getThreadMessages: (_accountId: string, threadId: string) =>
+    Effect.sync(() => [{ subject: state.refreshed ? "" : `Subject ${threadId}` }]),
 }));
 
 const { runAgentTool, answerToolApproval } =
