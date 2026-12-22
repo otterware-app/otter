@@ -11,7 +11,6 @@ import { GraphError } from "@otter/runtime/connections/graph";
 import { cancelScheduledSend, scheduleSend, send } from "./send.ts";
 
 const graph = vi.hoisted(() => vi.fn());
-vi.mock("../../storage/database.ts", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("@otter/runtime/connections/graph", async (original) => {
   const { answering } = await import("@otter/runtime/testing");
   return {

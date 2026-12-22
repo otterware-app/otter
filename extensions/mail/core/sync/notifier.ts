@@ -1,4 +1,5 @@
-import { atomic } from "../storage/database.ts";
+import { evaluate } from "@otter/runtime/effects";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as FiberSet from "effect/FiberSet";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
@@ -58,7 +59,7 @@ const codeIn = Effect.fnUntraced(function* (
   const { accountId } = session;
   let detail = yield* mailStore.getMessageDetail(accountId, m.id);
   if (!detail && mentionsVerificationCode(`${m.subject}\n${m.snippet}`)) {
-    detail = yield* providerFor(accountId)
+    detail = yield* (yield* evaluate(() => providerFor(accountId)))
       .getMessage(accountId, m.id)
       .pipe(
         Effect.provideService(CurrentLane, "sync"),
@@ -66,7 +67,7 @@ const codeIn = Effect.fnUntraced(function* (
       );
     if (detail) {
       const fetched = detail;
-      yield* atomic(
+      yield* undisturbed(
         Effect.suspend(() =>
           session.current() ? mailStore.upsertMessageDetail(accountId, fetched) : Effect.void,
         ),
@@ -162,6 +163,7 @@ export const updateDockBadge = () =>
     const unread = mailAvailable() ? yield* mailStore.countInboxUnreadAll(turnedOffMailboxes()) : 0;
     platform().setUnreadCount(unread);
   }).pipe(
+    undisturbed,
     Effect.catchCause((cause) =>
       Effect.sync(() => logger.failure("notifier", "badge update failed", Cause.squash(cause))),
     ),

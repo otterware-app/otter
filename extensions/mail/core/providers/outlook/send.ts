@@ -1,4 +1,4 @@
-import { atomic } from "../../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 
@@ -259,7 +259,7 @@ export const send = Effect.fnUntraced(function* (
 const removeSentDraft = (owner: MailboxSession, draftId: string, expected: string) =>
   deleteDraft(owner.accountId, draftId, expected).pipe(
     Effect.flatMap(({ messageId }) =>
-      atomic(
+      undisturbed(
         Effect.gen(function* () {
           if (owner.current() && messageId) yield* store.deleteMessage(owner.accountId, messageId);
         }),
@@ -454,7 +454,7 @@ export const saveDraft = Effect.fnUntraced(function* (
     yield* verifyUpload(accountId, saved, current, uploaded);
     yield* evaluate(owner.assertActive);
   } else if (saved.changeKey && revision !== saved.changeKey) return yield* new DraftChanged();
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
       yield* store.setKv(
@@ -524,7 +524,7 @@ export const getDraftRevision = (accountId: string, draftId: string) =>
   Effect.map(readDraft(accountId, draftId), (draft) => draft?.changeKey ?? null);
 
 export const findDraftId = (accountId: string, messageId: string) =>
-  atomic(
+  undisturbed(
     Effect.gen(function* () {
       return (yield* store.getMessageLabelIds(accountId, messageId))?.includes("DRAFT")
         ? messageId

@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { captureBackend } from "@otter/runtime/cache";
@@ -6,7 +7,7 @@ import { sha256Hex, toBase64 } from "@otter/shared/bytes";
 import { platform, type Platform } from "@otter/runtime/platform";
 import { mailActivity } from "../activity.ts";
 import { providerFor } from "../providers/index.ts";
-import { getDb, atomic } from "./database.ts";
+import { getDb } from "./database.ts";
 import { getStoredDraftRevision } from "./reading.ts";
 import { getKv, setKv } from "@otter/runtime/connections/state";
 
@@ -26,11 +27,11 @@ const cacheId = Effect.fnUntraced(function* (accountId: string) {
   const id = crypto.randomUUID();
   yield* setKv(key, id);
   return id;
-}, atomic);
+}, undisturbed);
 
 const pathFor = (accountId: string, messageId: string, attachmentId: string) =>
   Effect.gen(function* () {
-    const [id, revision] = yield* atomic(
+    const [id, revision] = yield* undisturbed(
       Effect.all([cacheId(accountId), getStoredDraftRevision(accountId, messageId)]),
     );
     const hash = yield* sha256Hex(JSON.stringify([messageId, attachmentId, revision]));

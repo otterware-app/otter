@@ -4,7 +4,6 @@ import type { SyncContext } from "../provider.ts";
 import { fillOverImap } from "./imap-fill.ts";
 
 const state = vi.hoisted(() => ({ rows: [] as { labelIds: string[] }[] }));
-vi.mock("../../storage/database.ts", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("@otter/runtime/platform", async (original) => ({
   ...(await original<typeof import("@otter/runtime/platform")>()),
   platform: () => ({ google: { getAccessToken: async () => "token" }, log: () => {} }),

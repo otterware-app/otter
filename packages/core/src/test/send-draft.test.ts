@@ -518,3 +518,13 @@ it("recovers a minimized draft during its first save and after the mailbox resta
   expect(await Effect.runPromise(drafts.deleteDraft({ accountId, draftId }))).toEqual({ ok: true });
   expect(await recover()).toBeNull();
 });
+
+it("remembers a rejected composer when it retries without its draft id", async () => {
+  const { draftId } = await save();
+  const result = await send({ draftId });
+  const sessionKey = "other-composer";
+  await expect(send({ draftId, sessionKey, body: "different" })).rejects.toThrow(
+    /already submitted/i,
+  );
+  expect(await send({ sessionKey })).toEqual(result);
+});

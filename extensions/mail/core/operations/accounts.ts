@@ -1,4 +1,4 @@
-import { atomic } from "../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { turnedOffMailboxes } from "../visibility.ts";
@@ -32,14 +32,7 @@ import {
   saveSignature,
 } from "../accounts/signatures.ts";
 import { suggestSendAs } from "../accounts/send-as-suggestions.ts";
-import {
-  asNumber,
-  asString,
-  assertMailbox,
-  assertString,
-  requiredMailbox,
-  requiredString,
-} from "./input.ts";
+import { asNumber, asString, requiredMailbox, requiredString } from "./input.ts";
 
 const pictureInput = S.Struct({ address: S.optional(S.Unknown), picture: S.optional(S.Unknown) });
 const readPictureInput = S.decodeUnknownOption(pictureInput);
@@ -165,27 +158,27 @@ export const accounts = {
     }),
 
   suggestContacts: (p) =>
-    atomic(
+    undisturbed(
       Effect.gen(function* () {
-        const q = assertString(p?.q, "q");
+        const q = yield* requiredString(p?.q, "q");
         const limit = Math.min(Math.max(asNumber(p?.limit) ?? 8, 1), 20);
         return yield* mailStore.suggestContacts(q, limit, [...turnedOffMailboxes()]);
       }),
     ),
 
   syncAccount: (p) =>
-    atomic(
+    undisturbed(
       Effect.gen(function* () {
-        const accountId = assertMailbox(p?.accountId);
+        const accountId = yield* requiredMailbox(p?.accountId);
         mailSync.syncAccount(accountId, { force: true });
         return yield* mailSync.getSyncStatus(accountId);
       }),
     ),
 
   getSyncStatus: (p) =>
-    atomic(
+    undisturbed(
       Effect.gen(function* () {
-        const accountId = assertMailbox(p?.accountId);
+        const accountId = yield* requiredMailbox(p?.accountId);
         return yield* mailSync.getSyncStatus(accountId);
       }),
     ),

@@ -1,4 +1,4 @@
-import { atomic } from "../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import {
@@ -148,7 +148,7 @@ export const mirrorDraft = (
     }
     yield* mailStore.setDraftId(accountId, messageId, res.draftId, sessionKey);
     yield* mailStore.deleteOlderDraftVersions(accountId, res.draftId, messageId);
-  }, atomic);
+  }, undisturbed);
   return getAccount(accountId).pipe(
     Effect.flatMap((account) => mirror(account)),
     Effect.catch((error) =>

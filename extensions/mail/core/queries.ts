@@ -1,3 +1,4 @@
+import { evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { providerFor } from "./providers/index.ts";
 import { getThreadMessages } from "./storage/mail-store.ts";
@@ -11,4 +12,7 @@ export {
   getThreadMessages as cachedThread,
 } from "./storage/mail-store.ts";
 export const fetchMessage = (accountId: string, messageId: string) =>
-  providerFor(accountId).getMessage(accountId, messageId);
+  Effect.flatMap(
+    evaluate(() => providerFor(accountId)),
+    (provider) => provider.getMessage(accountId, messageId),
+  );

@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { withPendingLabelIds } from "./pending-label-writes.ts";
 import { getDb, atomic } from "./database.ts";
@@ -14,13 +15,13 @@ export type HistoryOp =
  * Applies one history-feed delta in a single transaction, the labels' counts moving with it.
  * Returns the ids that had label changes but aren't cached, so sync can fetch mail it missed.
  */
-export const applyHistoryChanges = Effect.fnUntraced(function* (
+const writeHistory = Effect.fnUntraced(function* (
   accountId: string,
   ops: HistoryOp[],
   { counted = true, keepPending = false } = {},
 ) {
   const sql = yield* getDb;
-  if (ops.length === 0) return { unknownIds: [] };
+  if (ops.length === 0) return { unknownIds: [], deletedIds: [] };
 
   const counts: LabelCounts = new Map();
   const unknown = new Set<string>();
@@ -82,6 +83,13 @@ export const applyHistoryChanges = Effect.fnUntraced(function* (
   if (counted) yield* moveCounts(accountId, counts);
   yield* refreshThreads(sql);
 
-  if (deletedIds.size > 0) recordDeleted(accountId, [...deletedIds]);
-  return { unknownIds: [...unknown] };
+  return { unknownIds: [...unknown], deletedIds: [...deletedIds] };
 }, atomic);
+
+export const applyHistoryChanges = Effect.fnUntraced(function* (
+  ...args: Parameters<typeof writeHistory>
+) {
+  const { unknownIds, deletedIds } = yield* writeHistory(...args);
+  recordDeleted(args[0], deletedIds);
+  return { unknownIds };
+}, undisturbed);

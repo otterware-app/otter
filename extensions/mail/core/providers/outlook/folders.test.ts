@@ -10,7 +10,6 @@ const graph = vi.hoisted(() => vi.fn());
 const graphAll = vi.hoisted(() => vi.fn());
 const graphBatch = vi.hoisted(() => vi.fn());
 
-vi.mock("../../storage/database.ts", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("../../storage/mail-store.ts", () => ({
   getKv: (k: string) => Effect.sync(() => kv.get(k) ?? null),
   setKv: (k: string, v: string) => Effect.sync(() => void kv.set(k, v)),

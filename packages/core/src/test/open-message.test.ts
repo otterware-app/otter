@@ -24,7 +24,6 @@ const cached = new Map<string, MessageDetail>();
 const logged: unknown[] = [];
 const lanes: (Lane | undefined)[] = [];
 
-vi.mock("@otter/extension-mail/core/storage/database", () => ({ atomic: <A>(work: A) => work }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: () => {
     const { getMessage, ...rest } = mailProvider(provider);

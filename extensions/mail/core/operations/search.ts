@@ -1,4 +1,4 @@
-import { atomic } from "../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import type { MailOperations, MailSearchResult } from "@otter/contracts/mail-operations";
@@ -43,7 +43,7 @@ const searchAccount = Effect.fn("Mail.searchAccount")(function* (
   );
   if (unknown.length > 0) {
     const fresh = yield* provider.getSummaries(accountId, unknown);
-    yield* atomic(
+    yield* undisturbed(
       Effect.gen(function* () {
         yield* evaluate(owner.assertActive);
         const missing = new Set(yield* mailStore.filterUnknownIds(accountId, unknown));

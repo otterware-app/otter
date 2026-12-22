@@ -1,5 +1,7 @@
+import { mailboxSession } from "@otter/runtime/connections/session";
+import { evaluate } from "@otter/runtime/effects";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
-import { atomic } from "./database.ts";
 import * as S from "effect/Schema";
 import type { SendResult } from "@otter/contracts/mail-operations";
 import { UserError } from "@otter/runtime/logger";
@@ -104,7 +106,7 @@ export const guardSubmittedDraft = Effect.fnUntraced(function* (
     draftId,
     revision,
   ));
-}, atomic);
+}, undisturbed);
 
 export type DeliveryClaim = {
   linkDraft(draftId: string, sourceRevision?: string): Effect.Effect<void, Error>;
@@ -131,6 +133,7 @@ export const claimDelivery = Effect.fnUntraced(function* (
     if (known.digest !== digest) return yield* Effect.fail(alreadySubmitted());
     return { prior: known.result };
   }
+  const owner = mailboxSession(accountId);
   const id = crypto.randomUUID();
   receipts.push({
     id,
@@ -143,6 +146,7 @@ export const claimDelivery = Effect.fnUntraced(function* (
   return {
     // Outlook can replace a deleted draft or create one as part of a send.
     linkDraft: Effect.fnUntraced(function* (next: string, sourceRevision?: string) {
+      yield* evaluate(owner.assertActive);
       if (next === draftId) return;
       const recent = yield* read(accountId, undefined, next);
       const entries = recent.filter(isReceipt);
@@ -154,9 +158,10 @@ export const claimDelivery = Effect.fnUntraced(function* (
       if (draftId && sourceRevision) receipt.source = { id: draftId, revision: sourceRevision };
       receipt.drafts.push(next);
       yield* write(accountId, recent);
-    }, atomic),
+    }, undisturbed),
     // A refused submission releases its claim. A lost response keeps it.
     finish: Effect.fnUntraced(function* (result?: Delivery) {
+      yield* evaluate(owner.assertActive);
       const recent = yield* read(accountId);
       const index = recent.findIndex((r) => isReceipt(r) && r.id === id);
       const receipt = recent[index];
@@ -164,9 +169,9 @@ export const claimDelivery = Effect.fnUntraced(function* (
       if (result) receipt.result = result;
       else recent.splice(index, 1);
       yield* write(accountId, recent);
-    }, atomic),
+    }, undisturbed),
   };
-}, atomic);
+}, undisturbed);
 
 /** Restoring from review authorizes a new composer to send this draft. */
 export const restoreDeliveryDraft = Effect.fnUntraced(function* (
@@ -180,4 +185,4 @@ export const restoreDeliveryDraft = Effect.fnUntraced(function* (
   if (!receipt) return;
   receipt.drafts = receipt.drafts.filter((id) => id !== draftId);
   yield* write(accountId, receipts);
-}, atomic);
+}, undisturbed);

@@ -2,9 +2,13 @@ import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type { MailboxSession } from "@otter/runtime/connections/session";
 import type { MailAccount, MessageSummary } from "@otter/contracts/mail-model";
-import { notifyNewMail } from "./notifier.ts";
+import { MaxOpsBeforeYield } from "effect/Scheduler";
+import { notifyNewMail, updateDockBadge } from "./notifier.ts";
 
 const state = vi.hoisted(() => ({
+  badges: [] as number[],
+  requested: false,
+  refresh: undefined as Promise<void> | undefined,
   mode: "inbox",
   account: undefined as unknown,
   notifications: [] as Record<string, unknown>[],
@@ -14,13 +18,12 @@ const state = vi.hoisted(() => ({
   failures: 0,
 }));
 
-vi.mock("../storage/database.ts", async (original) => ({
-  ...(await original<object>()),
-  atomic: <A>(work: A) => work,
-}));
 vi.mock("@otter/runtime/platform", async (original) => ({
   ...(await original<typeof import("@otter/runtime/platform")>()),
-  platform: () => ({ notify: (n: Record<string, unknown>) => state.notifications.push(n) }),
+  platform: () => ({
+    setUnreadCount: (n: number) => state.badges.push(n),
+    notify: (n: Record<string, unknown>) => state.notifications.push(n),
+  }),
 }));
 vi.mock("@otter/runtime/logger", () => ({
   logger: { failure: () => state.failures++, info: () => {} },
@@ -48,6 +51,16 @@ vi.mock("../visibility.ts", () => ({
 }));
 vi.mock("../storage/mail-store.ts", async (original) => ({
   ...(await original<typeof import("../storage/mail-store.ts")>()),
+  countInboxUnreadAll: () =>
+    Effect.gen(function* () {
+      if (state.requested) return 0;
+      state.requested = true;
+      queueMicrotask(() => {
+        state.refresh = Effect.runPromise(updateDockBadge());
+      });
+      for (let i = 0; i < 100; i++) yield* Effect.sync(() => undefined);
+      return 99;
+    }),
   getMessageDetail: () => Effect.sync(() => null),
   upsertMessageDetail: () => Effect.sync(() => {}),
 }));
@@ -180,4 +193,10 @@ it("stops as soon as the mailbox closes, and reports no failure for it", async (
   const coded = { subject: "Your verification code" };
   expect(await notify(mail("x", coded), mail("y", coded))).toEqual([]);
   expect(state.failures).toBe(0);
+});
+
+it("publishes the older badge before the next refresh", async () => {
+  await Effect.runPromise(updateDockBadge().pipe(Effect.provideService(MaxOpsBeforeYield, 20)));
+  await state.refresh;
+  expect(state.badges).toEqual([99, 0]);
 });

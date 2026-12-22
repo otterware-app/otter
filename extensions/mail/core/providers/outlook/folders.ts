@@ -1,4 +1,5 @@
-import { atomic } from "../../storage/database.ts";
+import { mailboxSession } from "@otter/runtime/connections/session";
+import { undisturbed } from "@otter/runtime/sql-client";
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import { backendCache } from "@otter/runtime/cache";
@@ -102,7 +103,7 @@ export const loadMailbox = Effect.fnUntraced(function* (accountId: string) {
   const read = saved ? savedMailbox(saved) : null;
   if (read) mailboxes().set(accountId, read);
   return read;
-});
+}, undisturbed);
 
 export function forgetFolders(accountId: string): void {
   mailboxes().delete(accountId);
@@ -255,6 +256,7 @@ export const readMailbox = Effect.fnUntraced(function* (
   assertActive?: () => void,
 ): Effect.fn.Return<Mailbox, Error> {
   const asked = { accountId, opened };
+  const owner = mailboxSession(accountId);
   const previous = yield* loadMailbox(accountId);
   const { wellKnown, triedRecoverable } = previous?.wellKnown.inbox
     ? yield* wellKnownSince(asked, previous.wellKnown)
@@ -265,14 +267,15 @@ export const readMailbox = Effect.fnUntraced(function* (
   const { value = [] } = yield* askGraph(answers.categories, accountId, MASTER_CATEGORIES, {
     opened,
   }).pipe(Effect.orElseSucceed(() => ({ value: [] })));
-  return yield* atomic(
+  return yield* undisturbed(
     Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
       if (assertActive) yield* evaluate(assertActive);
 
       const categories = value.map((c) => ({ name: c.displayName, color: c.color ?? "none" }));
       const mailbox: Mailbox = { wellKnown, folders, categories };
-      mailboxes().set(accountId, mailbox);
       yield* store.setKv(key(accountId), JSON.stringify(mailbox));
+      mailboxes().set(accountId, mailbox);
       if (triedRecoverable) recoverableRetry().set(accountId, Date.now() + RECOVERABLE_RETRY_MS);
       return mailbox;
     }),

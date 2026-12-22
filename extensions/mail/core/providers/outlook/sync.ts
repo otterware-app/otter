@@ -1,4 +1,4 @@
-import { atomic } from "../../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as G from "effect/SchemaGetter";
 import * as Option from "effect/Option";
 import { recordKey } from "@otter/contracts/formats";
@@ -49,7 +49,7 @@ const writeSummaries = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, Error> {
   for (let i = 0; i < summaries.length; i += WRITE_BATCH) {
     if (i > 0) yield* Effect.promise(yieldThread);
-    yield* atomic(
+    yield* undisturbed(
       Effect.andThen(
         evaluate(ctx.assertActive),
         store.upsertMessages(accountId, summaries.slice(i, i + WRITE_BATCH), { counted }),
@@ -98,7 +98,7 @@ const readDelta = Effect.fnUntraced(function* (accountId: string) {
 
 const writeDelta = Effect.fnUntraced(function* (accountId: string, state: DeltaState) {
   yield* store.setKv(deltaKey(accountId), JSON.stringify(state));
-}, atomic);
+}, undisturbed);
 
 const deltaFor = (state: DeltaState, folderId: string) =>
   Option.getOrUndefined(readFolderDelta(state[folderId]));
@@ -111,7 +111,7 @@ const setFolderDelta = Effect.fnUntraced(function* (
   const state: DeltaState = yield* readDelta(accountId);
   state[folderId] = { ...deltaFor(state, folderId), ...delta };
   yield* writeDelta(accountId, state);
-}, atomic);
+}, undisturbed);
 
 /**
  * Folders Outlook won't let this sign-in read (a locked system folder, say),
@@ -166,14 +166,14 @@ const refreshFolders = Effect.fnUntraced(function* (
     return before;
   }
   const mailbox = yield* readMailbox(accountId, undefined, ctx.assertActive);
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       state.at = Date.now();
       state.dirty = false;
       yield* followFolderChanges(accountId, before, mailbox);
       yield* store.upsertLabels(accountId, yield* labelsOf(accountId, mailbox));
-      ctx.bumpRevision();
+      yield* evaluate(() => ctx.bumpRevision());
     }),
   );
   return mailbox;
@@ -199,7 +199,7 @@ const followFolderChanges = Effect.fnUntraced(function* (
     }
   }
   yield* writeDelta(accountId, delta);
-}, atomic);
+}, undisturbed);
 
 /**
  * A folder whose label changed (moved into Deleted Items, say, or the
@@ -235,7 +235,7 @@ const relabelFolders = Effect.fnUntraced(function* (
         return yield* Effect.fail(result.failure);
       }
       const ids = result.success;
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(ctx.assertActive);
           yield* store.applyHistoryChanges(
@@ -252,12 +252,12 @@ const relabelFolders = Effect.fnUntraced(function* (
             accountId,
             [had, folder.labelId].filter((l) => l !== null),
           );
-          ctx.bumpRevision();
+          yield* evaluate(() => ctx.bumpRevision());
         }),
       );
     }
     if (state.label !== folder.labelId) {
-      yield* atomic(
+      yield* undisturbed(
         Effect.andThen(
           evaluate(ctx.assertActive),
           setFolderDelta(accountId, folder.id, { ...state, label: folder.labelId }),
@@ -271,7 +271,8 @@ export const syncOutlook = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
-  ctx.update({ phase: (yield* loadMailbox(accountId)) ? "incremental" : "labels" });
+  const known = yield* loadMailbox(accountId);
+  yield* evaluate(() => ctx.update({ phase: known ? "incremental" : "labels" }));
   const lastRead = folderRefresh().get(accountId)?.at;
   const mailbox = yield* refreshFolders(accountId, false, ctx);
   // Counts just read from Outlook already hold what the deltas below move them by: read them
@@ -283,7 +284,7 @@ export const syncOutlook = Effect.fnUntraced(function* (
   yield* dropSkippedFolderMail(accountId, ctx);
   if ((yield* store.getKv(peekedKey(accountId))) !== "1") yield* peekInbox(accountId, mailbox, ctx);
 
-  ctx.update({ phase: "incremental", synced: 0 });
+  yield* evaluate(() => ctx.update({ phase: "incremental", synced: 0 }));
   const delta: DeltaState = yield* readDelta(accountId);
   const added: MessageSummary[] = [];
   let changed = false;
@@ -292,7 +293,7 @@ export const syncOutlook = Effect.fnUntraced(function* (
     // Delta links keep the old field selection. Re-list Drafts once to recover
     // previously collapsed siblings and date each by its own last modification.
     if (folder.labelId === "DRAFT" && state && !state.draftDates) {
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(ctx.assertActive);
           yield* setFolderDelta(accountId, folder.id, {
@@ -312,7 +313,7 @@ export const syncOutlook = Effect.fnUntraced(function* (
     changed ||= result.changed;
   }
   if (changed) {
-    ctx.bumpRevision();
+    yield* evaluate(() => ctx.bumpRevision());
     yield* refreshFolders(accountId, true, ctx, readNow);
   }
   yield* ctx.newMail(added.filter((m) => m.labelIds.includes("INBOX")));
@@ -335,14 +336,14 @@ const peekInbox = Effect.fnUntraced(function* (
     (page.value ?? []).map((m) => toSummary(accountId, m)),
     ctx,
   );
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       yield* store.recountLabels(accountId, ["INBOX", "UNREAD", "STARRED", "IMPORTANT"]);
       yield* store.setKv(peekedKey(accountId), "1");
     }),
   );
-  ctx.bumpRevision();
+  yield* evaluate(() => ctx.bumpRevision());
 });
 
 /**
@@ -380,7 +381,7 @@ const followDelta = Effect.fnUntraced(function* (
     }
     if (!result.success) {
       logger.info("outlook-sync", `delta expired for a folder of ${accountId}; listing it again`);
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(ctx.assertActive);
           yield* setFolderDelta(accountId, folder.id, {
@@ -440,7 +441,7 @@ const followDelta = Effect.fnUntraced(function* (
   yield* writeSummaries(accountId, summaries, ctx, true);
   for (let i = 0; i < ops.length; i += WRITE_BATCH) {
     if (i > 0) yield* Effect.promise(yieldThread);
-    yield* atomic(
+    yield* undisturbed(
       Effect.andThen(
         evaluate(ctx.assertActive),
         store.applyHistoryChanges(accountId, ops.slice(i, i + WRITE_BATCH)),
@@ -448,7 +449,7 @@ const followDelta = Effect.fnUntraced(function* (
     );
   }
   yield* writeSummaries(accountId, moved, ctx, true);
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       yield* setFolderDelta(accountId, folder.id, {
@@ -457,7 +458,7 @@ const followDelta = Effect.fnUntraced(function* (
       });
     }),
   );
-  ctx.update({ synced: summaries.length });
+  yield* evaluate(() => ctx.update({ synced: summaries.length }));
   return {
     added: summaries.filter((m) => fresh.has(m.id) && m.unread),
     changed: summaries.length > 0 || gone.length > 0,
@@ -520,7 +521,7 @@ const storeListedPage = Effect.fnUntraced(function* (
   const unlisted =
     before?.unlisted && (yield* stillUnlisted(accountId, before.unlisted, page, summaries));
   if (unlisted && !next) yield* reconcileUnlisted(accountId, unlisted, ctx);
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       yield* setFolderDelta(accountId, folder.id, {
@@ -532,8 +533,8 @@ const storeListedPage = Effect.fnUntraced(function* (
       });
     }),
   );
-  ctx.update({ synced: progress.synced });
-  if (summaries.length > 0) ctx.bumpRevision();
+  yield* evaluate(() => ctx.update({ synced: progress.synced }));
+  if (summaries.length > 0) yield* evaluate(() => ctx.bumpRevision());
 });
 
 const listFolder = Effect.fnUntraced(function* (
@@ -572,14 +573,16 @@ export const backfillOutlook = Effect.fnUntraced(function* (
   if (!mailbox) return;
   const total = mailbox.folders.reduce((sum, f) => sum + f.total, 0);
   const progress = { synced: yield* store.countAllMessages(accountId) };
-  ctx.update({ phase: "full", synced: progress.synced, total: total || null });
+  yield* evaluate(() =>
+    ctx.update({ phase: "full", synced: progress.synced, total: total || null }),
+  );
   let complete = true;
   for (const folder of mailbox.folders) {
     const outcome = yield* listFolder({ accountId, mailbox, folder, progress, ctx });
     yield* evaluate(ctx.assertActive);
     if (outcome === "refused") complete = false;
   }
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       yield* store.recountLabels(
@@ -590,7 +593,7 @@ export const backfillOutlook = Effect.fnUntraced(function* (
       if (complete) yield* store.setSyncState(accountId, { fullSyncDone: true });
     }),
   );
-  ctx.bumpRevision();
+  yield* evaluate(() => ctx.bumpRevision());
   logger.info(
     "outlook-sync",
     `listed ${complete ? "every folder" : "the folders it may read"} of ${accountId}`,
@@ -604,7 +607,7 @@ const reconcileUnlisted = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, Error> {
   if (ids.length === 0) return;
   const { found, gone } = yield* findApiMessages(accountId, ids);
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       const synced = found.filter((m) => isSyncedFolder(accountId, m.parentFolderId));
@@ -619,7 +622,7 @@ const reconcileUnlisted = Effect.fnUntraced(function* (
         accountId,
         synced.map((m) => toSummary(accountId, m)),
       );
-      ctx.bumpRevision();
+      yield* evaluate(() => ctx.bumpRevision());
     }),
   );
 });
@@ -656,7 +659,7 @@ const repairRegularIds = Effect.fnUntraced(function* (
     });
     return;
   }
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       const { immutable, gone, fresh } = repair.success;
@@ -687,7 +690,7 @@ const repairRegularIds = Effect.fnUntraced(function* (
       yield* store.upsertMessages(accountId, summaries);
       for (const m of summaries) for (const l of m.labelIds) touched.add(l);
       yield* store.recountLabels(accountId, [...touched]);
-      ctx.bumpRevision();
+      yield* evaluate(() => ctx.bumpRevision());
     }),
   );
 });
@@ -702,5 +705,5 @@ const dropSkippedFolderMail = Effect.fnUntraced(function* (accountId: string, ct
     accountId,
     ids.map((id) => ({ kind: "deleted" as const, id })),
   );
-  ctx.bumpRevision();
-}, atomic);
+  yield* evaluate(() => ctx.bumpRevision());
+}, undisturbed);

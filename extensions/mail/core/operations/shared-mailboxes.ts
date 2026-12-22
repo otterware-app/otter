@@ -229,6 +229,6 @@ export const sharedMailboxes = {
       yield* evaluate(assertActive);
       broadcast("gmail:accounts-changed");
       syncAccount(email, { force: true });
-      return { ...mailbox, capabilities: capabilitiesOf(mailbox) };
+      return { ...mailbox, capabilities: yield* evaluate(() => capabilitiesOf(mailbox)) };
     }),
 } satisfies Partial<Operations<MailOperations>>;

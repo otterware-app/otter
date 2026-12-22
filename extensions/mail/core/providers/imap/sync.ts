@@ -1,4 +1,4 @@
-import { atomic } from "../../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
@@ -87,26 +87,26 @@ const readState = Effect.fnUntraced(function* (accountId: string) {
 
 const writeState = Effect.fnUntraced(function* (accountId: string, state: SyncState) {
   return yield* store.setKv(stateKey(accountId), JSON.stringify(state));
-}, atomic);
+}, undisturbed);
 
 export const syncImap = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
-  ctx.update({ phase: "labels" });
+  yield* evaluate(() => ctx.update({ phase: "labels" }));
   const { folders, statuses } = yield* readFolders(accountId);
-  const { state, first } = yield* atomic(
+  const { state, first } = yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       if (yield* writeLabels(accountId, yield* labelsOf(accountId, folders, statuses)))
-        ctx.bumpRevision();
+        yield* evaluate(() => ctx.bumpRevision());
 
       const state = yield* readState(accountId);
       for (const [path, folderState] of Object.entries(state)) {
         if (folders.get(path)) continue;
         yield* dropFolder(accountId, path, folderState.uidValidity);
         delete state[path];
-        ctx.bumpRevision();
+        yield* evaluate(() => ctx.bumpRevision());
       }
       yield* writeState(accountId, state);
 
@@ -119,18 +119,18 @@ export const syncImap = Effect.fnUntraced(function* (
     }),
   );
   const total = [...statuses.values()].reduce((sum, s) => sum + (s.messages ?? 0), 0);
-  ctx.update(
-    first
-      ? { phase: "full", synced: yield* store.countAllMessages(accountId), total }
-      : { phase: "incremental", synced: 0 },
+  const synced = first ? yield* store.countAllMessages(accountId) : 0;
+  yield* evaluate(() =>
+    ctx.update(first ? { phase: "full", synced, total } : { phase: "incremental", synced: 0 }),
   );
 
   const newMail: MessageSummary[] = [];
   for (const folder of folders.synced) {
-    yield* atomic(
+    yield* undisturbed(
       Effect.gen(function* () {
         yield* evaluate(ctx.assertActive);
-        if (yield* relabelFolder(accountId, folder, state[folder.path])) ctx.bumpRevision();
+        if (yield* relabelFolder(accountId, folder, state[folder.path]))
+          yield* evaluate(() => ctx.bumpRevision());
       }),
     );
     const run = new FolderSync(accountId, folder, ctx, state[folder.path]);
@@ -138,7 +138,7 @@ export const syncImap = Effect.fnUntraced(function* (
       .sync(statuses.get(folder.path))
       .pipe(Effect.catchTag("FolderGone", () => Effect.succeed(null)));
     if (!added) continue;
-    yield* atomic(
+    yield* undisturbed(
       Effect.gen(function* () {
         yield* evaluate(ctx.assertActive);
         state[folder.path] = run.state!;
@@ -148,7 +148,7 @@ export const syncImap = Effect.fnUntraced(function* (
     if (folder.role === "INBOX") for (const message of added) newMail.push(message);
   }
 
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
       yield* store.recountLabels(accountId, [
@@ -189,7 +189,7 @@ export const backfillDeliveredTo = Effect.fnUntraced(function* (
         ),
       );
       if (!fetched) break;
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(ctx.assertActive);
           yield* store.setDeliveredTo(
@@ -203,10 +203,10 @@ export const backfillDeliveredTo = Effect.fnUntraced(function* (
       );
     }
   }
-  yield* atomic(
+  yield* undisturbed(
     Effect.andThen(evaluate(ctx.assertActive), store.setKv(deliveredToKey(accountId), "1")),
   );
-  ctx.bumpRevision();
+  yield* evaluate(() => ctx.bumpRevision());
   logger.info("imap-sync", "read the delivery headers of the mail cached before");
 });
 
@@ -255,7 +255,7 @@ const writeLabels = Effect.fnUntraced(function* (accountId: string, labels: Mail
         .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
     );
   return key(before) !== key(yield* store.getLabels(accountId));
-}, atomic);
+}, undisturbed);
 
 const readFolders = (accountId: string) =>
   useImapClient(accountId, (client) =>
@@ -286,12 +286,15 @@ const cachedUids = Effect.fnUntraced(function* (
   uidValidity: number,
   path: string,
 ) {
-  const uids: CachedUids = new Map();
-  for (const id of yield* store.getMessageIdsWithPrefix(accountId, `${uidValidity}:`)) {
-    const ref = parseMessageId(id);
-    if (ref.path === path) uids.set(ref.uid, id);
-  }
-  return uids;
+  const ids = yield* store.getMessageIdsWithPrefix(accountId, `${uidValidity}:`);
+  return yield* evaluate(() => {
+    const uids: CachedUids = new Map();
+    for (const id of ids) {
+      const ref = parseMessageId(id);
+      if (ref.path === path) uids.set(ref.uid, id);
+    }
+    return uids;
+  });
 });
 
 const dropFolder = Effect.fnUntraced(function* (
@@ -365,7 +368,7 @@ export const renameFolderState = Effect.fnUntraced(function* (
     yield* dropFolder(accountId, from, folderState.uidValidity);
   }
   yield* writeState(accountId, state);
-}, atomic);
+}, undisturbed);
 
 class FolderSync {
   constructor(
@@ -413,9 +416,13 @@ class FolderSync {
 
       if (prev && prev.uidValidity !== mailbox.uidValidity) {
         logger.info("imap-sync", `${path} has a new UIDVALIDITY; syncing it again`);
-        yield* evaluate(this.ctx.assertActive);
-        yield* dropFolder(this.accountId, path, prev.uidValidity);
-        this.ctx.bumpRevision();
+        yield* undisturbed(
+          Effect.andThen(
+            evaluate(this.ctx.assertActive),
+            dropFolder(this.accountId, path, prev.uidValidity),
+          ),
+        );
+        yield* evaluate(() => this.ctx.bumpRevision());
         this.state = undefined;
       }
 
@@ -478,11 +485,11 @@ class FolderSync {
         summaries.push(yield* toSummary(this.folder, this.state!.uidValidity, message));
       }
       const { ctx, accountId } = this;
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(ctx.assertActive);
           yield* store.upsertMessages(accountId, summaries);
-          ctx.bumpRevision();
+          yield* evaluate(() => ctx.bumpRevision());
         }),
       );
       return summaries;
@@ -505,7 +512,7 @@ class FolderSync {
     for (let end = uids.length; end > 0; end -= PAGE) {
       const page = uids.slice(Math.max(0, end - PAGE), end);
       synced.count += (yield* this.fetchPage(page)).length;
-      this.ctx.update({ synced: synced.count });
+      yield* evaluate(() => this.ctx.update({ synced: synced.count }));
       state.below = page[0]!;
       yield* this.saveCursor();
     }
@@ -515,12 +522,12 @@ class FolderSync {
   private readonly saveCursor = Effect.fnUntraced(
     { self: this },
     function* () {
-      this.ctx.assertActive();
+      yield* evaluate(this.ctx.assertActive);
       const all = yield* readState(this.accountId);
       all[this.folder.path] = this.state!;
       yield* writeState(this.accountId, all);
     },
-    atomic,
+    undisturbed,
   );
 
   private readonly readFlags = Effect.fnUntraced(
@@ -658,12 +665,12 @@ class FolderSync {
       for (const id of gone) ops.push({ kind: "deleted", id });
 
       const { ctx } = this;
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(ctx.assertActive);
           if (ops.length > 0) {
             yield* store.applyHistoryChanges(accountId, ops);
-            ctx.bumpRevision();
+            yield* evaluate(() => ctx.bumpRevision());
           }
         }),
       );
@@ -675,7 +682,7 @@ class FolderSync {
         yield* this.fetchAndStore(missing);
       }
       const added = yield* this.fetchAndStore(arrived);
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(ctx.assertActive);
           if (added.length > 0) {

@@ -1,3 +1,4 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { NOT_SPAM_TRASH } from "./scope.ts";
@@ -24,12 +25,12 @@ export const upsertMessages = Effect.fnUntraced(function* (
   opts: { counted?: boolean } = {},
 ) {
   if (fetched.length === 0) return;
-  yield* writeSummaries(accountId, fetched, opts.counted);
+  yield* updatingThreads(writeSummaries(accountId, fetched, opts.counted));
   unmarkDeleted(
     accountId,
     fetched.map((m) => m.id),
   );
-}, updatingThreads);
+}, undisturbed);
 
 const writeSummaries = Effect.fnUntraced(function* (
   accountId: string,
@@ -118,19 +119,23 @@ export const upsertMessageDetails = Effect.fnUntraced(function* (
   const sql = yield* getDb;
   if (details.length === 0) return;
 
-  yield* writeSummaries(accountId, details, opts.counted);
-  for (const detail of details) {
-    yield* sql`
+  yield* updatingThreads(
+    Effect.gen(function* () {
+      yield* writeSummaries(accountId, details, opts.counted);
+      for (const detail of details) {
+        yield* sql`
     UPDATE messages
        SET cc = ${detail.cc ?? null}, recipients = ${recipientsOf(detail.to, detail.cc)}, bcc = ${detail.bcc ?? null}, replyTo = ${detail.replyTo ?? null}, bodyHtml = ${detail.bodyHtml}, bodyText = ${detail.bodyText}, attachments = ${JSON.stringify(detail.attachments)}, hasAttachments = ${detail.hasAttachments ? 1 : 0}, draftRevision = ${detail.draftRevision ?? null}, detailFetched = 1
      WHERE accountId = ${accountId} AND id = ${detail.id}
   `;
-  }
+      }
+    }),
+  );
   unmarkDeleted(
     accountId,
     details.map((d) => d.id),
   );
-}, updatingThreads);
+}, undisturbed);
 
 /** Gmail and IMAP can replace a draft's message ID on every save. */
 export const deleteOlderDraftVersions = Effect.fnUntraced(function* (
@@ -147,7 +152,7 @@ export const deleteOlderDraftVersions = Effect.fnUntraced(function* (
          AND m.draftId = ${draftId} AND m.id != ${keepMessageId} AND ${sql.literal(NOT_SPAM_TRASH)}`,
   );
   for (const row of rows) yield* deleteMessage(accountId, row.id);
-}, atomic);
+}, undisturbed);
 
 const deleteMessageRow = Effect.fnUntraced(function* (accountId: string, messageId: string) {
   const sql = yield* getDb;
@@ -169,7 +174,7 @@ export const deleteMessage = Effect.fnUntraced(function* (accountId: string, mes
   const deleted = yield* deleteMessageRow(accountId, messageId);
   recordDeleted(accountId, [messageId]);
   return deleted;
-}, atomic);
+}, undisturbed);
 
 export const renameMessage = Effect.fnUntraced(function* (
   accountId: string,
@@ -274,7 +279,7 @@ export const deleteThread = Effect.fnUntraced(function* (accountId: string, thre
   for (const id of yield* getThreadMessageIds(accountId, threadId)) {
     yield* deleteMessage(accountId, id);
   }
-}, atomic);
+}, undisturbed);
 
 /** A saved draft's attachment IDs need a fresh detail before it is reopened. */
 export const invalidateMessageDetail = Effect.fnUntraced(function* (accountId: string, id: string) {

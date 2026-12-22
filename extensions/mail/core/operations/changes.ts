@@ -1,4 +1,5 @@
-import { atomic } from "../storage/database.ts";
+import type { MailProvider } from "../providers/provider.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import { UserError } from "@otter/runtime/logger";
 import { supervised } from "@otter/runtime/background";
 import { ALL_MAIL_LABEL_ID, type MessageSummary } from "@otter/contracts/mail-model";
@@ -14,35 +15,35 @@ import { settleLabelWrite } from "./label-writes.ts";
 import * as mailSync from "../sync/mail-sync.ts";
 import { updateDockBadge } from "../sync/notifier.ts";
 import { asString, asStringArray, requiredMailbox, requiredString } from "./input.ts";
-import { mailboxSession } from "@otter/runtime/connections/session";
+import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 import { draftSession } from "./draft-sessions.ts";
 import { deleteComposerDraft } from "./composer-draft.ts";
 
-function mirrorMessages(accountId: string, fresh: MessageSummary[]) {
+function mirrorMessages(owner: MailboxSession, fresh: MessageSummary[]) {
   return supervised(
     "Mail.mirrorMessages",
-    atomic(
+    undisturbed(
       Effect.gen(function* () {
-        yield* mailStore.upsertMessages(accountId, fresh, { counted: true });
+        yield* evaluate(owner.assertActive);
+        yield* mailStore.upsertMessages(owner.accountId, fresh, { counted: true });
         yield* updateDockBadge();
       }),
     ),
   );
 }
 
-function refreshMetadata(accountId: string, ids: string[]) {
+function refreshMetadata(owner: MailboxSession, provider: MailProvider, ids: string[]) {
+  const { accountId } = owner;
   if (!ids.length) return Effect.void;
   return supervised(
     "Mail.refreshMetadata",
-    Effect.flatMap(providerFor(accountId).getSummaries(accountId, ids), (fresh) =>
-      mirrorMessages(accountId, fresh),
-    ),
+    Effect.flatMap(provider.getSummaries(accountId, ids), (fresh) => mirrorMessages(owner, fresh)),
   );
 }
 
 /** The folder a conversation was acted on from, where Archive is a folder: one it has. */
 const actedFrom = Effect.fnUntraced(function* (accountId: string, from: string | undefined) {
-  if (!from || !capabilitiesOf(accountId)?.archiveFolder) return undefined;
+  if (!from || !(yield* evaluate(() => capabilitiesOf(accountId)))?.archiveFolder) return undefined;
   if (from === ALL_MAIL_LABEL_ID || !isFolderLabel(from)) return undefined;
   return (yield* mailStore.getLabels(accountId)).some((l) => l.id === from) ? from : undefined;
 });
@@ -55,7 +56,7 @@ const threadMessageIds = Effect.fnUntraced(function* (
   remove: string[],
   from: string | undefined,
 ) {
-  const scoped = !!capabilitiesOf(accountId)?.archiveFolder;
+  const scoped = !!(yield* evaluate(() => capabilitiesOf(accountId)))?.archiveFolder;
   return (yield* mailStore.getThreadMessages(accountId, threadId))
     .filter((m) => !scoped || inThreadChange(m.labelIds, add, remove, from))
     .map((m) => m.id);
@@ -63,13 +64,16 @@ const threadMessageIds = Effect.fnUntraced(function* (
 
 // Deleted elsewhere: drop the stale row, as sync would, instead of failing the write.
 const forgetIfGone = Effect.fnUntraced(function* (
-  accountId: string,
+  owner: MailboxSession,
+  provider: MailProvider,
   messageId: string,
   err: Error,
 ) {
-  if (providerFor(accountId).errorKind(err) !== "notFound") return yield* Effect.fail(err);
+  yield* evaluate(owner.assertActive);
+  const { accountId } = owner;
+  if (provider.errorKind(err) !== "notFound") return yield* Effect.fail(err);
   yield* mailSync.forgetMessage(accountId, messageId);
-}, atomic);
+}, undisturbed);
 
 // IMAP keeps a copy of a message per address it was delivered to (alias mailboxes): the reader
 // shows it once, so reading, flagging and moving it take every copy.
@@ -87,6 +91,8 @@ export const changes = {
   modifyMessage: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
+      const owner = mailboxSession(accountId);
+      const provider = yield* evaluate(() => providerFor(accountId));
       const messageId = yield* requiredString(p?.messageId, "messageId");
       const addLabelIds = asStringArray(p?.addLabelIds);
       const removeLabelIds = asStringArray(p?.removeLabelIds);
@@ -94,28 +100,32 @@ export const changes = {
         ["UNREAD", "STARRED"].includes(id),
       );
       const ids = yield* copiesOf(accountId, messageId, !flagsOnly);
+      yield* evaluate(owner.assertActive);
       return yield* settleLabelWrite(
         "gmail:modifyMessage",
-        accountId,
+        owner,
         ids,
         addLabelIds ?? [],
         removeLabelIds ?? [],
         (id) =>
-          providerFor(accountId)
+          provider
             .modifyMessage(accountId, id, { addLabelIds, removeLabelIds })
-            .pipe(Effect.catch((error) => forgetIfGone(accountId, id, error))),
+            .pipe(Effect.catch((error) => forgetIfGone(owner, provider, id, error))),
       );
     }),
 
   trashMessage: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
+      const owner = mailboxSession(accountId);
+      const provider = yield* evaluate(() => providerFor(accountId));
       const messageId = yield* requiredString(p?.messageId, "messageId");
       const ids = yield* copiesOf(accountId, messageId, true);
-      return yield* settleLabelWrite("gmail:trashMessage", accountId, ids, ["TRASH"], [], (id) =>
+      yield* evaluate(owner.assertActive);
+      return yield* settleLabelWrite("gmail:trashMessage", owner, ids, ["TRASH"], [], (id) =>
         Effect.andThen(
-          providerFor(accountId).trashMessage(accountId, id),
-          refreshMetadata(accountId, [id]),
+          provider.trashMessage(accountId, id),
+          refreshMetadata(owner, provider, [id]),
         ),
       );
     }),
@@ -123,22 +133,20 @@ export const changes = {
   modifyThread: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
+      const owner = mailboxSession(accountId);
+      const provider = yield* evaluate(() => providerFor(accountId));
       const threadId = yield* requiredString(p?.threadId, "threadId");
       const addLabelIds = asStringArray(p?.addLabelIds);
       const removeLabelIds = asStringArray(p?.removeLabelIds);
       const from = yield* actedFrom(accountId, asString(p?.from));
+      yield* evaluate(owner.assertActive);
       return yield* settleLabelWrite(
         "gmail:modifyThread",
-        accountId,
+        owner,
         yield* threadMessageIds(accountId, threadId, addLabelIds ?? [], removeLabelIds ?? [], from),
         addLabelIds ?? [],
         removeLabelIds ?? [],
-        providerFor(accountId).modifyThread(
-          accountId,
-          threadId,
-          { addLabelIds, removeLabelIds },
-          from,
-        ),
+        provider.modifyThread(accountId, threadId, { addLabelIds, removeLabelIds }, from),
         { thread: !from },
       );
     }),
@@ -146,18 +154,21 @@ export const changes = {
   trashThread: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
+      const owner = mailboxSession(accountId);
+      const provider = yield* evaluate(() => providerFor(accountId));
       const threadId = yield* requiredString(p?.threadId, "threadId");
       const from = yield* actedFrom(accountId, asString(p?.from));
       const ids = yield* threadMessageIds(accountId, threadId, ["TRASH"], [], from);
+      yield* evaluate(owner.assertActive);
       return yield* settleLabelWrite(
         "gmail:trashThread",
-        accountId,
+        owner,
         ids,
         ["TRASH"],
         [],
         Effect.andThen(
-          providerFor(accountId).trashThread(accountId, threadId, from),
-          refreshMetadata(accountId, ids),
+          provider.trashThread(accountId, threadId, from),
+          refreshMetadata(owner, provider, ids),
         ),
       );
     }),
@@ -165,12 +176,12 @@ export const changes = {
   discardThreadDrafts: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
-      const messageId = yield* requiredString(p?.messageId, "messageId");
       const owner = mailboxSession(accountId);
+      const provider = yield* evaluate(() => providerFor(accountId));
+      const messageId = yield* requiredString(p?.messageId, "messageId");
       const labels = yield* mailStore.getMessageLabelIds(accountId, messageId);
       if (!labels?.includes("DRAFT") || labels.includes("TRASH") || labels.includes("SPAM"))
         return yield* Effect.fail(new UserError("This draft is no longer available."));
-      const provider = providerFor(accountId);
       const revision = provider.getDraftRevision
         ? ((yield* mailStore.getStoredDraftRevision(accountId, messageId)) ?? undefined)
         : messageId;
@@ -188,7 +199,7 @@ export const changes = {
         return yield* Effect.fail(
           new UserError("This draft changed. Open it again before discarding it."),
         );
-      yield* atomic(
+      yield* undisturbed(
         Effect.andThen(evaluate(owner.assertActive), mailStore.deleteMessage(accountId, messageId)),
       );
       return { ok: true as const };
@@ -197,16 +208,19 @@ export const changes = {
   untrashThread: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
+      const owner = mailboxSession(accountId);
+      const provider = yield* evaluate(() => providerFor(accountId));
       const threadId = yield* requiredString(p?.threadId, "threadId");
       const ids = yield* threadMessageIds(accountId, threadId, [], ["TRASH"], undefined);
+      yield* evaluate(owner.assertActive);
       return yield* settleLabelWrite(
         "gmail:untrashThread",
-        accountId,
+        owner,
         ids,
         [],
         ["TRASH"],
-        Effect.flatMap(providerFor(accountId).untrashThread(accountId, threadId), (fresh) =>
-          mirrorMessages(accountId, fresh),
+        Effect.flatMap(provider.untrashThread(accountId, threadId), (fresh) =>
+          mirrorMessages(owner, fresh),
         ),
       );
     }),
@@ -214,11 +228,14 @@ export const changes = {
   untrashMessage: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
+      const owner = mailboxSession(accountId);
+      const provider = yield* evaluate(() => providerFor(accountId));
       const messageId = yield* requiredString(p?.messageId, "messageId");
       const ids = yield* copiesOf(accountId, messageId, true);
-      return yield* settleLabelWrite("gmail:untrashMessage", accountId, ids, [], ["TRASH"], (id) =>
-        Effect.flatMap(providerFor(accountId).untrashMessage(accountId, id), (fresh) =>
-          mirrorMessages(accountId, fresh),
+      yield* evaluate(owner.assertActive);
+      return yield* settleLabelWrite("gmail:untrashMessage", owner, ids, [], ["TRASH"], (id) =>
+        Effect.flatMap(provider.untrashMessage(accountId, id), (fresh) =>
+          mirrorMessages(owner, fresh),
         ),
       );
     }),
@@ -228,6 +245,8 @@ export const changes = {
       const threadIds = asStringArray(p?.threadIds) ?? [];
 
       const accountId = yield* requiredMailbox(p?.accountId);
+      const owner = mailboxSession(accountId);
+      const provider = yield* evaluate(() => providerFor(accountId));
       // Only messages actually in Trash/Spam: a conversation is listed there if
       // ANY message is, and its other messages (a new Inbox reply, your Sent
       // replies) must survive — like Gmail's own "Delete forever".
@@ -237,10 +256,9 @@ export const changes = {
           if (m.labelIds.includes("TRASH") || m.labelIds.includes("SPAM")) messageIds.push(m.id);
         }
       }
-      const owner = mailboxSession(accountId);
-      if (messageIds.length > 0)
-        yield* commit(providerFor(accountId).deleteForever(accountId, messageIds));
-      yield* atomic(
+      yield* evaluate(owner.assertActive);
+      if (messageIds.length > 0) yield* commit(provider.deleteForever(accountId, messageIds));
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(owner.assertActive);
           for (const id of messageIds) yield* mailStore.deleteMessage(accountId, id);
@@ -253,6 +271,8 @@ export const changes = {
   markLabelRead: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
+      const owner = mailboxSession(accountId);
+      const provider = yield* evaluate(() => providerFor(accountId));
       const labelId = yield* requiredString(p?.labelId, "labelId");
       const ids = [
         ...new Set(
@@ -262,13 +282,14 @@ export const changes = {
         ),
       ];
       if (ids.length === 0) return { ok: true as const, count: 0 };
+      yield* evaluate(owner.assertActive);
       const result = yield* settleLabelWrite(
         "gmail:markLabelRead",
-        accountId,
+        owner,
         ids,
         [],
         ["UNREAD"],
-        providerFor(accountId).markRead(accountId, ids),
+        provider.markRead(accountId, ids),
       );
       return { ...result, count: ids.length };
     }),
@@ -276,19 +297,16 @@ export const changes = {
   emptyFolder: (p) =>
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
+      const owner = mailboxSession(accountId);
+      const provider = yield* evaluate(() => providerFor(accountId));
       const labelId = yield* requiredString(p?.labelId, "labelId");
       if (labelId !== "SPAM" && labelId !== "TRASH") {
         return yield* Effect.fail(new Error("Only Junk and Trash can be emptied."));
       }
-      const owner = mailboxSession(accountId);
-      const messageIds = yield* commit(
-        providerFor(accountId).emptyFolder(
-          accountId,
-          labelId,
-          yield* mailStore.getMessageIdsForLabel(accountId, labelId),
-        ),
-      );
-      yield* atomic(
+      const cached = yield* mailStore.getMessageIdsForLabel(accountId, labelId);
+      yield* evaluate(owner.assertActive);
+      const messageIds = yield* commit(provider.emptyFolder(accountId, labelId, cached));
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(owner.assertActive);
           for (const id of messageIds) yield* mailStore.deleteMessage(accountId, id);

@@ -363,3 +363,27 @@ it("keeps readable labels and complete attachments beside unreadable cache entri
     attachments: [file],
   });
 });
+
+it("retains a deletion marker when indexing a reinserted message fails", async () => {
+  await Effect.runPromise(store.deleteMessage("me", "old"));
+  database.exec(
+    "CREATE TRIGGER refusal BEFORE INSERT ON thread_labels BEGIN SELECT RAISE(ABORT,'disk full'); END;",
+  );
+  await expect(
+    Effect.runPromise(store.upsertMessages("me", [row("old", "replied", 100, ["INBOX"])])),
+  ).rejects.toThrow();
+  expect(store.wasMessageDeleted("me", "old")).toBe(true);
+});
+
+it("keeps a completed draft deletion if cleanup of the next draft fails", async () => {
+  database.exec(
+    "UPDATE messages SET draftId='shared' WHERE id IN ('draft','compose'); CREATE TRIGGER refusal BEFORE DELETE ON messages WHEN (SELECT count(*) FROM messages WHERE draftId='shared')=1 BEGIN SELECT RAISE(ABORT,'disk full'); END;",
+  );
+  await expect(
+    Effect.runPromise(store.deleteOlderDraftVersions("me", "shared", "keep")),
+  ).rejects.toThrow();
+  const remaining = database.prepare("SELECT id FROM messages WHERE draftId='shared'").all();
+  expect(remaining).toHaveLength(1);
+  for (const id of ["draft", "compose"])
+    expect(store.wasMessageDeleted("me", id)).toBe(id !== remaining[0].id);
+});

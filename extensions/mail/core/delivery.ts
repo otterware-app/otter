@@ -1,4 +1,4 @@
-import { atomic } from "./storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 
 import type { MailProvider, OutgoingMail, SubmissionContext } from "./providers/provider.ts";
@@ -18,7 +18,7 @@ export const cacheSent = (provider: MailProvider, owner: MailboxSession, message
   return messageId && owner.current()
     ? provider.getSummaries(accountId, [messageId]).pipe(
         Effect.flatMap((rows) =>
-          atomic(
+          undisturbed(
             Effect.gen(function* () {
               if (owner.current()) yield* upsertMessages(accountId, rows, { counted: true });
             }),

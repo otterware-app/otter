@@ -1,4 +1,4 @@
-import { atomic } from "../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -92,7 +92,7 @@ function bumpRevision(session: MailboxSession): void {
 
 export const forgetMessage = Effect.fnUntraced(function* (accountId: string, messageId: string) {
   if (yield* store.deleteMessage(accountId, messageId)) bumpRevision(mailActivity(accountId));
-}, atomic);
+}, undisturbed);
 
 export const getSyncStatus = Effect.fnUntraced(function* (accountId: string) {
   const session = mailActivity(accountId);
@@ -356,7 +356,9 @@ const runSyncNow = Effect.fnUntraced(function* (
     const { phase: _phase, synced: _synced, total: _total, ...rest } = patch;
     return rest;
   };
-  update(session, shown({ syncing: true, error: null, synced: 0, total: null }));
+  yield* evaluate(() =>
+    update(session, shown({ syncing: true, error: null, synced: 0, total: null })),
+  );
 
   const result = yield* Effect.exit(
     Effect.gen(function* () {
@@ -367,7 +369,7 @@ const runSyncNow = Effect.fnUntraced(function* (
         newMail: (messages) => notifyNewMail(session, messages, lastSyncAt),
       });
 
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(session.assertActive);
           yield* store.setSyncState(accountId, { lastSyncAt: startedAt });
@@ -433,7 +435,9 @@ function startBackfill(session: MailboxSession, provider: MailProvider): void {
       }),
     ),
     (task) => measured(provider, "backfill", true, task),
-    Effect.andThen(() => store.getSyncState(accountId)),
+    Effect.andThen(
+      undisturbed(Effect.andThen(evaluate(session.assertActive), store.getSyncState(accountId))),
+    ),
   );
   const job = Fiber.runIn(backfilling.start(session, work), session.scope);
   job.addObserver((exit) => {
@@ -486,7 +490,7 @@ const prefetchDraftAttachments = Effect.fnUntraced(function* (
     let detail = yield* store.getMessageDetail(accountId, id);
     if (!detail) {
       const fetched = yield* provider.getMessage(accountId, id);
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(session.assertActive);
           yield* store.upsertMessageDetail(accountId, fetched);
@@ -593,10 +597,14 @@ const downloadOne = Effect.fnUntraced(function* (
     return "singly";
   }
   if (kind === "notFound") {
-    yield* forgetMessage(accountId, id);
+    yield* undisturbed(
+      Effect.andThen(evaluate(session.assertActive), forgetMessage(accountId, id)),
+    );
   } else {
     logger.info("mail-sync", `body fetch failed for ${id}: ${describeSyncError(accountId, error)}`);
-    yield* store.markBodyFetchFailed(accountId, id);
+    yield* undisturbed(
+      Effect.andThen(evaluate(session.assertActive), store.markBodyFetchFailed(accountId, id)),
+    );
   }
   return [];
 });
@@ -633,7 +641,7 @@ const downloadBodies = Effect.fnUntraced(function* (
     singly: new Set<string>(),
   };
   let done = 0;
-  update(session, { download: { done, total } });
+  yield* evaluate(() => update(session, { download: { done, total } }));
   for (;;) {
     let pushedBack = false;
     yield* evaluate(session.assertActive);
@@ -650,11 +658,13 @@ const downloadBodies = Effect.fnUntraced(function* (
         if (read === "pushedBack") pushedBack = true;
         else details.push(...read);
         done += download.ids.length;
-        update(session, { download: { done: Math.min(done, total), total } });
+        yield* evaluate(() =>
+          update(session, { download: { done: Math.min(done, total), total } }),
+        );
       }),
       { concurrency: DOWNLOAD_CONCURRENCY, discard: true },
     );
-    yield* atomic(
+    yield* undisturbed(
       Effect.gen(function* () {
         yield* evaluate(session.assertActive);
         const gone = new Set(

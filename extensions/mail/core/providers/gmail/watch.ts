@@ -1,6 +1,6 @@
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import { evaluate } from "@otter/runtime/effects";
-import { atomic } from "../../storage/database.ts";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -53,7 +53,7 @@ export const renewWatch = Effect.fnUntraced(function* (
         method: "POST",
         body: { topicName: topic },
       });
-      yield* atomic(
+      yield* undisturbed(
         Effect.gen(function* () {
           yield* evaluate(owner.assertActive);
           const expiration = Number(response.expiration ?? 0);

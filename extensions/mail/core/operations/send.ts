@@ -1,4 +1,4 @@
-import { atomic } from "../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import type { MailOperations, SendMessageParams } from "@otter/contracts/mail-operations";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -79,7 +79,7 @@ const review = (
   Effect.gen(function* () {
     // Keep the provider id even if saving the review fails.
     if (draftId && claim) {
-      yield* atomic(
+      yield* undisturbed(
         Effect.suspend(() => (session.owner.current() ? claim.linkDraft(draftId) : Effect.void)),
       ).pipe(
         Effect.catch((error) =>
@@ -87,7 +87,7 @@ const review = (
         ),
       );
     }
-    yield* atomic(
+    yield* undisturbed(
       Effect.suspend(() =>
         session.owner.current() ? holdForReview(accountId, mail, draftId, serverId) : Effect.void,
       ),
@@ -172,7 +172,7 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
           previous &&
           previous !== sent.success.messageId
         ) {
-          yield* atomic(
+          yield* undisturbed(
             Effect.suspend(() =>
               owner.current() ? store.deleteMessage(accountId, previous) : Effect.void,
             ),
@@ -299,7 +299,7 @@ const submit = Effect.fn("Mail.submit")(function* (
   if (key || draftId || provider.getDraftRevision) {
     const fingerprint = yield* draftFingerprint(mail);
     const digest = yield* sha256Hex(JSON.stringify([fingerprint, mail.threadId, replyTo, time]));
-    const claim = yield* atomic(
+    const claim = yield* undisturbed(
       Effect.andThen(
         evaluate(owner.assertActive),
         claimDelivery(accountId, key, draftId, digest, message.expectRevision),
@@ -320,7 +320,7 @@ const submit = Effect.fn("Mail.submit")(function* (
   const result = yield* Effect.result(sendPrepared(submission, replyTo, time));
   const { claim } = submission;
   if (claim) {
-    yield* atomic(
+    yield* undisturbed(
       Effect.suspend(() =>
         owner.current()
           ? claim.finish(Result.isSuccess(result) ? result.success : undefined)

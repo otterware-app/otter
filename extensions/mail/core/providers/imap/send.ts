@@ -1,4 +1,4 @@
-import { atomic } from "../../storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { utf8Encode } from "@otter/shared/bytes";
 import { evaluate } from "@otter/runtime/effects";
@@ -178,7 +178,7 @@ export const sendDraft = Effect.fnUntraced(function* (
   if (!owner.current()) return sent;
   yield* deleteDraft(accountId, draftId, context?.expectRevision).pipe(
     Effect.flatMap(({ messageId }) =>
-      atomic(
+      undisturbed(
         Effect.gen(function* () {
           if (owner.current() && messageId) yield* store.deleteMessage(accountId, messageId);
         }),
@@ -319,7 +319,7 @@ export const saveDraft = Effect.fnUntraced(function* (accountId: string, draft: 
     new Date(),
   );
   const saved = yield* fileDraft(owner, draftId, raw);
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
       for (const uid of saved.older)
@@ -349,7 +349,7 @@ export const deleteDraft = Effect.fnUntraced(function* (
       Effect.andThen(removeUids(owner, client, found.uids)),
     ),
   );
-  yield* atomic(
+  yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
       for (const id of ids.slice(0, -1)) yield* store.deleteMessage(accountId, id);
@@ -368,7 +368,7 @@ export const findDraftId = Effect.fnUntraced(function* (accountId: string, id: s
   const isDraft = (yield* store.getMessageLabelIds(accountId, id))?.includes("DRAFT");
   const header = (yield* store.getStoredReplyHeaders(accountId, id)).messageIdHeader;
   if (isDraft && header) return header;
-  const { path, uid, uidValidity } = parseMessageId(id);
+  const { path, uid, uidValidity } = yield* evaluate(() => parseMessageId(id));
   return yield* useImapClient(accountId, (client) =>
     Effect.gen(function* () {
       if ((yield* foldersOf(accountId, client)).withRole("DRAFT")?.path !== path) return null;

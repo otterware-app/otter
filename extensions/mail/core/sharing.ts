@@ -1,4 +1,4 @@
-import { atomic } from "./storage/database.ts";
+import { undisturbed } from "@otter/runtime/sql-client";
 import { evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { isAccountId } from "@otter/runtime/connections/account-store";
@@ -21,11 +21,11 @@ function mailbox(accountId: string) {
 }
 
 export const selectedSubject = ({ accountId, messageId }: Selection) =>
-  atomic(
+  undisturbed(
     Effect.gen(function* () {
-      mailbox(accountId);
+      yield* evaluate(() => mailbox(accountId));
       const subject = yield* getMessageSubject(accountId, messageId);
-      if (subject === undefined) throw unavailable();
+      if (subject === undefined) return yield* Effect.fail(unavailable());
       return subject;
     }),
   );
@@ -47,9 +47,9 @@ export function selectMailFile({
 }: Selection & { attachmentId?: string }) {
   const owner = mailbox(accountId);
   return Effect.gen(function* () {
-    const message = yield* atomic(
+    const message = yield* undisturbed(
       Effect.gen(function* () {
-        owner.assertActive();
+        yield* evaluate(owner.assertActive);
         return yield* getMessageDetail(accountId, messageId);
       }),
     );
@@ -74,7 +74,7 @@ export function selectMailFile({
 
 export const selectedAttachmentBytes = (selection: Selection & { attachmentId: string }) =>
   Effect.gen(function* () {
-    const { attachment } = yield* selectMailFile(selection);
+    const { attachment } = yield* Effect.flatten(evaluate(() => selectMailFile(selection)));
     if (!attachment) return yield* Effect.fail(unavailable());
     return attachment.bytes;
   });
