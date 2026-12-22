@@ -9,6 +9,8 @@ import type {
 
 import type { SqlRow, SqlValue } from "./sql.ts";
 import {
+  readRaw,
+  readTags,
   ENTRIES,
   ENTRY_COLUMNS,
   PAIRED,
@@ -118,7 +120,7 @@ export function entryQueries(store: Store, entryHistory: (id: string) => Change[
       categoryId: text(row.category_id),
       splits: splits.get(String(row.id)) ?? [],
       note: String(row.note),
-      tags: JSON.parse(String(row.tags)) as string[],
+      tags: readTags(String(row.tags)),
       pairedWith: text(row.paired_with),
       ruleId: text(row.rule_id),
       proofIds: proofs.get(String(row.id)) ?? [],
@@ -158,7 +160,7 @@ export function entryQueries(store: Store, entryHistory: (id: string) => Change[
     const row = entryRow(id);
     return {
       ...toEntries([row])[0]!,
-      raw: row.raw === null ? null : (JSON.parse(String(row.raw)) as Record<string, string>),
+      raw: row.raw === null ? null : readRaw(String(row.raw)),
       importName: text(row.import_name),
       history: entryHistory(id),
     };

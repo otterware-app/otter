@@ -1,7 +1,8 @@
+import * as Struct from "effect/Struct";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/shared/effects";
 import { actorSchema, workspaceSchema, workspaceRoleSchema } from "@otter/contracts/accounting";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { DurableObject } from "cloudflare:workers";
 import {
   endFeeds,
@@ -24,15 +25,18 @@ import type { Env } from "./worker.ts";
  * Who asks and as what, checked by the Worker and sent with each request. `state`: what a bank
  * will send back with the user, when the request starts a connection.
  */
-const ledgerContext = z.object({
+const ledgerContext = S.Struct({
   actor: actorSchema,
   role: workspaceRoleSchema,
-  workspace: workspaceSchema.pick({ name: true, kind: true, currency: true }),
-  path: z.array(z.string()),
-  state: z.string().optional(),
-  application: z.object({ appId: z.string(), sealedKey: z.string(), owner: z.string() }).nullish(),
+  workspace: workspaceSchema.mapFields(Struct.pick(["name", "kind", "currency"])),
+  path: S.mutable(S.Array(S.String)),
+  state: S.mutableKey(S.optional(S.String)),
+  application: S.mutableKey(
+    S.optional(S.NullOr(S.Struct({ appId: S.String, sealedKey: S.String, owner: S.String }))),
+  ),
 });
-export type LedgerContext = z.infer<typeof ledgerContext>;
+const readContext = S.decodeUnknownSync(ledgerContext);
+export type LedgerContext = typeof ledgerContext.Type;
 export const CONTEXT_HEADER = "x-otter-ledger";
 
 /**
@@ -88,9 +92,7 @@ export class WorkspaceLedger extends DurableObject<Env> {
     return Effect.runPromise(
       Effect.gen(function* () {
         const context = yield* evaluate(() =>
-          ledgerContext.parse(
-            JSON.parse(decodeURIComponent(request.headers.get(CONTEXT_HEADER) ?? "")),
-          ),
+          readContext(JSON.parse(decodeURIComponent(request.headers.get(CONTEXT_HEADER) ?? ""))),
         );
         const asked: LedgerRequest = {
           ...context,

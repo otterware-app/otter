@@ -1,3 +1,7 @@
+import * as S from "effect/Schema";
+import * as Struct from "effect/Struct";
+import { readableItems } from "@otter/shared/schema";
+import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 /**
  * The made-up Otter Accounting for `pnpm dev:fake` (beside core's made-up services, which the
@@ -11,6 +15,7 @@ import {
   API_VERSION,
   DEFAULT_API_URL,
   createWorkspaceSchema,
+  workspaceSchema,
   entryQuerySchema,
   importLineSchema,
   updateWorkspaceSchema,
@@ -48,12 +53,33 @@ const DAY = 86_400_000;
 const ROBIN = { id: "demo-user", name: "Robin Otter" };
 
 /** `n` names the workspace's tables: every made-up ledger is in the one database. */
-type Listed = Omit<Workspace, "role"> & { n: number };
+const listed = S.StructWithRest(
+  S.Struct({
+    ...workspaceSchema.mapFields(Struct.omit(["role"])).fields,
+    name: S.mutableKey(S.String),
+    n: S.Int,
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+type Listed = typeof listed.Type;
 const proofFile = (workspace: Listed, sha256: string) =>
   `demo-accounting-proof/${workspace.n}-${sha256}`;
 /** `application`: the made-up account's Enable Banking application, once it brings one. */
-type State = { version: number; next: number; workspaces: Listed[]; application?: string };
-
+const savedState = S.StructWithRest(
+  S.Struct({
+    version: S.Int,
+    next: S.mutableKey(S.Int),
+    workspaces: S.mutableKey(readableItems(listed)),
+    application: S.mutableKey(S.optional(S.String)),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+type State = typeof savedState.Type;
+const readState = S.decodeUnknownSync(S.fromJsonString(savedState));
+const readLine = S.decodeUnknownSync(importLineSchema);
+const readQuery = S.decodeUnknownSync(entryQuerySchema);
+const readCreate = S.decodeUnknownResult(createWorkspaceSchema);
+const readUpdate = S.decodeUnknownResult(updateWorkspaceSchema);
 let platform: Platform;
 let state: State | null = null;
 const ledgers = new Map<number, Ledger>();
@@ -101,7 +127,7 @@ const save = () => platform.files.write(FILE, JSON.stringify(state));
 async function load(): Promise<State> {
   if (state) return state;
   const bytes = await platform.files.read(FILE);
-  const saved = bytes ? (JSON.parse(utf8Decode(bytes)) as State) : null;
+  const saved = bytes ? readState(utf8Decode(bytes)) : null;
   if (saved?.version === STATE_VERSION) return (state = saved);
   dropTables("fake_ledger_");
   const createdAt = new Date(Date.now() - 200 * DAY).toISOString();
@@ -159,7 +185,7 @@ function importMonthly(ledger: Ledger, accountId: string, bank: string, lines: S
       accountId,
       name: `${bank}-${month}.csv`,
       format: "csv",
-      lines: of.map((line) => importLineSchema.parse(line)),
+      lines: of.map((line) => readLine(line)),
       key: `seed-${bank}-${month}`,
     });
 }
@@ -172,7 +198,7 @@ function onTab(
 ): void {
   const { id } = ledger.createTab(ROBIN, tab).data;
   const ids = queries.flatMap((q) =>
-    ledger.entries(entryQuerySchema.parse({ q, limit: 500 })).data.map((e) => e.id),
+    ledger.entries(readQuery({ q, limit: 500 })).data.map((e) => e.id),
   );
   if (ids.length) ledger.annotate(ROBIN, { ids, set: { tabId: id } });
 }
@@ -185,9 +211,7 @@ function categorize(
 ): void {
   const categories = ledger.categories();
   for (const [q, category, merchant] of rules) {
-    const ids = ledger
-      .entries(entryQuerySchema.parse({ q, to: until, limit: 500 }))
-      .data.map((e) => e.id);
+    const ids = ledger.entries(readQuery({ q, to: until, limit: 500 })).data.map((e) => e.id);
     if (!ids.length) continue;
     ledger.annotate(ROBIN, {
       ids,
@@ -409,7 +433,7 @@ function seedPersonal(ledger: Ledger, now: number): void {
 
 /** Receipts that wait in Personal: one that has been read, its entry in the ledger, and one nobody has read. */
 async function seedReceipts(workspace: Listed, ledger: Ledger): Promise<void> {
-  const latest = (q: string) => ledger.entries(entryQuerySchema.parse({ q, limit: 1 })).data[0];
+  const latest = (q: string) => ledger.entries(readQuery({ q, limit: 1 })).data[0];
   for (const [q, merchant, read] of [
     ["decathlon", "Decathlon", true],
     ["chez leon", "Chez Léon", false],
@@ -675,12 +699,12 @@ async function answer(
   if (!id) {
     if (method === "GET") return json({ data: s.workspaces.map(shown) });
     if (method !== "POST") return fail(404, "not_found", "No such route.");
-    const input = createWorkspaceSchema.safeParse(body);
-    if (!input.success) return fail(400, "invalid", "Give the workspace a name.");
+    const input = readCreate(body);
+    if (input._tag === "Failure") return fail(400, "invalid", "Give the workspace a name.");
     const made: Listed = {
       n: s.next++,
       id: `ws-${crypto.randomUUID()}`,
-      ...input.data,
+      ...input.success,
       createdAt: new Date().toISOString(),
     };
     s.workspaces.push(made);
@@ -692,9 +716,9 @@ async function answer(
   if (!workspace) return fail(404, "not_found", "That workspace isn't there.");
   if (!path.length) {
     if (method === "PATCH") {
-      const input = updateWorkspaceSchema.safeParse(body);
-      if (!input.success) return fail(400, "invalid", "Give the workspace a name.");
-      workspace.name = input.data.name;
+      const input = readUpdate(body);
+      if (input._tag === "Failure") return fail(400, "invalid", "Give the workspace a name.");
+      workspace.name = input.success.name;
       await save();
       return json({ data: shown(workspace) });
     }

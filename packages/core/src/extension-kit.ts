@@ -1,3 +1,10 @@
+export {
+  providerRefusal,
+  retryAt,
+  ProviderOffline,
+  ProviderTimedOut,
+  type ProviderFailure,
+} from "@otter/runtime/connections/provider-failure";
 export { extensionManifest, type ExtensionManifest } from "@otter/contracts/extensions";
 export type {
   CoreExtension,

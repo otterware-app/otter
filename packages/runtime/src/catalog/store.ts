@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import {
   CATALOG_LIMITS,
   installedExtension,
@@ -23,7 +25,7 @@ const catalogDb = databaseFor((db) => {
   `);
 });
 
-export type Installation = ReturnType<typeof storedInstallation.parse>;
+export type Installation = typeof storedInstallation.Type;
 export type CatalogState = {
   owner: string;
   revision: number;
@@ -46,12 +48,17 @@ export function clearCatalog() {
     db.exec("DELETE FROM extension_catalog");
 }
 
+const readPrevious = S.decodeUnknownOption(installedExtension.fields.previous, {
+  onExcessProperty: "error",
+});
+const readInstallation = S.decodeUnknownOption(storedInstallation, { onExcessProperty: "error" });
+const readId = S.decodeUnknownOption(packageId);
 function installation(id: string, record: unknown) {
   if (!record || typeof record !== "object" || !("previous" in record)) return;
   // A rollback candidate must pass today's contract independently of the active release.
-  const rollback = installedExtension.shape.previous.safeParse(record.previous).data;
+  const rollback = Option.getOrUndefined(readPrevious(record.previous));
   const previous = rollback?.otter.id === id ? rollback : null;
-  const current = storedInstallation.safeParse({ ...record, previous }).data;
+  const current = Option.getOrUndefined(readInstallation({ ...record, previous }));
   if (current?.release.otter.id === id) return current;
 }
 
@@ -74,7 +81,7 @@ export function readState(owner: string): CatalogState {
     const entries = Object.entries(records);
     if (entries.length > CATALOG_LIMITS.installations) throw new Error("Too many installations.");
     for (const [key, record] of entries) {
-      const id = packageId.safeParse(key).data;
+      const id = Option.getOrUndefined(readId(key));
       const current = id && installation(id, record);
       if (current) {
         state.installs.push(current);

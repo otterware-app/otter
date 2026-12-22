@@ -1,9 +1,11 @@
+import * as S from "effect/Schema";
 import { importLineSchema, type Account } from "@otter/contracts/accounting";
 import { describe, expect, it } from "vite-plus/test";
 
 import { project, type ForecastLine } from "../forecast.ts";
 import { openLedger } from "../ledger.ts";
 import { memorySql } from "./sqlite.ts";
+const readImportLine = S.decodeUnknownSync(importLineSchema);
 
 const TODAY = "2026-06-10";
 
@@ -219,7 +221,7 @@ describe("in the ledger", () => {
       format: "csv",
       key: "import-2026",
       lines: monthly(3, 6, () => -15_99, "NETFLIX.COM").map((l) =>
-        importLineSchema.parse({
+        readImportLine({
           bookedOn: l.bookedOn,
           amountMinor: l.amountMinor,
           description: l.description,

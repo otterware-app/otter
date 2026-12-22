@@ -1,8 +1,10 @@
+import * as S from "effect/Schema";
 import { evaluate, optInt, optStr, type AgentTool } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { proofSaysSchema } from "@otter/contracts/accounting";
 import { formatMoney } from "../shared/money.ts";
 import * as accounting from "./accounting.ts";
+const readProofSays = S.decodeUnknownSync(proofSaysSchema);
 
 const workspaceNamed = Effect.fnUntraced(function* (name: string | undefined) {
   const all = yield* accounting.workspaces();
@@ -327,7 +329,7 @@ export const accountingTools: AgentTool[] = [
           evaluate(() => receipt(workspace.id, optStr(args, "receiptId"))),
         );
         const says = yield* evaluate(() =>
-          proofSaysSchema.parse({
+          readProofSays({
             amountMinor: args.amountMinor,
             currency: optStr(args, "currency")?.toUpperCase(),
             issuedOn: optStr(args, "issuedOn") ?? null,

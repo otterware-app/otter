@@ -4,6 +4,7 @@ import type { Core } from "./core.ts";
 import { type SqlRow } from "./sql.ts";
 import {
   type Changed,
+  readRaw,
   ENTRIES,
   type LayerState,
   type NewProof,
@@ -30,7 +31,7 @@ export function proofFunctions(core: Core) {
           size: int(row.size),
           sha256: String(row.sha256),
           source: row.source as Proof["source"],
-          origin: row.origin === null ? null : (JSON.parse(String(row.origin)) as Proof["origin"]),
+          origin: row.origin === null ? null : readRaw(String(row.origin)),
           says: saysOf(row),
         }
       : null;
@@ -73,7 +74,7 @@ export function proofFunctions(core: Core) {
       addedAt: new Date(int(row.added_at)).toISOString(),
       addedBy: { id: String(row.actor_id), name: String(row.actor_name) },
       source: row.source as Proof["source"],
-      origin: row.origin === null ? null : (JSON.parse(String(row.origin)) as Proof["origin"]),
+      origin: row.origin === null ? null : readRaw(String(row.origin)),
       entries: int(row.entries),
       says: saysOf(row),
     };

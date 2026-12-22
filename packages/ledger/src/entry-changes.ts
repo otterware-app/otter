@@ -1,3 +1,4 @@
+import type { Mutable } from "effect/Types";
 import type { Actor, Entry } from "@otter/contracts/accounting";
 
 import type { AccountsAndCategories } from "./accounts-and-categories.ts";
@@ -20,7 +21,7 @@ import {
 } from "./store.ts";
 
 function withConsequences(set: Annotation["set"]): Partial<LayerState> {
-  const patch: Partial<LayerState> = { ...set };
+  const patch: Mutable<Partial<LayerState>> = { ...set };
   if (patch.tags) patch.tags = [...new Set(patch.tags)];
   if (patch.proofIds?.length) patch.proofMark = null;
   const categorizedByHand = patch.categoryId !== undefined || patch.splits;

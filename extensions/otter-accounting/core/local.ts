@@ -1,4 +1,6 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 /**
@@ -83,26 +85,35 @@ export type Waiting = {
   error?: string;
 };
 
-export const entryInput = createEntrySchema.loose().extend({
-  description: z.string(),
-  key: z.string().min(1).max(64),
-  counterparty: z.string().nullable().optional(),
-  categoryId: z.string().nullable().optional(),
-  note: z.string().optional(),
-});
-const pending = z.looseObject({
-  user: z.string(),
-  workspace: z.string(),
-  input: entryInput,
-  at: z.number(),
-  error: z.string().optional(),
-});
-const outbox = localState<unknown[]>(OUTBOX, (saved) => z.array(z.unknown()).parse(saved ?? []));
+export const entryInput = S.StructWithRest(
+  S.Struct({
+    ...createEntrySchema.fields,
+    description: S.String,
+    key: S.String.check(S.isMinLength(1)).check(S.isMaxLength(64)),
+    counterparty: S.optional(S.NullOr(S.String)),
+    categoryId: S.optional(S.NullOr(S.String)),
+    note: S.optional(S.String),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const pending = S.StructWithRest(
+  S.Struct({
+    user: S.String,
+    workspace: S.String,
+    input: entryInput,
+    at: S.Finite,
+    error: S.optional(S.String),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const readPending = S.decodeUnknownOption(pending);
+const readOutbox = S.decodeUnknownSync(S.mutable(S.Array(S.Unknown)));
+const outbox = localState<unknown[]>(OUTBOX, (saved) => readOutbox(saved ?? []));
 
 export const waiting = (user: string) =>
   Effect.map(outbox.read, (list) =>
     list.flatMap((value) => {
-      const item = pending.safeParse(value).data;
+      const item = Option.getOrUndefined(readPending(value));
       return item?.user === user ? [item] : [];
     }),
   );
@@ -110,7 +121,7 @@ export const waiting = (user: string) =>
 // Keep unreadable entries for the version that understands them.
 function without(list: unknown[], user: string, key: string) {
   return list.filter((value) => {
-    const item = pending.safeParse(value).data;
+    const item = Option.getOrUndefined(readPending(value));
     return item?.user !== user || item.input.key !== key;
   });
 }

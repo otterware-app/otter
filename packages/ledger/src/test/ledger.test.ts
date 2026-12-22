@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
   entryQuerySchema,
@@ -9,6 +10,8 @@ import {
 import { handleLedgerRequest, type LedgerRequest } from "../api.ts";
 import { openLedger } from "../ledger.ts";
 import { memorySql } from "./sqlite.ts";
+const readEntryQuery = S.decodeUnknownSync(entryQuerySchema);
+const readImportLine = S.decodeUnknownSync(importLineSchema);
 
 const robin: Actor = { id: "robin", name: "Robin" };
 
@@ -30,7 +33,7 @@ function setup(sql = memorySql()) {
 }
 
 const line = (bookedOn: string, amountMinor: number, description: string, more = {}) =>
-  importLineSchema.parse({ bookedOn, amountMinor, description, ...more } satisfies ImportLine);
+  readImportLine({ bookedOn, amountMinor, description, ...more } satisfies ImportLine);
 
 const statement = [
   line("2026-01-03", -4_50, "Card payment COFFEE CORNER"),
@@ -40,7 +43,7 @@ const statement = [
 ];
 
 const list = (ledger: ReturnType<typeof setup>["ledger"], query = {}) =>
-  ledger.entries(entryQuerySchema.parse(query));
+  ledger.entries(readEntryQuery(query));
 
 describe("deciding about entries", () => {
   const ready = () => {
@@ -766,6 +769,33 @@ describe("a rule", () => {
     ...more,
   });
 
+  it("retains future rule fields and their order through removal, history and undo", () => {
+    const sql = memorySql();
+    const { ledger, category } = setup(sql);
+    const match = { future: { nested: true }, text: "Coffee" };
+    const set = { merchant: null, extra: [1, 2], categoryId: category("Groceries") };
+    const made = ledger.createRule(robin, { match, set, applyToPast: false });
+    const { id } = made.data.rule;
+    sql.run(
+      "INSERT INTO ledger_rules (id,match,effect,position) VALUES (?,?,?,?)",
+      "unknown",
+      "{}",
+      "{}",
+      2,
+    );
+    expect(ledger.rules()).toEqual([{ id, match, set }]);
+    const removed = ledger.removeRule(robin, id);
+    const bytes = JSON.stringify({ match, set });
+    expect(sql.all("SELECT before FROM ledger_changes WHERE batch = ?", removed.batch)).toEqual([
+      { before: bytes },
+    ]);
+    expect(JSON.stringify(ledger.changes(0, 100).at(-1)?.before)).toBe(bytes);
+    ledger.undo(robin, removed.batch!);
+    expect(sql.all("SELECT match,effect FROM ledger_rules WHERE id = ?", id)).toEqual([
+      { match: JSON.stringify(match), effect: JSON.stringify(set) },
+    ]);
+  });
+
   it("is tried against the ledger before it exists", () => {
     const { ledger } = imported();
     expect(ledger.previewRule({ text: "coffee corner" })).toMatchObject({
@@ -1119,7 +1149,12 @@ describe("the API", () => {
     const bad = request({ method: "POST", path: ["accounts"], body: { name: "", kind: "bank" } });
     expect(handleLedgerRequest(ledger, bad)).toMatchObject({
       status: 400,
-      body: { error: { code: "invalid" } },
+      body: {
+        error: {
+          code: "invalid",
+          message: "name: Too small: expected string to have >=1 characters",
+        },
+      },
     });
     expect(handleLedgerRequest(ledger, request({ path: ["entries", "nope"] })).status).toBe(404);
     expect(handleLedgerRequest(ledger, request({ path: ["nope"] })).status).toBe(404);

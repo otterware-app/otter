@@ -1,9 +1,16 @@
+import * as Option from "effect/Option";
+import { readableItems } from "@otter/shared/schema";
+import type { Scope } from "effect/Scope";
+import { recordKey } from "@otter/contracts/formats";
 import * as Data from "effect/Data";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import * as api from "@otter/contracts/accounting";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import {
+  providerRefusal,
+  retryAt,
+  type ProviderFailure,
   attempt,
   evaluate,
   backendCache,
@@ -44,15 +51,19 @@ const offline = () =>
   new Unreachable({
     message: "Could not reach Otter Accounting. Check your connection and try again.",
   });
-const success = <T>(data: z.ZodType<T>) => z.object({ data });
-const changed = <T>(data: z.ZodType<T>) => z.object({ data, batch: z.string().nullable() });
-const changedEntry = changed(api.entrySchema);
-const refusal = z.object({ error: z.object({ message: z.string() }) });
-const refused = (status: number, body?: unknown) =>
-  new Error(
+const success = <T>(data: S.Decoder<T>) => S.Struct({ data });
+const changed = <T>(data: S.Decoder<T>) => S.Struct({ data, batch: S.NullOr(S.String) });
+
+const refusal = S.Struct({ error: S.Struct({ message: S.String }) });
+const readRefusal = S.decodeUnknownOption(refusal);
+const refused = (status: number, body?: unknown, retry: string | null = null) =>
+  providerRefusal(
+    status,
     status === 401
       ? "Otter Accounting didn't accept your Otter account. Try again."
-      : (refusal.safeParse(body).data?.error.message ?? `Otter Accounting answered ${status}.`),
+      : (Option.getOrUndefined(readRefusal(body))?.error.message ??
+          `Otter Accounting answered ${status}.`),
+    retryAt(retry),
   );
 const signedOut = () => Effect.fail(new Error(SIGN_IN));
 
@@ -80,45 +91,53 @@ const call = Effect.fnUntraced(function* <T>(
   init: RequestInit & { type?: string },
   decode: (response: Response) => Effect.Effect<T, Error>,
   renewed?: { user: string; token: string },
-): Effect.fn.Return<T, Error | Unreachable> {
+): Effect.fn.Return<T, Error | Unreachable | ProviderFailure> {
   const host = state();
   const user = getOtterUser()?.id;
   const auth = renewed ?? (yield* host.credentials.get());
   const current = () => host === state() && auth.user === user && getOtterUser()?.id === user;
   if (!current()) return yield* signedOut();
   let received: Response | undefined;
-  const exchange = Effect.gen(function* () {
-    const signal = yield* Effect.abortSignal;
-    const response = yield* attempt(() =>
-      fetch(`${DEFAULT_API_URL}${path}`, {
-        ...init,
-        headers: {
-          accept: "application/json",
-          authorization: `Bearer ${auth.token}`,
-          ...(init.body ? { "content-type": init.type ?? "application/json" } : {}),
-        },
-        credentials: "omit",
-        redirect: "error",
-        signal,
-      }),
-    ).pipe(Effect.mapError(() => (current() ? offline() : new Error(SIGN_IN))));
-    received = response;
-    if (!current() || (response.status === 401 && !renewed)) {
-      if (response.body) yield* attempt(() => response.body!.cancel());
+  const exchange: Effect.Effect<T, Error | ProviderFailure | Unreachable, Scope> = Effect.gen(
+    function* () {
+      const signal = yield* Effect.abortSignal;
+      const response = yield* attempt(() =>
+        fetch(`${DEFAULT_API_URL}${path}`, {
+          ...init,
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${auth.token}`,
+            ...(init.body ? { "content-type": init.type ?? "application/json" } : {}),
+          },
+          credentials: "omit",
+          redirect: "error",
+          signal,
+        }),
+      ).pipe(Effect.mapError(() => (current() ? offline() : new Error(SIGN_IN))));
+      received = response;
+      if (!current() || (response.status === 401 && !renewed)) {
+        if (response.body) yield* attempt(() => response.body!.cancel());
+        if (!current()) return yield* signedOut();
+        return yield* Effect.fail(refused(response.status));
+      }
+      if (!response.ok) {
+        const body = yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null));
+        if (!current()) return yield* signedOut();
+        return yield* Effect.fail(
+          refused(response.status, body, response.headers.get("retry-after")),
+        );
+      }
+      const value = yield* decode(response);
       if (!current()) return yield* signedOut();
-      return { renew: true as const };
-    }
-    if (!response.ok) {
-      const body = yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null));
-      if (!current()) return yield* signedOut();
-      return yield* Effect.fail(refused(response.status, body));
-    }
-    const value = yield* decode(response);
-    if (!current()) return yield* signedOut();
-    if (!init.method) host.online?.();
-    return { renew: false as const, value };
-  });
+      if (!init.method) host.online?.();
+      return value;
+    },
+  );
   const result = yield* exchange.pipe(
+    Effect.map((value) => ({ renew: false as const, value })),
+    Effect.catchTag("ProviderSignedOut", (failure) =>
+      renewed ? Effect.fail(failure) : Effect.succeed({ renew: true as const }),
+    ),
     Effect.scoped,
     Effect.timeoutOrElse({
       duration: 60_000,
@@ -142,26 +161,29 @@ const call = Effect.fnUntraced(function* <T>(
 const json = (response: Response): Effect.Effect<unknown, Error> => attempt(() => response.json());
 
 /** What a list is kept under: its own path. A search isn't kept: there's no end of them. */
-const read = Effect.fnUntraced(function* <T>(schema: z.ZodType<T>, path: string) {
+const read = Effect.fnUntraced(function* <T>(
+  decode: (value: unknown) => Effect.Effect<T, S.SchemaError>,
+  path: string,
+) {
   const user = getOtterUser()?.id;
   const value = yield* call(path, {}, json);
   if (user !== getOtterUser()?.id) return yield* signedOut();
-  const body = yield* evaluate(() => schema.parse(value));
+  const body = yield* decode(value);
   if (user && !/[?&](q|cursor)=/.test(path)) yield* local.saveList(user, path, value);
   return body;
 });
 
 const change = Effect.fnUntraced(function* <T>(
-  schema: z.ZodType<T>,
+  decode: (value: unknown) => Effect.Effect<T, S.SchemaError>,
   method: string,
   path: string,
   body?: unknown,
   fromOutbox = false,
-): Effect.fn.Return<T, Error | Unreachable> {
+): Effect.fn.Return<T, Error | Unreachable | ProviderFailure> {
   const host = state();
   const encoded = yield* evaluate(() => (body === undefined ? undefined : JSON.stringify(body)));
   const result = yield* call(path, { method, body: encoded }, json);
-  const decoded = yield* evaluate(() => schema.parse(result));
+  const decoded = yield* decode(result);
   if (!fromOutbox) host.online?.();
   return decoded;
 }, Effect.uninterruptible);
@@ -185,45 +207,123 @@ const PATHS = {
   entries: (workspace: string, query?: Record<string, unknown>) =>
     within(workspace, `entries${search(query)}`),
 };
-const records = <T>(item: z.ZodType<T>) =>
-  z.array(z.unknown()).transform((values) =>
-    values.flatMap((value) => {
-      const parsed = item.safeParse(value);
-      return parsed.success ? [parsed.data] : [];
-    }),
-  );
 // Ledger sums can exceed the limit for an individual entry.
-const sum = z.number().int();
-const account = api.accountSchema.extend({ balanceMinor: sum });
-const balances = z.array(z.object({ currency: api.currencySchema, balanceMinor: sum }));
-const tab = api.tabSchema.extend({ balances });
-const forecastAnswer = api.forecastSchema.extend({
-  expected: api.expectedSchema.extend({ balanceMinor: sum }).array(),
-  accounts: api.accountForecastSchema
-    .extend({
-      balanceMinor: sum,
-      lowestMinor: sum,
-      leftMinor: sum.nullable(),
-    })
-    .array(),
-  month: api.monthExpectedSchema
-    .extend({
-      seenInMinor: sum,
-      seenOutMinor: sum,
-      expectedInMinor: sum,
-      expectedOutMinor: sum,
-    })
-    .array(),
+const sum = S.Int;
+const account = S.Struct({ ...api.accountSchema.fields, balanceMinor: sum });
+const balances = S.mutable(S.Array(S.Struct({ currency: api.currencySchema, balanceMinor: sum })));
+const tab = S.Struct({ ...api.tabSchema.fields, balances });
+const forecastAnswer = S.Struct({
+  ...api.forecastSchema.fields,
+  expected: S.mutable(S.Array(S.Struct({ ...api.expectedSchema.fields, balanceMinor: sum }))),
+  accounts: S.mutable(
+    S.Array(
+      S.Struct({
+        ...api.accountForecastSchema.fields,
+        balanceMinor: sum,
+        lowestMinor: sum,
+        leftMinor: S.NullOr(sum),
+      }),
+    ),
+  ),
+  month: S.mutable(
+    S.Array(
+      S.Struct({
+        ...api.monthExpectedSchema.fields,
+        seenInMinor: sum,
+        seenOutMinor: sum,
+        expectedInMinor: sum,
+        expectedOutMinor: sum,
+      }),
+    ),
+  ),
 });
 const lists = {
-  workspaces: success(records(api.workspaceSchema.loose())),
-  categories: success(records(api.categorySchema.loose())),
-  overview: success(api.overviewSchema.extend({ accounts: records(account.loose()), balances })),
-  entries: api.entryListSchema.extend({
-    data: records(api.entrySchema.loose()),
-    totals: api.currencyTotalSchema.extend({ inMinor: sum, outMinor: sum }).array(),
+  workspaces: success(
+    readableItems(S.StructWithRest(api.workspaceSchema, [S.Record(recordKey, S.Unknown)])),
+  ),
+  categories: success(
+    readableItems(S.StructWithRest(api.categorySchema, [S.Record(recordKey, S.Unknown)])),
+  ),
+  overview: success(
+    S.Struct({
+      ...api.overviewSchema.fields,
+      accounts: readableItems(S.StructWithRest(account, [S.Record(recordKey, S.Unknown)])),
+      balances,
+    }),
+  ),
+  entries: S.Struct({
+    ...api.entryListSchema.fields,
+    data: readableItems(S.StructWithRest(api.entrySchema, [S.Record(recordKey, S.Unknown)])),
+    totals: S.mutable(
+      S.Array(S.Struct({ ...api.currencyTotalSchema.fields, inMinor: sum, outMinor: sum })),
+    ),
   }),
 };
+const savedList = <A>(data: S.Decoder<A>) => {
+  const decode = S.decodeUnknownOption(S.Struct({ at: S.Finite, data }));
+  return (value: unknown) => Option.getOrNull(decode(value));
+};
+const savedLists = {
+  workspaces: savedList(lists.workspaces),
+  categories: savedList(lists.categories),
+  overview: savedList(lists.overview),
+  entries: savedList(lists.entries),
+};
+const changedEntry = S.decodeUnknownEffect(changed(api.entrySchema));
+const readWorkspaces = S.decodeUnknownEffect(lists.workspaces);
+const readOverview = S.decodeUnknownEffect(lists.overview);
+const readCategories = S.decodeUnknownEffect(lists.categories);
+const readEntries = S.decodeUnknownEffect(lists.entries);
+const readWorkspace = S.decodeUnknownEffect(success(api.workspaceSchema));
+const readEmpty = S.decodeUnknownEffect(success(S.Null));
+const readEntryDetail = S.decodeUnknownEffect(success(api.entryDetailSchema));
+const readImportList = S.decodeUnknownEffect(
+  success(readableItems(S.StructWithRest(api.importSchema, [S.Record(recordKey, S.Unknown)]))),
+);
+const readBatchList = S.decodeUnknownEffect(
+  success(readableItems(S.StructWithRest(api.batchSchema, [S.Record(recordKey, S.Unknown)]))),
+);
+const changedAccount = S.decodeUnknownEffect(changed(account));
+const changedCategory = S.decodeUnknownEffect(changed(api.categorySchema));
+const changedEmpty = S.decodeUnknownEffect(changed(S.Null));
+const readAnnotation = S.decodeUnknownEffect(changed(S.Struct({ changed: S.Int })));
+const readImportPreview = S.decodeUnknownEffect(success(api.importPreviewSchema));
+const changedImport = S.decodeUnknownEffect(changed(api.importSchema));
+const readProofList = S.decodeUnknownEffect(
+  success(readableItems(S.StructWithRest(api.proofSchema, [S.Record(recordKey, S.Unknown)]))),
+);
+const changedProof = S.decodeUnknownEffect(changed(api.proofSchema));
+const readProofMatchList = S.decodeUnknownEffect(
+  success(readableItems(S.StructWithRest(api.proofMatchSchema, [S.Record(recordKey, S.Unknown)]))),
+);
+const readMatched = S.decodeUnknownEffect(changed(S.Struct({ matched: S.Int })));
+const readTabList = S.decodeUnknownEffect(
+  success(readableItems(S.StructWithRest(tab, [S.Record(recordKey, S.Unknown)]))),
+);
+const changedTab = S.decodeUnknownEffect(changed(tab));
+const readForecastAnswer = S.decodeUnknownEffect(success(forecastAnswer));
+const readBankApplication = S.decodeUnknownEffect(success(api.bankApplicationSchema));
+const readBankList = S.decodeUnknownEffect(
+  success(readableItems(S.StructWithRest(api.bankSchema, [S.Record(recordKey, S.Unknown)]))),
+);
+const readFeedList = S.decodeUnknownEffect(
+  success(readableItems(S.StructWithRest(api.feedSchema, [S.Record(recordKey, S.Unknown)]))),
+);
+const readConnectBankResponse = S.decodeUnknownEffect(success(api.connectBankResponseSchema));
+const readRuleList = S.decodeUnknownEffect(
+  success(readableItems(S.StructWithRest(api.ruleSchema, [S.Record(recordKey, S.Unknown)]))),
+);
+const readRulePreview = S.decodeUnknownEffect(success(api.rulePreviewSchema));
+const changedRule = S.decodeUnknownEffect(
+  changed(S.Struct({ rule: api.ruleSchema, applied: S.Int })),
+);
+const readTransferSuggestionList = S.decodeUnknownEffect(
+  success(
+    readableItems(S.StructWithRest(api.transferSuggestionSchema, [S.Record(recordKey, S.Unknown)])),
+  ),
+);
+const readPaired = S.decodeUnknownEffect(changed(S.Struct({ paired: S.Int })));
+const readReverted = S.decodeUnknownEffect(changed(S.Struct({ reverted: S.Int, skipped: S.Int })));
 export type Kept = keyof typeof PATHS;
 
 /** The list as it was last seen here, for before Accounting answers and when it can't. */
@@ -235,59 +335,56 @@ export const saved = Effect.fnUntraced(function* (
   const user = getOtterUser()?.id;
   if (!user) return null;
   const value = yield* local.savedList(user, PATHS[what](workspace, query));
-  const saved = z.object({ at: z.number(), data: lists[what] }).safeParse(value).data ?? null;
+  const saved = savedLists[what](value);
   return getOtterUser()?.id === user ? saved : null;
 });
 
 /** Accounting is there while you're signed in to Otter. */
 export const status = () => ({ connected: getOtterUser() !== null });
 
-export const workspaces = () => data(read(lists.workspaces, PATHS.workspaces()));
+export const workspaces = () => data(read(readWorkspaces, PATHS.workspaces()));
 export const createWorkspace = (input: unknown) =>
-  data(change(success(api.workspaceSchema), "POST", PATHS.workspaces(), input));
+  data(change(readWorkspace, "POST", PATHS.workspaces(), input));
 export const renameWorkspace = (workspace: string, name: string) =>
-  data(change(success(api.workspaceSchema), "PATCH", `${API}/workspaces/${workspace}`, { name }));
+  data(change(readWorkspace, "PATCH", `${API}/workspaces/${workspace}`, { name }));
 export const deleteWorkspace = (workspace: string) =>
-  data(change(success(z.null()), "DELETE", `${API}/workspaces/${workspace}`));
+  data(change(readEmpty, "DELETE", `${API}/workspaces/${workspace}`));
 
-export const overview = (workspace: string) =>
-  data(read(lists.overview, PATHS.overview(workspace)));
+export const overview = (workspace: string) => data(read(readOverview, PATHS.overview(workspace)));
 export const categories = (workspace: string) =>
-  data(read(lists.categories, PATHS.categories(workspace)));
+  data(read(readCategories, PATHS.categories(workspace)));
 export const entries = (workspace: string, query: Record<string, unknown>) =>
-  read(lists.entries, PATHS.entries(workspace, query));
+  read(readEntries, PATHS.entries(workspace, query));
 export const entry = (workspace: string, id: string) =>
-  data(read(success(api.entryDetailSchema), within(workspace, `entries/${id}`)));
+  data(read(readEntryDetail, within(workspace, `entries/${id}`)));
 export const imports = (workspace: string) =>
-  data(read(success(records(api.importSchema.loose())), within(workspace, "imports")));
+  data(read(readImportList, within(workspace, "imports")));
 export const history = (workspace: string) =>
-  data(read(success(records(api.batchSchema.loose())), within(workspace, "history")));
+  data(read(readBatchList, within(workspace, "history")));
 
 export const createAccount = (workspace: string, input: unknown) =>
-  change(changed(account), "POST", within(workspace, "accounts"), input);
+  change(changedAccount, "POST", within(workspace, "accounts"), input);
 export const updateAccount = (workspace: string, id: string, patch: unknown) =>
-  change(changed(account), "PATCH", within(workspace, `accounts/${id}`), patch);
+  change(changedAccount, "PATCH", within(workspace, `accounts/${id}`), patch);
 export const createCategory = (workspace: string, input: unknown) =>
-  change(changed(api.categorySchema), "POST", within(workspace, "categories"), input);
+  change(changedCategory, "POST", within(workspace, "categories"), input);
 export const updateCategory = (workspace: string, id: string, patch: unknown) =>
-  change(changed(api.categorySchema), "PATCH", within(workspace, `categories/${id}`), patch);
+  change(changedCategory, "PATCH", within(workspace, `categories/${id}`), patch);
 
 export const amendEntry = (workspace: string, id: string, patch: unknown) =>
   change(changedEntry, "PATCH", within(workspace, `entries/${id}`), patch);
 export const removeEntry = (workspace: string, id: string) =>
-  change(changed(z.null()), "DELETE", within(workspace, `entries/${id}`));
+  change(changedEmpty, "DELETE", within(workspace, `entries/${id}`));
 export const annotate = (workspace: string, ids: string[], set: unknown) =>
-  change(changed(z.object({ changed: z.number().int() })), "PATCH", within(workspace, "entries"), {
+  change(readAnnotation, "PATCH", within(workspace, "entries"), {
     ids,
     set,
   });
 
 export const previewImport = (workspace: string, input: unknown) =>
-  data(
-    change(success(api.importPreviewSchema), "POST", within(workspace, "imports/preview"), input),
-  );
+  data(change(readImportPreview, "POST", within(workspace, "imports/preview"), input));
 export const importLines = (workspace: string, input: unknown) =>
-  change(changed(api.importSchema), "POST", within(workspace, "imports"), input);
+  change(changedImport, "POST", within(workspace, "imports"), input);
 
 type ProofFile = { name: string; type: string; bytes: Uint8Array };
 
@@ -315,10 +412,7 @@ export const addProof = Effect.fnUntraced(function* (
       type: file.type || "application/octet-stream",
     },
     json,
-  ).pipe(
-    Effect.flatMap((value) => evaluate(() => changed(api.proofSchema).parse(value))),
-    Effect.uninterruptible,
-  );
+  ).pipe(Effect.flatMap(changedProof), Effect.uninterruptible);
 });
 
 const escaped = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -367,42 +461,31 @@ export const proofFromMessage = Effect.fnUntraced(function* (
 });
 
 export const proofs = (workspace: string, unmatched = false) =>
-  data(
-    read(
-      success(records(api.proofSchema.loose())),
-      within(workspace, `proofs${unmatched ? "?unmatched=1" : ""}`),
-    ),
-  );
+  data(read(readProofList, within(workspace, `proofs${unmatched ? "?unmatched=1" : ""}`)));
 export const removeProof = (workspace: string, id: string) =>
-  change(changed(z.null()), "DELETE", within(workspace, `proofs/${id}`));
+  change(changedEmpty, "DELETE", within(workspace, `proofs/${id}`));
 /** Notes what a proof says (its total, day and issuer), or with null that nothing is known. */
 export const describeProof = (workspace: string, id: string, says: unknown) =>
-  change(changed(api.proofSchema), "PATCH", within(workspace, `proofs/${id}`), { says });
+  change(changedProof, "PATCH", within(workspace, `proofs/${id}`), { says });
 /** Each waiting proof that has been read, with the one entry it looks to be for. */
 export const proofMatches = (workspace: string) =>
-  data(read(success(records(api.proofMatchSchema.loose())), within(workspace, "proof-matches")));
+  data(read(readProofMatchList, within(workspace, "proof-matches")));
 export const matchProofs = (workspace: string, pairs: unknown) =>
-  change(
-    changed(z.object({ matched: z.number().int() })),
-    "POST",
-    within(workspace, "proof-matches"),
-    { pairs },
-  );
+  change(readMatched, "POST", within(workspace, "proof-matches"), { pairs });
 
 /** Money owed between the workspace and someone, each with what its entries add up to. */
-export const tabs = (workspace: string) =>
-  data(read(success(records(tab.loose())), within(workspace, "tabs")));
+export const tabs = (workspace: string) => data(read(readTabList, within(workspace, "tabs")));
 export const createTab = (workspace: string, input: unknown) =>
-  change(changed(tab), "POST", within(workspace, "tabs"), input);
+  change(changedTab, "POST", within(workspace, "tabs"), input);
 export const updateTab = (workspace: string, id: string, patch: unknown) =>
-  change(changed(tab), "PATCH", within(workspace, `tabs/${id}`), patch);
+  change(changedTab, "PATCH", within(workspace, `tabs/${id}`), patch);
 
 /** What recurs in the ledger, and where it takes each account over the next `days`. */
 export const forecast = (workspace: string, days = 60) =>
-  data(read(success(forecastAnswer), within(workspace, `forecast?days=${days}`)));
+  data(read(readForecastAnswer, within(workspace, `forecast?days=${days}`)));
 /** `off`: this series isn't one to expect. */
 export const setRecurring = (workspace: string, id: string, off: boolean) =>
-  change(changed(z.null()), "PATCH", within(workspace, `recurring/${id}`), { off });
+  change(changedEmpty, "PATCH", within(workspace, `recurring/${id}`), { off });
 
 export const proofBytes = Effect.fnUntraced(function* (workspace: string, id: string) {
   return yield* call(within(workspace, `proofs/${id}/content`), {}, (response) =>
@@ -422,58 +505,38 @@ export const openProof = Effect.fnUntraced(function* (
 });
 
 /** The account's own Enable Banking application: one, for every workspace it owns. */
-export const bankApplication = () => data(read(success(api.bankApplicationSchema), `${API}/bank`));
+export const bankApplication = () => data(read(readBankApplication, `${API}/bank`));
 /** The key goes to Accounting, which seals it, and is never read back. */
 export const setBankApplication = (input: unknown) =>
-  data(change(success(api.bankApplicationSchema), "PUT", `${API}/bank`, input));
+  data(change(readBankApplication, "PUT", `${API}/bank`, input));
 export const removeBankApplication = () =>
-  data(change(success(api.bankApplicationSchema), "DELETE", `${API}/bank`));
+  data(change(readBankApplication, "DELETE", `${API}/bank`));
 export const banks = (workspace: string, country: string) =>
-  data(
-    read(success(records(api.bankSchema.loose())), within(workspace, `banks?country=${country}`)),
-  );
-export const feeds = (workspace: string) =>
-  data(read(success(records(api.feedSchema.loose())), within(workspace, "feeds")));
+  data(read(readBankList, within(workspace, `banks?country=${country}`)));
+export const feeds = (workspace: string) => data(read(readFeedList, within(workspace, "feeds")));
 export const connectBank = (workspace: string, input: unknown) =>
-  data(change(success(api.connectBankResponseSchema), "POST", within(workspace, "feeds"), input));
+  data(change(readConnectBankResponse, "POST", within(workspace, "feeds"), input));
 export const syncFeeds = (workspace: string, id?: string) =>
-  data(
-    change(
-      success(records(api.feedSchema.loose())),
-      "POST",
-      within(workspace, "feeds/sync"),
-      id ? { id } : {},
-    ),
-  );
+  data(change(readFeedList, "POST", within(workspace, "feeds/sync"), id ? { id } : {}));
 export const disconnectBank = (workspace: string, id: string) =>
-  data(
-    change(success(records(api.feedSchema.loose())), "DELETE", within(workspace, `feeds/${id}`)),
-  );
+  data(change(readFeedList, "DELETE", within(workspace, `feeds/${id}`)));
 
-export const rules = (workspace: string) =>
-  data(read(success(records(api.ruleSchema.loose())), within(workspace, "rules")));
+export const rules = (workspace: string) => data(read(readRuleList, within(workspace, "rules")));
 export const previewRule = (workspace: string, match: unknown) =>
-  data(change(success(api.rulePreviewSchema), "POST", within(workspace, "rules/preview"), match));
+  data(change(readRulePreview, "POST", within(workspace, "rules/preview"), match));
 export const createRule = (workspace: string, input: unknown) =>
-  change(
-    changed(z.object({ rule: api.ruleSchema, applied: z.number().int() })),
-    "POST",
-    within(workspace, "rules"),
-    input,
-  );
+  change(changedRule, "POST", within(workspace, "rules"), input);
 export const removeRule = (workspace: string, id: string) =>
-  change(changed(z.null()), "DELETE", within(workspace, `rules/${id}`));
+  change(changedEmpty, "DELETE", within(workspace, `rules/${id}`));
 
 export const transfers = (workspace: string) =>
-  data(
-    read(success(records(api.transferSuggestionSchema.loose())), within(workspace, "transfers")),
-  );
+  data(read(readTransferSuggestionList, within(workspace, "transfers")));
 export const pairTransfers = (workspace: string, pairs: [string, string][]) =>
-  change(changed(z.object({ paired: z.number().int() })), "POST", within(workspace, "transfers"), {
+  change(readPaired, "POST", within(workspace, "transfers"), {
     pairs,
   });
 export const unpairTransfer = (workspace: string, id: string) =>
-  change(changed(z.null()), "DELETE", within(workspace, `transfers/${id}`));
+  change(changedEmpty, "DELETE", within(workspace, `transfers/${id}`));
 export const addCounterpart = (workspace: string, entryId: string, accountId: string) =>
   change(changedEntry, "POST", within(workspace, "transfers/counterpart"), {
     entryId,
@@ -481,14 +544,9 @@ export const addCounterpart = (workspace: string, entryId: string, accountId: st
   });
 
 export const undo = (workspace: string, batch: string) =>
-  change(
-    changed(z.object({ reverted: z.number().int(), skipped: z.number().int() })),
-    "POST",
-    within(workspace, "undo"),
-    {
-      batch,
-    },
-  );
+  change(readReverted, "POST", within(workspace, "undo"), {
+    batch,
+  });
 
 /**
  * Adds an entry. When Accounting can't be reached it waits here and `waiting` says so: its key

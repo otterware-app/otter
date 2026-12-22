@@ -6,9 +6,9 @@ renders the declared surfaces and runs local list operations. Your build code st
 ## Start in an empty directory
 
 Set `SDK_ARCHIVE` to the absolute path of the reviewed SDK tarball for your Otter build.
-The SDK has one dependency, Zod. npm needs
-access to it through a registry, a populated cache or an additional local tarball. No Otter
-checkout, global CLI or account is required to build and test an extension.
+The SDK has one dependency, Effect. npm needs access to it through a registry, a populated
+cache or an additional local tarball. You can use the SDK with plain JavaScript or TypeScript.
+No Otter checkout, global CLI or account is required to build and test an extension.
 
 ```sh
 mkdir issues
@@ -76,8 +76,9 @@ console.log(release.sha256);
 - `defineExtension` validates the manifest. `resolveContributions` returns the surfaces allowed
   by a set of grants, or `null` without local storage. The host checks availability, connection
   ownership and approvals again when a user or agent acts.
-- `extensionPackageSchema` validates the `{ version, otter }` subset of a project.
-  `packExtension` hashes its normalized contents. `readExtension` verifies the artifact.
+- `packExtension` validates the `{ version, otter }` subset of a project and hashes its
+  normalized contents. `readExtension` verifies the artifact. For direct use with Effect
+  Schema, decode `extensionPackageSchema` with `{ onExcessProperty: "error" }`.
 - `buildCatalog(releases, revoked)` assembles reviewed releases and withdrawals. Provision
   the trusted SHA-256 separately. `readCatalog(json, pinnedDigest)` verifies the feed and releases.
 - `@otterware/sdk/host` exposes the host request schemas, installed-state types and grant resolution.

@@ -17,10 +17,17 @@ import {
   type BankApplication,
   type Workspace,
 } from "@otter/contracts/accounting";
-import { acceptBankApplication, type StoredBankApplication } from "@otter/ledger";
+import {
+  LedgerError,
+  requestBody,
+  acceptBankApplication,
+  type StoredBankApplication,
+} from "@otter/ledger";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { z, ZodError } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
+import * as Struct from "effect/Struct";
 
 import * as Effect from "effect/Effect";
 import { accountsSession } from "@otter/shared/accounts-session";
@@ -35,6 +42,16 @@ import {
 } from "./workspace.ts";
 
 export { WorkspaceLedger };
+const readCreate = requestBody(createWorkspaceSchema);
+const readUpdate = requestBody(updateWorkspaceSchema);
+const readProof = requestBody(
+  S.Struct({ data: proofSchema.mapFields(Struct.pick(["name", "contentType", "sha256"])) }),
+);
+const readError = S.decodeUnknownOption(apiErrorSchema);
+const feedList = S.mutable(S.Array(S.Unknown));
+const readFeeds = S.decodeUnknownOption(
+  S.Struct({ data: S.Union([feedList, S.Struct({ url: S.Null, feeds: feedList })]) }),
+);
 
 export interface Env {
   DB: D1Database;
@@ -94,14 +111,7 @@ app.onError((err, c) => {
     c.json({ error: { code, message } } satisfies ApiError, status as 400);
   if (err instanceof HTTPException)
     return answer(err.status, typeof err.cause === "string" ? err.cause : "error", err.message);
-  if (err instanceof ZodError) {
-    const issue = err.issues[0];
-    return answer(
-      400,
-      "invalid",
-      issue ? `${issue.path.join(".") || "The request"}: ${issue.message}` : "Invalid request.",
-    );
-  }
+  if (err instanceof LedgerError) return answer(err.status, err.code, err.message);
   console.error(err);
   return answer(500, "internal", "Otter Accounting couldn't do that. Try again.");
 });
@@ -181,10 +191,7 @@ api.put("/bank", (c) =>
         Effect.catchTag(
           "LedgerError",
           (failure) => Effect.fail(error(failure.status, failure.code, failure.message)),
-          (failure) =>
-            Effect.fail(
-              failure instanceof ZodError ? failure : error(503, "unavailable", failure.message),
-            ),
+          (failure) => Effect.fail(error(503, "unavailable", failure.message)),
         ),
       );
       yield* directory.setBankApplication(c.env.DB, accepted);
@@ -222,7 +229,7 @@ api.post("/workspaces", (c) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const input = yield* readBody(c.req.raw).pipe(
-        Effect.flatMap((raw) => evaluate(() => createWorkspaceSchema.parse(raw))),
+        Effect.flatMap((raw) => evaluate(() => readCreate(raw))),
       );
       const made = yield* directory.createWorkspace(c.env.DB, c.var.actor.id, input);
       if (!made)
@@ -260,7 +267,7 @@ api.patch("/workspaces/:id", (c) =>
     Effect.gen(function* () {
       yield* ownerOnly(c.var.workspace);
       const { name } = yield* readBody(c.req.raw).pipe(
-        Effect.flatMap((raw) => evaluate(() => updateWorkspaceSchema.parse(raw))),
+        Effect.flatMap((raw) => evaluate(() => readUpdate(raw))),
       );
       yield* directory.renameWorkspace(c.env.DB, c.var.workspace.id, name);
       return c.json({ data: { ...c.var.workspace, name } });
@@ -308,14 +315,7 @@ function askLedger(env: Env, id: string, context: LedgerContext, init: RequestIn
 const noteFeeds = Effect.fnUntraced(function* (env: Env, id: string, answer: Response) {
   if (!answer.ok) return;
   const raw = yield* attempt(() => answer.clone().json());
-  const data = z
-    .object({
-      data: z.union([
-        z.array(z.unknown()),
-        z.object({ url: z.null(), feeds: z.array(z.unknown()) }),
-      ]),
-    })
-    .safeParse(raw).data?.data;
+  const data = Option.getOrUndefined(readFeeds(raw))?.data;
   const feeds = Array.isArray(data) ? data : data?.feeds;
   if (feeds) yield* directory.setFeeds(env.DB, id, feeds.length > 0);
 });
@@ -387,11 +387,7 @@ api.get("/workspaces/:id/proofs/:proof/content", (c) =>
       );
       if (!found.ok) return found;
       const raw = yield* attempt(() => found.json());
-      const { data } = yield* evaluate(() =>
-        z
-          .object({ data: proofSchema.pick({ name: true, contentType: true, sha256: true }) })
-          .parse(raw),
-      );
+      const { data } = yield* evaluate(() => readProof(raw));
       const file = yield* attempt(() => c.env.PROOF.get(proofKey(id, data.sha256)));
       if (!file) return yield* Effect.fail(error(404, "not_found", "That proof's file is gone."));
       return new Response(file.body, {
@@ -490,7 +486,7 @@ app.get(CALLBACK_PATH, (c) =>
         { method: "POST", body: JSON.stringify({ ...consent.request, code }) },
       );
       if (!answer.ok) {
-        const failure = apiErrorSchema.safeParse(yield* readBody(answer)).data;
+        const failure = Option.getOrUndefined(readError(yield* readBody(answer)));
         return page("Your bank wasn't connected", plain(failure?.error.message ?? "Try again."));
       }
       yield* noteFeeds(c.env, workspace.id, answer);

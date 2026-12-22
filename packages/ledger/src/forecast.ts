@@ -1,3 +1,4 @@
+import type { Mutable } from "effect/Types";
 import type {
   Account,
   AccountForecast,
@@ -188,7 +189,7 @@ function occurrencesUntil(until: string, today: string, series: readonly Series[
 const byDayLateThenLowestAmount = ({ item: a }: Coming, { item: b }: Coming) =>
   compareDays(a.on, b.on) || Number(b.late) - Number(a.late) || a.amountMinor - b.amountMinor;
 
-const untouched = (account: Account, today: string): AccountForecast => ({
+const untouched = (account: Account, today: string): Mutable<AccountForecast> => ({
   accountId: account.id,
   currency: account.currency,
   balanceMinor: account.balanceMinor,
@@ -205,7 +206,7 @@ function runBalances(
   today: string,
 ): { expected: Expected[]; forecasts: AccountForecast[] } {
   const balances = new Map<string, number>();
-  const forecasts = new Map<string, AccountForecast>();
+  const forecasts = new Map<string, Mutable<AccountForecast>>();
   const expected = coming.map(({ item }) => {
     const account = accounts.get(item.accountId)!;
     const balanceMinor = (balances.get(account.id) ?? account.balanceMinor) + item.amountMinor;
@@ -240,7 +241,7 @@ function withPayday(forecast: AccountForecast, coming: readonly Coming[]): Accou
   };
 }
 
-type MonthTotal = Forecast["month"][number];
+type MonthTotal = Mutable<Forecast["month"][number]>;
 
 const emptyMonth = (currency: string): MonthTotal => ({
   currency,

@@ -7,7 +7,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import {
   EXTENSION_API_VERSION,
   buildCatalog,
@@ -45,6 +45,25 @@ function init(id) {
   console.log("Created " + id + ". Run npm test and npm run build.");
 }
 
+function reference() {
+  const { schema } = S.toJsonSchemaDocument(S.toType(extensionPackageSchema), {
+    onExcessProperty: "error",
+  });
+  // Optional surfaces allow undefined in JavaScript. In a package file they can only be omitted.
+  const surfaces = schema.properties.otter.properties.contributes.properties;
+  for (const surface of Object.values(surfaces)) {
+    if (surface.anyOf) {
+      Object.assign(surface, surface.anyOf[0]);
+      delete surface.anyOf;
+    }
+  }
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    ...schema,
+    additionalProperties: {},
+  };
+}
+
 async function main([command, input, extra]) {
   if (command === "--version" && !input) {
     console.log(`${sdk.name} ${sdk.version} (Otter extension API ${EXTENSION_API_VERSION})`);
@@ -52,7 +71,7 @@ async function main([command, input, extra]) {
   }
   if (command === "init" && input && !extra) return init(input);
   if (command === "reference" && !input) {
-    console.log(JSON.stringify(z.toJSONSchema(extensionPackageSchema.loose()), null, 2));
+    console.log(JSON.stringify(reference(), null, 2));
     return;
   }
   if (extra || (command !== "validate" && (command !== "build" || input)))
@@ -80,6 +99,6 @@ async function main([command, input, extra]) {
 }
 
 main(process.argv.slice(2)).catch((error) => {
-  console.error(error instanceof z.ZodError ? z.prettifyError(error) : error.message);
+  console.error(error.message);
   process.exitCode = 1;
 });

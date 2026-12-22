@@ -1,4 +1,6 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import {
@@ -27,8 +29,9 @@ function ref(value: unknown, what = "request"): string {
   return value;
 }
 const workspace = (p: Params) => ref(p?.workspace, "workspace");
-const querySchema = z.record(z.string(), z.unknown());
-const query = (p: Params) => querySchema.safeParse(p?.query).data ?? {};
+const readQuery = S.decodeUnknownOption(S.Record(recordKey, S.Unknown));
+const readEntry = S.decodeUnknownSync(entryInput);
+const query = (p: Params) => Option.getOrUndefined(readQuery(p?.query)) ?? {};
 
 const validated = <A>(prepare: () => Effect.Effect<A, Error>) => Effect.flatten(evaluate(prepare));
 
@@ -74,7 +77,7 @@ const operations = {
     validated(() => accounting.updateCategory(workspace(p), ref(p?.id), p?.patch)),
   "otterAccounting:addEntry": (p) =>
     validated(() => {
-      const input = entryInput.parse(p?.input);
+      const input = readEntry(p?.input);
       ref(input.key);
       return accounting.addEntry(workspace(p), input);
     }),

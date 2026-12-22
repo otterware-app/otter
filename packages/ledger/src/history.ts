@@ -1,8 +1,10 @@
+import * as S from "effect/Schema";
 import type { Batch, Change } from "@otter/contracts/accounting";
 
 import type { Sql, SqlRow } from "./sql.ts";
 import { int, text } from "./store.ts";
 
+const readSnapshot = S.decodeUnknownSync(S.fromJsonString(S.declare(S.is(S.Json))));
 const CHANGES =
   "SELECT c.*, b.at, b.actor_id, b.actor_name, b.undoes FROM ledger_changes c JOIN ledger_batches b ON b.id = c.batch";
 
@@ -12,8 +14,8 @@ export function changeStep(row: SqlRow): ChangeStep {
   return {
     kind: row.kind as Change["kind"],
     target: String(row.target),
-    before: row.before === null ? null : JSON.parse(String(row.before)),
-    after: row.after === null ? null : JSON.parse(String(row.after)),
+    before: row.before === null ? null : readSnapshot(String(row.before)),
+    after: row.after === null ? null : readSnapshot(String(row.after)),
   };
 }
 

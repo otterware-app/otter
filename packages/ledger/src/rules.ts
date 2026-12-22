@@ -1,4 +1,12 @@
-import type { Actor, Rule, RuleMatch, RulePreview } from "@otter/contracts/accounting";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import {
+  ruleSchema,
+  type Actor,
+  type Rule,
+  type RuleMatch,
+  type RulePreview,
+} from "@otter/contracts/accounting";
 
 import type { AccountsAndCategories } from "./accounts-and-categories.ts";
 import type { EntryQueries } from "./entry-queries.ts";
@@ -21,11 +29,12 @@ import {
 
 type NewLines = { lineId: string } | { importId: string };
 
-function toRuleState(row: SqlRow): RuleState {
-  return {
-    match: JSON.parse(String(row.match)) as RuleMatch,
-    set: JSON.parse(String(row.effect)) as Rule["set"],
-  };
+const readMatch = S.decodeUnknownOption(S.fromJsonString(S.declare(S.is(ruleSchema.fields.match))));
+const readEffect = S.decodeUnknownOption(S.fromJsonString(S.declare(S.is(ruleSchema.fields.set))));
+function toRuleState(row: SqlRow): RuleState | null {
+  const match = readMatch(String(row.match));
+  const set = readEffect(String(row.effect));
+  return Option.isSome(match) && Option.isSome(set) ? { match: match.value, set: set.value } : null;
 }
 
 /** The entries a rule is for: the bank's own words hold its text, whatever their case. */
@@ -75,10 +84,12 @@ export function ruleFunctions(
   }
 
   function rules(): Rule[] {
-    return sql.all("SELECT * FROM ledger_rules WHERE removed = 0 ORDER BY position").map((row) => ({
-      id: String(row.id),
-      ...toRuleState(row),
-    }));
+    return sql
+      .all("SELECT * FROM ledger_rules WHERE removed = 0 ORDER BY position")
+      .flatMap((row) => {
+        const state = toRuleState(row);
+        return state ? [{ id: String(row.id), ...state }] : [];
+      });
   }
 
   function previewRule(match: RuleMatch): RulePreview {

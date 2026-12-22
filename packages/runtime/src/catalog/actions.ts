@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import {
   CATALOG_LIMITS,
@@ -79,15 +80,15 @@ export const invoke = Effect.fn("Catalog.invoke")(function* (
       return yield* Effect.fail(
         new UserError("The subject changed. Review the message and try again."),
       );
-    const input = createItem.safeParse({
+    const input = readCreate({
       connectionId: request.connectionId,
       title: subject.replace(/\s+/g, " ").trim(),
     });
-    if (!input.success)
+    if (input._tag === "Failure")
       return yield* Effect.fail(
         new UserError(`Choose a message with a subject of 1–${CATALOG_LIMITS.title} characters.`),
       );
-    const records = yield* evaluate(() => add(session, request, connection, input.data.title));
+    const records = yield* evaluate(() => add(session, request, connection, input.success.title));
     return { records, revision: snapshot.revision + 1 };
   }
 
@@ -167,9 +168,9 @@ export function toolsFor(
       },
       run: (args, ctx) =>
         Effect.gen(function* () {
-          const input = (readOnly ? listItems : createItem).safeParse(args);
-          if (!input.success) return yield* Effect.fail(denied());
-          const { data } = input;
+          const input = (readOnly ? readList : readCreate)(args);
+          if (input._tag === "Failure") return yield* Effect.fail(denied());
+          const data = input.success;
           const destination = { id: manifest.id, connectionId: data.connectionId };
           if (!connections.some(({ id }) => id === data.connectionId))
             return yield* Effect.fail(denied());
@@ -212,3 +213,6 @@ export function toolsFor(
     };
   });
 }
+
+const readCreate = S.decodeUnknownResult(createItem, { onExcessProperty: "error" });
+const readList = S.decodeUnknownResult(listItems, { onExcessProperty: "error" });

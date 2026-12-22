@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
 import {
   EXTENSION_API_VERSION,
   digest,
@@ -7,21 +7,33 @@ import {
   packageId,
 } from "./manifest.ts";
 
-const version = z.string().regex(/^(?:0|[1-9]\d{0,6})\.(?:0|[1-9]\d{0,6})\.(?:0|[1-9]\d{0,6})$/);
-export const extensionPackageSchema = z.strictObject({
-  version: version.describe("Numeric major.minor.patch. Bump for every changed release."),
+const version = S.String.check(
+  S.isPattern(/^(?:0|[1-9]\d{0,6})\.(?:0|[1-9]\d{0,6})\.(?:0|[1-9]\d{0,6})$/u),
+);
+export const extensionPackageSchema = S.Struct({
+  version: S.mutableKey(
+    version.annotateKey({
+      description: "Numeric major.minor.patch. Bump for every changed release.",
+    }),
+  ),
   otter: manifest,
 });
-export const releaseSchema = extensionPackageSchema.extend({ sha256: digest });
-const withdrawal = z.strictObject({ id: packageId, version });
-const catalog = z.strictObject({
+export const releaseSchema = S.Struct({ ...extensionPackageSchema.fields, sha256: digest });
+const withdrawal = S.Struct({ id: packageId, version });
+const catalog = S.Struct({
   apiVersion: extensionApiVersion,
-  releases: z.array(releaseSchema).max(128),
-  revoked: z.array(withdrawal).max(512),
+  releases: S.mutable(S.Array(releaseSchema)).check(S.isMaxLength(128)),
+  revoked: S.mutable(S.Array(withdrawal)).check(S.isMaxLength(512)),
 });
 
-export type ExtensionRelease = z.infer<typeof releaseSchema>;
-export type ExtensionCatalog = z.infer<typeof catalog>;
+const strict = { onExcessProperty: "error" } as const;
+const decodePackage = S.decodeUnknownSync(extensionPackageSchema, strict);
+const decodeRelease = S.decodeUnknownSync(releaseSchema, strict);
+const decodeCatalog = S.decodeUnknownSync(catalog, strict);
+const decodeDigest = S.decodeUnknownSync(digest);
+
+export type ExtensionRelease = typeof releaseSchema.Type;
+export type ExtensionCatalog = typeof catalog.Type;
 
 export const MAX_RELEASE_CHARS = 32_768;
 export const MAX_CATALOG_CHARS = 1_048_576;
@@ -38,9 +50,9 @@ export function compareVersions(a: string, b: string): number {
 }
 
 export async function packExtension(
-  input: z.input<typeof extensionPackageSchema>,
+  input: typeof extensionPackageSchema.Type,
 ): Promise<ExtensionRelease> {
-  const parsed = extensionPackageSchema.parse(input);
+  const parsed = decodePackage(input);
   const release = { ...parsed, sha256: await sha256(JSON.stringify(parsed)) };
   if (JSON.stringify(release).length > MAX_RELEASE_CHARS)
     throw new Error("Extension is too large.");
@@ -48,7 +60,7 @@ export async function packExtension(
 }
 
 export async function verifyRelease(input: unknown): Promise<ExtensionRelease> {
-  const { sha256, version, otter } = releaseSchema.parse(input);
+  const { sha256, version, otter } = decodeRelease(input);
   const release = await packExtension({ version, otter });
   if (sha256 !== release.sha256) throw new Error("Extension digest mismatch.");
   return release;
@@ -67,7 +79,7 @@ export async function buildCatalog(
 }
 
 export async function verifyCatalog(input: unknown): Promise<ExtensionCatalog> {
-  const result = catalog.parse(input);
+  const result = decodeCatalog(input);
   if (JSON.stringify(result).length > MAX_CATALOG_CHARS) throw new Error("Catalog is too large.");
   const seen = new Set<string>();
   for (const release of result.releases) {
@@ -91,7 +103,7 @@ export async function verifyCatalog(input: unknown): Promise<ExtensionCatalog> {
 
 export async function readCatalog(json: string, expectedDigest: string): Promise<ExtensionCatalog> {
   if (json.length > MAX_CATALOG_CHARS) throw new Error("Catalog is too large.");
-  if ((await sha256(json)) !== digest.parse(expectedDigest))
+  if ((await sha256(json)) !== decodeDigest(expectedDigest))
     throw new Error("Catalog digest mismatch.");
   return verifyCatalog(JSON.parse(json));
 }
