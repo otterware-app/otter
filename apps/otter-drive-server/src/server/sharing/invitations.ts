@@ -1,4 +1,7 @@
-import { attempt, evaluate } from "@otter/shared/effects";
+import type { SqlError } from "effect/sql/SqlError";
+import { D1Client } from "@effect/sql-d1/D1Client";
+import * as S from "effect/Schema";
+import { evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import {
   createSharesInputSchema,
@@ -6,34 +9,37 @@ import {
   type ShareRole,
 } from "@otter/contracts/drive";
 import { waitUntil } from "cloudflare:workers";
+import { decodeFirst, decodeRows } from "../database";
 import { folderSlug } from "../artifacts/records";
 import { sendShareEmail } from "../email";
 import { HttpError, requestBody } from "../http";
 import type { Env } from "../types";
 import { assertCanShare, audit, type SharingChange } from "./permissions";
-import { placeholders, resourceColumn, type Target } from "./target";
+import { resourceColumn, type Target } from "./target";
+
+const EmailRow = S.Struct({ email: S.String });
+const IdEmailRow = S.Struct({ id: S.String, email: S.String });
+const CountRow = S.Struct({ count: S.Number });
 
 const readCreateSharesInput = requestBody(createSharesInputSchema);
 
 const DAILY_SHARE_EMAILS = 50;
 
 export const addPeople = Effect.fnUntraced(function* (request: Request, change: SharingChange) {
-  const { env, actor, drive } = change;
+  const sql = yield* D1Client;
+
+  const { actor, drive } = change;
   yield* evaluate(() => assertCanShare(change));
   const input = yield* readCreateSharesInput(request);
   const emails = [...new Set(input.emails.map((email) => email.toLowerCase()))];
-  const owner = yield* attempt(() =>
-    env.DB.prepare("SELECT email FROM user WHERE id = ?")
-      .bind(drive.owner_user_id)
-      .first<{ email: string }>(),
+  const owner = yield* sql`SELECT email FROM user WHERE id = ${drive.owner_user_id}`.pipe(
+    decodeFirst(EmailRow),
   );
   const ownerEmail = owner?.email.toLowerCase();
   if (ownerEmail && emails.includes(ownerEmail))
     return yield* Effect.fail(new HttpError(400, "owner", `${ownerEmail} owns this already.`));
-  const self = yield* attempt(() =>
-    env.DB.prepare("SELECT email FROM user WHERE id = ?")
-      .bind(actor.userId)
-      .first<{ email: string }>(),
+  const self = yield* sql`SELECT email FROM user WHERE id = ${actor.userId}`.pipe(
+    decodeFirst(EmailRow),
   );
   // Editors who joined through a link cannot grant themselves permanent access.
   if (self && emails.includes(self.email.toLowerCase()))
@@ -44,63 +50,42 @@ export const addPeople = Effect.fnUntraced(function* (request: Request, change: 
 });
 
 const grantAccess = Effect.fnUntraced(function* (
-  { env, actor, drive, target }: SharingChange,
+  { actor, drive, target }: SharingChange,
   emails: string[],
   role: ShareRole,
 ) {
-  const users = yield* attempt(() =>
-    env.DB.prepare(
-      `SELECT id, lower(email) AS email FROM user
-      WHERE lower(email) IN (${placeholders(emails)}) AND emailVerified = 1`,
-    )
-      .bind(...emails)
-      .all<{ id: string; email: string }>(),
-  );
-  const userIds = new Map(users.results.map((user) => [user.email, user.id]));
+  const sql = yield* D1Client;
+
+  const users = yield* sql`SELECT id, lower(email) AS email FROM user
+      WHERE lower(email) IN ${sql.in(emails)} AND emailVerified = 1`.pipe(decodeRows(IdEmailRow));
+  const userIds = new Map(users.map((user) => [user.email, user.id]));
   const now = new Date().toISOString();
   const statements = emails.map((email) => {
     if (target.isDrive)
-      return env.DB.prepare(
-        `INSERT INTO drive_member(id,drive_id,email,user_id,role,created_at)
-         VALUES(?,?,?,?,?,?)
-         ON CONFLICT(drive_id,email) DO UPDATE SET role=excluded.role`,
-      ).bind(crypto.randomUUID(), drive.id, email, userIds.get(email) ?? null, role, now);
+      return sql`INSERT INTO drive_member(id,drive_id,email,user_id,role,created_at)
+         VALUES(${crypto.randomUUID()},${drive.id},${email},${userIds.get(email) ?? null},${role},${now})
+         ON CONFLICT(drive_id,email) DO UPDATE SET role=excluded.role`;
     const column = resourceColumn(target);
     // A named invitation survives revocation of a link the recipient used earlier.
-    return env.DB.prepare(
-      `INSERT INTO share
+    return sql`INSERT INTO share
          (id, folder_id, artifact_id, email, user_id, role, link_id,
           created_by_user_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
-       ON CONFLICT(${column}, email) WHERE ${column} IS NOT NULL
+       VALUES (${crypto.randomUUID()}, ${target.type === "folder" ? target.id : null}, ${target.type === "artifact" ? target.id : null}, ${email}, ${userIds.get(email) ?? null}, ${role}, NULL, ${actor.userId}, ${now}, ${now})
+       ON CONFLICT(${sql(column)}, email) WHERE ${sql(column)} IS NOT NULL
        DO UPDATE SET role = excluded.role, link_id = NULL,
          user_id = coalesce(share.user_id, excluded.user_id),
-         updated_at = excluded.updated_at`,
-    ).bind(
-      crypto.randomUUID(),
-      target.type === "folder" ? target.id : null,
-      target.type === "artifact" ? target.id : null,
-      email,
-      userIds.get(email) ?? null,
-      role,
-      actor.userId,
-      now,
-      now,
-    );
+         updated_at = excluded.updated_at`;
   });
-  yield* attempt(() => env.DB.batch(statements));
+  yield* sql.batch(statements);
 });
 
 const resourceUrl = Effect.fnUntraced(function* (
   env: Env,
   target: Target,
-): Effect.fn.Return<string, Error | HttpError> {
+): Effect.fn.Return<string, Error | SqlError | HttpError, D1Client> {
   if (target.type === "folder")
     return new URL(`/home?folder=${encodeURIComponent(target.id)}`, env.APP_URL).toString();
-  return new URL(
-    `/${yield* folderSlug(env, target.folderId)}/a/${target.slug}`,
-    env.APP_URL,
-  ).toString();
+  return new URL(`/${yield* folderSlug(target.folderId)}/a/${target.slug}`, env.APP_URL).toString();
 });
 
 const notifyPeople = Effect.fnUntraced(function* (
@@ -108,17 +93,16 @@ const notifyPeople = Effect.fnUntraced(function* (
   { emails, role, notify, message }: CreateSharesInput,
   sharerEmail: string | null,
 ) {
+  const sql = yield* D1Client;
+
   const { env, actor, target } = change;
   // The email budget applies to the whole invitation, independently of granting access.
-  const sent = yield* attempt(() =>
-    env.DB.prepare(
-      `SELECT coalesce(sum(json_extract(metadata_json, '$.notified')), 0) AS count
+  const sent =
+    yield* sql`SELECT coalesce(sum(json_extract(metadata_json, '$.notified')), 0) AS count
        FROM audit_event
-      WHERE actor_id = ? AND action = 'share.added' AND created_at > ?`,
-    )
-      .bind(actor.id, new Date(Date.now() - 24 * 60 * 60 * 1_000).toISOString())
-      .first<{ count: number }>(),
-  );
+      WHERE actor_id = ${actor.id} AND action = 'share.added' AND created_at > ${new Date(Date.now() - 24 * 60 * 60 * 1_000).toISOString()}`.pipe(
+      decodeFirst(CountRow),
+    );
   const notified = Boolean(
     notify &&
     env.RESEND_API_KEY &&

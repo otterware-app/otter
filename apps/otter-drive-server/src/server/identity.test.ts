@@ -1,9 +1,10 @@
+import { D1Client } from "@effect/sql-d1/D1Client";
+import { runDrive } from "./database";
 import * as S from "effect/Schema";
-import * as Effect from "effect/Effect";
 import { createServer } from "node:http";
 import { Database } from "./test-database";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createAuth } from "./auth";
 import { authenticate } from "./actor";
 import { deleteIdentity, identityRequest } from "./identity";
@@ -181,7 +182,7 @@ function cookies(response: Response) {
     .join("; ");
 }
 async function login(sub = "stable-otter-id", email = "owner@example.com", verified = true) {
-  const auth = createAuth(env);
+  const auth = createAuth(env, await runDrive(env, D1Client));
   const start = await auth.handler(
     new Request(`${env.APP_URL}/api/auth/sign-in/social`, {
       method: "POST",
@@ -238,7 +239,8 @@ describe("shared Otter identity", () => {
       headers: hereHeaders,
       body: { configId: "user", name: "Agent" },
     });
-    const started = await Effect.runPromise(
+    const started = await runDrive(
+      env,
       browserAuth(
         new Request(`${env.APP_URL}/api/auth/browser-sign-out/start`, {
           method: "POST",
@@ -253,7 +255,8 @@ describe("shared Otter identity", () => {
     for (const origin of ["http://evil.test", "https://usercontent.otterware.app", ""]) {
       expect(
         (
-          await Effect.runPromise(
+          await runDrive(
+            env,
             browserAuth(
               new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
                 method: "POST",
@@ -267,7 +270,8 @@ describe("shared Otter identity", () => {
         )?.status,
       ).toBe(403);
     }
-    const logout = await Effect.runPromise(
+    const logout = await runDrive(
+      env,
       browserAuth(
         new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
           method: "POST",
@@ -296,14 +300,16 @@ describe("shared Otter identity", () => {
     const { auth } = await login();
     expect(
       (
-        await Effect.runPromise(
+        await runDrive(
+          env,
           browserAuth(new Request(`${env.APP_URL}/api/auth/browser-sign-out`), env, auth),
         )
       )?.status,
     ).toBe(405);
     expect(
       (
-        await Effect.runPromise(
+        await runDrive(
+          env,
           browserAuth(
             new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
               method: "POST",
@@ -320,7 +326,8 @@ describe("shared Otter identity", () => {
       ["mail", `${env.MAIL_URL}/?signed_out=1`],
       ["accounts", `${new URL(issuer).origin}/otter/sign-in?signed_out=1`],
     ] as const) {
-      const response = await Effect.runPromise(
+      const response = await runDrive(
+        env,
         browserAuth(
           new Request(`${env.APP_URL}/api/auth/browser-sign-out`, {
             method: "POST",
@@ -346,8 +353,9 @@ describe("shared Otter identity", () => {
     expect(db.sqlite.prepare("SELECT otterSessionId FROM session").get()?.otterSessionId).toBe(
       "otter-browser",
     );
-    const actor = await Effect.runPromise(
-      authenticate(new Request(`${env.APP_URL}/api/v1/me`, { headers }), env, auth),
+    const actor = await runDrive(
+      env,
+      authenticate(new Request(`${env.APP_URL}/api/v1/me`, { headers }), auth),
     );
     expect(actor).toMatchObject({
       userId: "stable-otter-id",
@@ -361,12 +369,12 @@ describe("shared Otter identity", () => {
         name: "Existing integration",
       },
     });
-    const apiActor = await Effect.runPromise(
+    const apiActor = await runDrive(
+      env,
       authenticate(
         new Request(`${env.APP_URL}/api/v1/me`, {
           headers: { "x-api-key": key.key },
         }),
-        env,
         auth,
       ),
     );
@@ -377,7 +385,8 @@ describe("shared Otter identity", () => {
       events: { "http://schemas.openid.net/event/backchannel-logout": {} },
     });
     const logout = () =>
-      Effect.runPromise(
+      runDrive(
+        env,
         identityRequest(
           new Request(`${env.APP_URL}/api/identity/logout`, {
             method: "POST",
@@ -397,6 +406,24 @@ describe("shared Otter identity", () => {
       ).valid,
     ).toBe(true);
   });
+  it("accepts a logout token only once when two requests arrive together", async () => {
+    const token = await eventToken({
+      sub: "stable-otter-id",
+      sid: "otter-browser",
+      events: { "http://schemas.openid.net/event/backchannel-logout": {} },
+    });
+    const request = () =>
+      new Request(`${env.APP_URL}/api/identity/logout`, {
+        method: "POST",
+        body: new URLSearchParams({ logout_token: token }),
+      });
+    const replies = await Promise.all([
+      runDrive(env, identityRequest(request(), env)),
+      runDrive(env, identityRequest(request(), env)),
+    ]);
+    expect(replies.map((response) => response.status).sort()).toEqual([204, 400]);
+  });
+
   it("keeps browser-approved CLI device login working with the shared account", async () => {
     const { auth, response } = await login();
     const headers = {
@@ -431,12 +458,12 @@ describe("shared Otter identity", () => {
     });
     expect(granted.status, await granted.clone().text()).toBe(200);
     const token = readToken(await granted.json());
-    const actor = await Effect.runPromise(
+    const actor = await runDrive(
+      env,
       authenticate(
         new Request(`${env.APP_URL}/api/v1/me`, {
           headers: { authorization: `Bearer ${token.access_token}` },
         }),
-        env,
         auth,
       ),
     );
@@ -466,9 +493,22 @@ describe("shared Otter identity", () => {
     ).toContain("error=");
     expect(db.sqlite.prepare("SELECT count(*) AS count FROM user").get()?.count).toBe(2);
   });
+  it("keeps an identity that acquires a shared drive before deletion commits", async () => {
+    const batch = db.batch.bind(db);
+    vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => {
+      db.sqlite.exec("UPDATE folder SET kind='shared'");
+      return batch(statements);
+    });
+    expect((await runDrive(env, deleteIdentity("stable-otter-id"))).status).toBe(409);
+    expect(
+      db.sqlite.prepare("SELECT count(*) AS count FROM otter_identity_deleted").get()?.count,
+    ).toBe(0);
+    expect(db.sqlite.prepare("SELECT count(*) AS count FROM user").get()?.count).toBe(1);
+  });
+
   it("protects the last owner and deletes only the released identity", async () => {
     db.sqlite.exec("UPDATE folder SET kind='shared'");
-    expect((await Effect.runPromise(deleteIdentity(env, "stable-otter-id"))).status).toBe(409);
+    expect((await runDrive(env, deleteIdentity("stable-otter-id"))).status).toBe(409);
     expect(db.sqlite.prepare("SELECT count(*) AS count FROM user").get()?.count).toBe(1);
     db.sqlite.exec("DELETE FROM folder");
     const token = await eventToken({
@@ -480,8 +520,8 @@ describe("shared Otter identity", () => {
         method: "POST",
         headers: { authorization: `Bearer ${token}` },
       });
-    expect((await Effect.runPromise(identityRequest(request(), env))).status).toBe(204);
-    expect((await Effect.runPromise(identityRequest(request(), env))).status).toBe(204);
+    expect((await runDrive(env, identityRequest(request(), env))).status).toBe(204);
+    expect((await runDrive(env, identityRequest(request(), env))).status).toBe(204);
     expect(db.sqlite.prepare("SELECT count(*) AS count FROM user").get()?.count).toBe(0);
     expect(db.sqlite.prepare("SELECT count(*) AS count FROM folder").get()?.count).toBe(0);
     expect((await login()).response.headers.get("location")).toContain("error=");
@@ -493,7 +533,8 @@ describe("shared Otter identity", () => {
     );
     expect(
       (
-        await Effect.runPromise(
+        await runDrive(
+          env,
           identityRequest(
             new Request(`${env.APP_URL}/api/identity/delete`, {
               method: "POST",
@@ -509,7 +550,7 @@ describe("shared Otter identity", () => {
 });
 
 it("reuses an Otter suite account for a native token and a browser cookie", async () => {
-  const auth = createAuth(env);
+  const auth = createAuth(env, await runDrive(env, D1Client));
   const response = await auth.handler(
     new Request(`${env.APP_URL}/api/auth/suite-session`, {
       method: "POST",
@@ -531,12 +572,12 @@ it("reuses an Otter suite account for a native token and a browser cookie", asyn
   expect(current?.user.id).toBe("stable-otter-id");
   expect(new Date(current!.session.expiresAt).getTime()).toBe(device.expiresAt);
   expect(current?.session.otterSessionId).toBe("suite-account");
-  const actor = await Effect.runPromise(
+  const actor = await runDrive(
+    env,
     authenticate(
       new Request(`${env.APP_URL}/api/v1/me`, {
         headers: { authorization: `Bearer ${device.token}` },
       }),
-      env,
       auth,
     ),
   );
@@ -562,7 +603,7 @@ it("reuses an Otter suite account for a native token and a browser cookie", asyn
 });
 
 it("creates new suite users by the canonical subject rather than an email match", async () => {
-  const auth = createAuth(env);
+  const auth = createAuth(env, await runDrive(env, D1Client));
   const response = await auth.handler(
     new Request(`${env.APP_URL}/api/auth/suite-session`, {
       method: "POST",

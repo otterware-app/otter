@@ -1,3 +1,4 @@
+import { SqlError } from "effect/sql/SqlError";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
@@ -53,7 +54,7 @@ function httpResponse(error: HttpError) {
 
 function internalError(error: unknown): Response {
   if (S.isSchemaError(error)) return httpResponse(invalid(error));
-  console.error(error);
+  console.error(error instanceof SqlError ? error.reason.cause : error);
   return json(
     {
       error: { code: "internal_error", message: "An internal error occurred." },
@@ -67,7 +68,9 @@ export const parseJson = (request: Request) =>
     Effect.mapError(() => new HttpError(400, "invalid_json", "Expected a JSON request body.")),
   );
 
-export const respond = (answer: Effect.Effect<Response, Error | HttpError | StorageError>) =>
+export const respond = <R>(
+  answer: Effect.Effect<Response, Error | SqlError | HttpError | StorageError, R>,
+) =>
   answer.pipe(
     Effect.catchTag("HttpError", (error) => Effect.succeed(httpResponse(error))),
     Effect.catchTag("StorageError", (error) =>

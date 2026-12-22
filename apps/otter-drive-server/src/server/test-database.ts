@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+
 // Exercise the real auth library and all SQL migrations against SQLite.
 export class Database {
   sqlite = new DatabaseSync(":memory:");
@@ -14,14 +15,10 @@ export class Database {
   exec(sql: string) {
     this.sqlite.exec(sql);
   }
-  prepare(sql: string) {
+  prepare(sql: string, params: SQLInputValue[] = []) {
     const db = this.sqlite;
-    let params: SQLInputValue[] = [];
     const statement = {
-      bind(...values: SQLInputValue[]) {
-        params = values;
-        return statement;
-      },
+      bind: (...values: SQLInputValue[]) => this.prepare(sql, values),
       async all() {
         const results = db.prepare(sql).all(...params);
         const meta = db
