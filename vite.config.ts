@@ -2,6 +2,8 @@ import "vite-plus/test/config";
 import { testKits } from "./scripts/extension-aliases.ts";
 import { defineConfig } from "vite-plus";
 
+const schemaRestrictions = [{ group: ["zod", "zod/**"], message: "Use effect/Schema." }];
+
 export default defineConfig({
   resolve: { alias: testKits },
   test: {
@@ -65,6 +67,7 @@ export default defineConfig({
         {
           paths: [{ name: "radix-ui", message: "Use @otter/ui's components (Base UI)." }],
           patterns: [
+            ...schemaRestrictions,
             { group: ["@radix-ui/*"], message: "Use @otter/ui's components (Base UI)." },
             { group: ["**/components/ui/*"], message: "UI components are in @otter/ui." },
           ],
@@ -93,6 +96,7 @@ export default defineConfig({
                 { name: "radix-ui", message: "Use @otter/ui's components (Base UI)." },
               ],
               patterns: [
+                ...schemaRestrictions,
                 {
                   group: [
                     "~/*",
@@ -131,6 +135,7 @@ export default defineConfig({
             {
               paths: [{ name: "@otter/core", message: "Import from @otter/core/extension-kit." }],
               patterns: [
+                ...schemaRestrictions,
                 {
                   group: [
                     "~/*",
@@ -182,6 +187,7 @@ export default defineConfig({
                 },
               ],
               patterns: [
+                ...schemaRestrictions,
                 {
                   group: ["react-dom/*", "@otter/ui/*", "~/*", "**/apps/**"],
                   message: "@otter/client draws nothing and belongs to no app.",
@@ -211,6 +217,7 @@ export default defineConfig({
             {
               paths: [{ name: "react-dom", message: "React Native has no DOM." }],
               patterns: [
+                ...schemaRestrictions,
                 {
                   group: ["react-dom/*", "@otter/ui/*", "@base-ui/*", "lucide-react"],
                   message: "The iPhone apps draw with @otter/ui-native.",

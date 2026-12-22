@@ -4,19 +4,29 @@ import * as Effect from "effect/Effect";
 import type { Context } from "hono";
 import { html, raw } from "hono/html";
 import { HTTPException } from "hono/http-exception";
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as G from "effect/SchemaGetter";
 import type { App } from "./env.ts";
 
 // The browser endpoints read properties from any non-null JSON body and forward the rest.
-export const browserBody = z.preprocess(
-  (value) => (value == null ? value : Object.fromEntries(Object.entries(value))),
-  z.record(z.string(), z.unknown()),
+const browserBody = S.Unknown.pipe(
+  S.decode({
+    decode: G.transform((value) =>
+      value == null ? value : Object.fromEntries(Object.entries(value)),
+    ),
+    encode: G.passthrough(),
+  }),
+  S.decodeTo(S.Record(recordKey, S.Unknown)),
 );
+export const readBrowserBody = S.decodeUnknownEffect(browserBody);
+export const readAdditionalData = S.decodeUnknownOption(browserBody);
 
+const readHosts = S.decodeUnknownSync(
+  S.Record(recordKey, S.Struct({ app: S.String, cookieDomain: S.optional(S.String) })),
+);
 export const configuredHosts = (env: App["Bindings"]) =>
-  z
-    .record(z.string(), z.object({ app: z.string(), cookieDomain: z.string().optional() }))
-    .parse(JSON.parse(env.MAIL_HOSTS || "{}"));
+  readHosts(JSON.parse(env.MAIL_HOSTS || "{}"));
 
 /**
  * Every Mail relay host, in the order browser sign-out visits them to clear their cookies: the
