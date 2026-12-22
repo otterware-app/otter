@@ -54,10 +54,10 @@ export const withinBudget = Effect.fn("Writes.withinBudget")(function* <A>(
 export const settleWrite = Effect.fn("Mail.settleWrite")(function* (
   channel: string,
   write: Effect.Effect<unknown, Error>,
-  revert?: () => void,
+  revert?: Effect.Effect<void, Error>,
 ) {
   const result = yield* withinBudget(
-    revert ? write.pipe(Effect.onError(() => Effect.sync(revert))) : write,
+    revert ? write.pipe(Effect.onError(() => Effect.orDie(revert))) : write,
     (exit) => {
       if (Exit.isFailure(exit)) {
         const { message } = asError(Cause.squash(exit.cause));

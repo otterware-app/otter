@@ -54,8 +54,14 @@ function connect(db: SqlDatabase): Connection {
 }
 
 /**
- * Effect SQL over the app's SQLite. A transaction runs without letting other work in between, so
- * what it reads still holds when it writes. Never wait on anything but the database inside one:
+ * Runs `work` without letting other work in between its steps, as long as none waits on anything
+ * but the database: what it read or checked still holds when it writes.
+ */
+export const undisturbed = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+  Effect.provideService(work, PreventSchedulerYield, true);
+
+/**
+ * Effect SQL over the app's SQLite. A transaction is `undisturbed`. Never wait on anything but the database inside one:
  * everything else that needs the database would wait too.
  */
 export const makeSqlClient = (db: SqlDatabase): SqlClient.SqlClient =>
@@ -74,7 +80,7 @@ export const makeSqlClient = (db: SqlDatabase): SqlClient.SqlClient =>
       Effect.map(({ client, withTransaction }) =>
         Object.assign(client, {
           withTransaction: <R, E, A>(work: Effect.Effect<A, E, R>) =>
-            Effect.provideService(withTransaction(work), PreventSchedulerYield, true),
+            undisturbed(withTransaction(work)),
         }),
       ),
       Effect.provide(Reactivity.layer),

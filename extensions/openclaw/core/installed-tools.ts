@@ -3,7 +3,6 @@ import { decodeRow } from "./rows.ts";
 
 import * as Effect from "effect/Effect";
 import {
-  evaluate,
   agentTools,
   runAgentTool,
   type AgentTool,
@@ -48,13 +47,13 @@ const pageSize = 5;
 
 // OpenClaw requires names at companion installation. Keep changing schemas and
 // connection names on the device until the owner actually asks to see them.
-export function gatewayTools(caller: ToolCaller) {
-  const available = agentTools(caller);
+export const gatewayTools = Effect.fnUntraced(function* (caller: ToolCaller) {
+  const available = yield* agentTools(caller);
   return [
     ...available.filter((tool) => !installed(tool)).map(describe),
     ...(available.some(installed) ? installedCommands : []),
   ];
-}
+});
 
 const handles = new WeakMap<ToolCaller, WeakMap<AgentTool, string>>();
 
@@ -66,7 +65,7 @@ export const callGatewayTool = Effect.fnUntraced(function* (
 ) {
   if (!name.startsWith("ext_")) return yield* runAgentTool(caller, name, args, signal);
   if (signal.aborted) return fail("Stopped by the user.");
-  const offered = yield* evaluate(() => agentTools(caller).filter(installed));
+  const offered = (yield* agentTools(caller)).filter(installed);
   if (name === "ext_list_tools") {
     const { offset = 0 } = args;
     if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)

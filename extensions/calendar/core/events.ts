@@ -6,7 +6,8 @@ import type {
 } from "@otter/contracts/calendar";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
-import { answeredSeries, changeEvent, createEvent, patched } from "./edits.ts";
+import { answerSeries } from "./calendar-store.ts";
+import { changeEvent, createEvent, patched } from "./edits.ts";
 import { calendarSession } from "./session.ts";
 import { calendarOf } from "./windows.ts";
 
@@ -101,10 +102,10 @@ export const events = {
             allEvents,
             comment,
           }),
-        (before) => {
-          if (allEvents && before?.seriesId && calendarId)
-            answeredSeries(accountId, calendarId, before.seriesId, response);
-        },
+        (before) =>
+          allEvents && before?.seriesId && calendarId
+            ? answerSeries(accountId, calendarId, before.seriesId, response)
+            : Effect.void,
       );
     }),
 };

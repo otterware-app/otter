@@ -132,7 +132,9 @@ describe("activating extensions", () => {
         },
       },
     ]);
-    const names = agentTools({ mode: () => "full-access", turn: () => null }).map((t) => t.name);
+    const names = Effect.runSync(agentTools({ mode: () => "full-access", turn: () => null })).map(
+      (t) => t.name,
+    );
     expect(names.filter((n) => n === "read_ledger")).toHaveLength(1);
     expect(names.filter((n) => n === "search_mail")).toHaveLength(1);
     expect(names).not.toContain("its_own");
@@ -142,7 +144,9 @@ describe("activating extensions", () => {
     const host = { releaseTrack: "dev" } as Platform;
     setPlatform(host);
     const tools = () =>
-      agentTools({ mode: () => "full-access", turn: () => null }).map((t) => t.name);
+      Effect.runSync(agentTools({ mode: () => "full-access", turn: () => null })).map(
+        (t) => t.name,
+      );
     await activateExtensions([
       {
         manifest: {
@@ -221,10 +225,10 @@ it("ties registrations and their disposers to the host that activated them", asy
   await activateExtensions([extension]);
   const first = scope;
   expect(registeredAgents().has("fixture")).toBe(true);
-  expect(contributedTools()).toEqual([tool]);
+  expect(Effect.runSync(contributedTools)).toEqual([tool]);
   setPlatform({ releaseTrack: "dev" } as Platform);
   expect(registeredAgents().size).toBe(0);
-  expect(contributedTools()).toEqual([]);
+  expect(Effect.runSync(contributedTools)).toEqual([]);
   scope = Scope.makeUnsafe();
   await activateExtensions([extension]);
   await Effect.runPromise(Scope.close(first, Exit.void));
@@ -232,7 +236,7 @@ it("ties registrations and their disposers to the host that activated them", asy
   drop();
   drop();
   expect(registeredAgents().has("fixture")).toBe(true);
-  expect(contributedTools()).toEqual([tool]);
+  expect(Effect.runSync(contributedTools)).toEqual([tool]);
 });
 
 it("rejects undeclared, duplicate and absent registrations as a unit", async () => {
@@ -267,7 +271,7 @@ it("rejects undeclared, duplicate and absent registrations as a unit", async () 
   ]);
   expect(router.channels()).not.toContain("rogue:start");
   expect(registeredAgents().has("missing")).toBe(false);
-  expect(contributedTools()).toEqual([good]);
+  expect(Effect.runSync(contributedTools)).toEqual([good]);
 });
 
 it("allows a package to provide an agent, connections, tools and independently scoped operations", async () => {
@@ -297,7 +301,7 @@ it("allows a package to provide an agent, connections, tools and independently s
   ]);
   expect(connectionProviders().map((entry) => entry.id)).toContain("remote");
   expect(registeredAgents().has("mixed")).toBe(true);
-  expect(contributedTools().map((item) => item.name)).toContain("inspect");
+  expect(Effect.runSync(contributedTools).map((item) => item.name)).toContain("inspect");
   const stale = { owner: "previous" };
   expect(await Effect.runPromise(router.request("mixed:local", stale))).toBe("local");
   await expect(Effect.runPromise(router.request("mixed:remote", stale))).rejects.toThrow(
@@ -306,7 +310,7 @@ it("allows a package to provide an agent, connections, tools and independently s
   await Effect.runPromise(Scope.close(scope, Exit.void));
   expect(registeredAgents().has("mixed")).toBe(false);
   expect(connectionProviders()).toEqual([]);
-  expect(contributedTools()).toEqual([]);
+  expect(Effect.runSync(contributedTools)).toEqual([]);
 });
 
 function enableFixture(enabled: boolean) {
@@ -401,7 +405,7 @@ it("invalidates old operations, connections, tools and agent instances across a 
       },
     },
   ]);
-  const tool = contributedTools()[0];
+  const tool = Effect.runSync(contributedTools)[0];
   const type = registeredAgents().get("fixture");
   const read = Effect.runPromise(router.request("fixture:read"));
   const connections = Effect.runPromise(registeredConnections());
@@ -409,14 +413,14 @@ it("invalidates old operations, connections, tools and agent instances across a 
   enableFixture(false);
   expect(registeredAgents().size).toBe(0);
   expect(registeredAgents("all").get("fixture")?.deviceSecrets).toEqual(["pairing"]);
-  expect(contributedTools()).toEqual([]);
+  expect(Effect.runSync(contributedTools)).toEqual([]);
   expect(connectionProviders()).toEqual([]);
   enableFixture(true);
   release.resolve();
   await expect(read).rejects.toThrow("extension changed");
   expect(await connections).toEqual([]);
   expect(registeredAgents().get("fixture")).not.toBe(type);
-  expect(contributedTools()[0]).not.toBe(tool);
+  expect(Effect.runSync(contributedTools)[0]).not.toBe(tool);
   expect(await Effect.runPromise(registeredConnections())).toHaveLength(1);
 });
 

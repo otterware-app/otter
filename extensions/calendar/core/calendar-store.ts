@@ -1,9 +1,9 @@
 import { recordKey } from "@otter/contracts/formats";
 import { readableItems } from "@otter/shared/schema";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
-import type { SqlDatabase } from "@otter/runtime/platform";
-import { databaseFor, stmt, transaction as sqliteTransaction } from "@otter/runtime/sqlite";
+import { databaseOf } from "@otter/runtime/sql-client";
 import { initial } from "./migrations/001-initial.ts";
 import type { CalendarEvent, CalendarInfo } from "./providers/provider.ts";
 
@@ -19,12 +19,7 @@ export type Window = { fromMs: number; toMs: number; token: string | null };
 
 const DAY_MS = 86_400_000;
 
-const getDb = databaseFor("calendar", { "001_initial": initial });
-
-function transaction(run: (d: SqlDatabase) => void): void {
-  const d = getDb();
-  sqliteTransaction(d, () => run(d));
-}
+const database = databaseOf("calendar", { "001_initial": initial });
 
 /** All-day dates are local days, their end the day after; as the renderer reads them. */
 function instant(value: string, allDay: boolean): number {
@@ -55,160 +50,172 @@ const eventFields = S.Struct({
 });
 const isEvent = S.is(eventFields);
 const storedEvent = S.declare((value): value is CalendarEvent => isEvent(value));
-const readStoredEvent = S.decodeUnknownOption(storedEvent);
+const readStoredEvent = S.decodeUnknownOption(S.fromJsonString(storedEvent));
+const readEvents = S.decodeUnknownEffect(S.Array(S.Struct({ event: S.String })));
+const readTimed = S.decodeUnknownEffect(
+  S.Array(S.Struct({ startMs: S.Finite, endMs: S.Finite, event: S.String })),
+);
+const readIds = S.decodeUnknownEffect(S.Array(S.Struct({ id: S.String })));
 
-function parse(row: Record<string, unknown>): CalendarEvent | null {
-  try {
-    return Option.getOrUndefined(readStoredEvent(JSON.parse(String(row.event)))) ?? null;
-  } catch {
-    return null;
-  }
-}
+const parse = (event: string) => Option.getOrNull(readStoredEvent(event));
 
-function put(d: SqlDatabase, accountId: string, calendarId: string, event: CalendarEvent): void {
+export const putEvent = Effect.fnUntraced(function* (
+  accountId: string,
+  calendarId: string,
+  event: CalendarEvent,
+) {
+  const sql = yield* database;
   const { startMs, endMs } = timesOf(event);
-  stmt(
-    d,
-    `INSERT OR REPLACE INTO calendar_events (accountId, calendarId, id, startMs, endMs, seriesId, event)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(accountId, calendarId, event.id, startMs, endMs, event.seriesId, JSON.stringify(event));
-}
+  const { id, seriesId } = event;
+  yield* sql`INSERT OR REPLACE INTO calendar_events
+    (accountId, calendarId, id, startMs, endMs, seriesId, event)
+    VALUES (${accountId}, ${calendarId}, ${id}, ${startMs}, ${endMs}, ${seriesId}, ${JSON.stringify(event)})`;
+});
 
-export function putEvent(accountId: string, calendarId: string, event: CalendarEvent): void {
-  put(getDb(), accountId, calendarId, event);
-}
+export const deleteEvent = Effect.fnUntraced(function* (
+  accountId: string,
+  calendarId: string,
+  id: string,
+) {
+  const sql = yield* database;
+  yield* sql`DELETE FROM calendar_events
+    WHERE accountId = ${accountId} AND calendarId = ${calendarId} AND id = ${id}`;
+});
 
-export function deleteEvent(accountId: string, calendarId: string, id: string): void {
-  getDb()
-    .prepare("DELETE FROM calendar_events WHERE accountId = ? AND calendarId = ? AND id = ?")
-    .run(accountId, calendarId, id);
-}
+export const getEvent = Effect.fnUntraced(function* (
+  accountId: string,
+  calendarId: string,
+  id: string,
+) {
+  const sql = yield* database;
+  const [row] = yield* readEvents(
+    yield* sql`SELECT event FROM calendar_events
+      WHERE accountId = ${accountId} AND calendarId = ${calendarId} AND id = ${id}`,
+  );
+  return row ? parse(row.event) : null;
+});
 
-export function getEvent(accountId: string, calendarId: string, id: string): CalendarEvent | null {
-  const row = getDb()
-    .prepare("SELECT event FROM calendar_events WHERE accountId = ? AND calendarId = ? AND id = ?")
-    .get(accountId, calendarId, id);
-  return row ? parse(row) : null;
-}
+const readHolders = S.decodeUnknownEffect(S.Array(S.Struct({ calendarId: S.String })));
 
 /** The calendar the account keeps an event in, when it does. */
-export function calendarHolding(accountId: string, id: string): string | null {
-  const row = getDb()
-    .prepare("SELECT calendarId FROM calendar_events WHERE accountId = ? AND id = ? LIMIT 1")
-    .get(accountId, id);
-  return row ? String(row.calendarId) : null;
-}
+export const calendarHolding = Effect.fnUntraced(function* (accountId: string, id: string) {
+  const sql = yield* database;
+  const [row] = yield* readHolders(
+    yield* sql`SELECT calendarId FROM calendar_events
+      WHERE accountId = ${accountId} AND id = ${id} LIMIT 1`,
+  );
+  return row?.calendarId ?? null;
+});
 
-export function seriesEvents(
+/** Answers every event of a series kept here. */
+export const answerSeries = Effect.fnUntraced(function* (
   accountId: string,
   calendarId: string,
   seriesId: string,
-): CalendarEvent[] {
-  return getDb()
-    .prepare(
-      "SELECT event FROM calendar_events WHERE accountId = ? AND calendarId = ? AND seriesId = ?",
-    )
-    .all(accountId, calendarId, seriesId)
-    .map(parse)
-    .filter((event) => event !== null);
-}
+  response: CalendarEvent["response"],
+) {
+  const sql = yield* database;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const rows = yield* readEvents(
+        yield* sql`SELECT event FROM calendar_events
+          WHERE accountId = ${accountId} AND calendarId = ${calendarId} AND seriesId = ${seriesId}`,
+      );
+      for (const row of rows) {
+        const event = parse(row.event);
+        if (event) yield* putEvent(accountId, calendarId, { ...event, response });
+      }
+    }),
+  );
+});
 
 /** The events in [fromMs, toMs); all-day ones as their dates fall in this time zone. */
-export function eventsIn(
+export const eventsIn = Effect.fnUntraced(function* (
   accountId: string,
   calendarId: string,
   fromMs: number,
   toMs: number,
-): CalendarEvent[] {
-  const rows = stmt(
-    getDb(),
-    `SELECT startMs, endMs, event FROM calendar_events
-     WHERE accountId = ? AND calendarId = ? AND startMs < ? AND endMs > ?
-     ORDER BY startMs`,
-  ).all(accountId, calendarId, toMs + DAY_MS, fromMs - DAY_MS) as unknown as {
-    startMs: number;
-    endMs: number;
-    event: string;
-  }[];
+) {
+  const sql = yield* database;
+  const rows = yield* readTimed(
+    yield* sql`SELECT startMs, endMs, event FROM calendar_events
+      WHERE accountId = ${accountId} AND calendarId = ${calendarId}
+        AND startMs < ${toMs + DAY_MS} AND endMs > ${fromMs - DAY_MS}
+      ORDER BY startMs`,
+  );
   const out: CalendarEvent[] = [];
   for (const row of rows) {
-    const event = parse(row);
+    const event = parse(row.event);
     if (!event) continue;
-    if (event.allDay) {
-      const { startMs, endMs } = timesOf(event);
-      if (startMs < toMs && endMs > fromMs) out.push(event);
-    } else if (row.startMs < toMs && row.endMs > fromMs) {
-      out.push(event);
-    }
+    const { startMs, endMs } = event.allDay ? timesOf(event) : row;
+    if (startMs < toMs && endMs > fromMs) out.push(event);
   }
   return out;
-}
+});
 
 /** Changes since the window's token, and the token for the next ones. */
-export function applyChanges(
+export const applyChanges = Effect.fnUntraced(function* (
   accountId: string,
   calendarId: string,
   window: Window,
   events: CalendarEvent[],
   removed: string[],
-): void {
-  transaction((d) => {
-    for (const event of events) put(d, accountId, calendarId, event);
-    const remove = d.prepare(
-      "DELETE FROM calendar_events WHERE accountId = ? AND calendarId = ? AND id = ?",
-    );
-    for (const id of removed) remove.run(accountId, calendarId, id);
-    setWindow(d, accountId, calendarId, window);
-  });
-}
+) {
+  const sql = yield* database;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      for (const event of events) yield* putEvent(accountId, calendarId, event);
+      for (const id of removed) yield* deleteEvent(accountId, calendarId, id);
+      yield* setWindow(accountId, calendarId, window);
+    }),
+  );
+});
 
 /** The window listed whole: what it held and the listing didn't name is gone. */
-export function replaceWindow(
+export const replaceWindow = Effect.fnUntraced(function* (
   accountId: string,
   calendarId: string,
   window: Window,
   events: CalendarEvent[],
-): void {
-  transaction((d) => {
-    const kept = new Set(events.map((e) => e.id));
-    const stale = d
-      .prepare(
-        `SELECT id FROM calendar_events
-         WHERE accountId = ? AND calendarId = ? AND startMs < ? AND endMs > ?`,
-      )
-      .all(accountId, calendarId, window.toMs, window.fromMs)
-      .map((row) => String(row.id))
-      .filter((id) => !kept.has(id));
-    const remove = d.prepare(
-      "DELETE FROM calendar_events WHERE accountId = ? AND calendarId = ? AND id = ?",
-    );
-    for (const id of stale) remove.run(accountId, calendarId, id);
-    for (const event of events) put(d, accountId, calendarId, event);
-    setWindow(d, accountId, calendarId, window);
-  });
-}
+) {
+  const sql = yield* database;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const kept = new Set(events.map((e) => e.id));
+      const held = yield* readIds(
+        yield* sql`SELECT id FROM calendar_events
+          WHERE accountId = ${accountId} AND calendarId = ${calendarId}
+            AND startMs < ${window.toMs} AND endMs > ${window.fromMs}`,
+      );
+      for (const { id } of held) if (!kept.has(id)) yield* deleteEvent(accountId, calendarId, id);
+      for (const event of events) yield* putEvent(accountId, calendarId, event);
+      yield* setWindow(accountId, calendarId, window);
+    }),
+  );
+});
 
-function setWindow(d: SqlDatabase, accountId: string, calendarId: string, window: Window) {
-  d.prepare(
-    `INSERT OR REPLACE INTO calendar_windows (accountId, calendarId, fromMs, toMs, token)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).run(accountId, calendarId, window.fromMs, window.toMs, window.token);
-}
+const setWindow = Effect.fnUntraced(function* (
+  accountId: string,
+  calendarId: string,
+  { fromMs, toMs, token }: Window,
+) {
+  const sql = yield* database;
+  yield* sql`INSERT OR REPLACE INTO calendar_windows
+    ${sql.insert({ accountId, calendarId, fromMs, toMs, token })}`;
+});
 
-export function windowOf(accountId: string, calendarId: string): Window | null {
-  const row = getDb()
-    .prepare(
-      "SELECT fromMs, toMs, token FROM calendar_windows WHERE accountId = ? AND calendarId = ?",
-    )
-    .get(accountId, calendarId);
-  return row
-    ? {
-        fromMs: Number(row.fromMs),
-        toMs: Number(row.toMs),
-        token: row.token === null ? null : String(row.token),
-      }
-    : null;
-}
+const readWindows = S.decodeUnknownEffect(
+  S.Array(S.Struct({ fromMs: S.Finite, toMs: S.Finite, token: S.NullOr(S.String) })),
+);
+
+export const windowOf = Effect.fnUntraced(function* (accountId: string, calendarId: string) {
+  const sql = yield* database;
+  const [window] = yield* readWindows(
+    yield* sql`SELECT fromMs, toMs, token FROM calendar_windows
+      WHERE accountId = ${accountId} AND calendarId = ${calendarId}`,
+  );
+  return window ?? null;
+});
 
 const calendarFields = S.Struct({
   id: S.String,
@@ -225,42 +232,44 @@ const storedList = S.StructWithRest(
   }),
   [S.Record(recordKey, S.Unknown)],
 );
-const readStoredList = S.decodeUnknownSync(storedList);
+const readStoredList = S.decodeUnknownOption(S.fromJsonString(storedList));
+const readLists = S.decodeUnknownEffect(S.Array(S.Struct({ list: S.String })));
 
-export function getList(accountId: string): StoredList | null {
-  const row = getDb().prepare("SELECT list FROM calendar_lists WHERE accountId = ?").get(accountId);
-  if (!row) return null;
-  try {
-    return readStoredList(JSON.parse(String(row.list)));
-  } catch {
-    return null;
-  }
-}
+export const getList = Effect.fnUntraced(function* (
+  accountId: string,
+): Effect.fn.Return<StoredList | null, Error> {
+  const sql = yield* database;
+  const [row] = yield* readLists(
+    yield* sql`SELECT list FROM calendar_lists WHERE accountId = ${accountId}`,
+  );
+  return row ? Option.getOrNull(readStoredList(row.list)) : null;
+});
 
 /**
  * The account's calendars; the events of those it no longer lists go, unless the list is only
  * the primary one because the sign-in may not read the rest yet.
  */
-export function saveList(accountId: string, list: StoredList): void {
-  transaction((d) => {
-    d.prepare("INSERT OR REPLACE INTO calendar_lists (accountId, list) VALUES (?, ?)").run(
-      accountId,
-      JSON.stringify(list),
-    );
-    if (list.needsAccess) return;
-    const ids = list.calendars.map((c) => c.id);
-    const marks = ids.map(() => "?").join(", ") || "''";
-    for (const table of ["calendar_events", "calendar_windows"])
-      d.prepare(`DELETE FROM ${table} WHERE accountId = ? AND calendarId NOT IN (${marks})`).run(
-        accountId,
-        ...ids,
-      );
-  });
-}
+export const saveList = Effect.fnUntraced(function* (accountId: string, list: StoredList) {
+  const sql = yield* database;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`INSERT OR REPLACE INTO calendar_lists (accountId, list)
+        VALUES (${accountId}, ${JSON.stringify(list)})`;
+      if (list.needsAccess) return;
+      const listed = JSON.stringify(list.calendars.map((c) => c.id));
+      for (const table of ["calendar_events", "calendar_windows"])
+        yield* sql`DELETE FROM ${sql(table)} WHERE accountId = ${accountId}
+          AND calendarId NOT IN (SELECT value FROM json_each(${listed}))`;
+    }),
+  );
+});
 
-export function removeAccount(accountId: string): void {
-  transaction((d) => {
-    for (const table of ["calendar_events", "calendar_windows", "calendar_lists"])
-      d.prepare(`DELETE FROM ${table} WHERE accountId = ?`).run(accountId);
-  });
-}
+export const removeAccount = Effect.fnUntraced(function* (accountId: string) {
+  const sql = yield* database;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      for (const table of ["calendar_events", "calendar_windows", "calendar_lists"])
+        yield* sql`DELETE FROM ${sql(table)} WHERE accountId = ${accountId}`;
+    }),
+  );
+});

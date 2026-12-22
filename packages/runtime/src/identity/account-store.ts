@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
-import { databaseOf, script } from "../sql-client.ts";
+import { databaseOf, script, undisturbed } from "../sql-client.ts";
 
 export const accountDb = databaseOf("account", {
   "001_initial": script(`
@@ -74,4 +74,4 @@ export const ownId = Effect.fnUntraced(function* (key: "copy" | "client" | "devi
   const id = crypto.randomUUID();
   yield* setState(key, id);
   return id;
-});
+}, undisturbed);

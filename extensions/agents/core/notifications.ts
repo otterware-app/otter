@@ -139,7 +139,7 @@ const deliver = Effect.fn("Agents.deliverNotice")(function* (id: AgentId, ask: A
   yield* Effect.sleep(ASK_SETTLE_MS);
   if (entry.viewing) return;
   const settings = yield* readSettings;
-  const { agents } = getProviderSettings();
+  const { agents } = yield* getProviderSettings;
   if (entry.viewing) return;
   const mode = settings.agentNotificationsMode ?? "all";
   if (mode === "off" || (mode === "needs-you" && ask.kind === "finished")) return;

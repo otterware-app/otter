@@ -1,5 +1,6 @@
 import type { ConnectionProvider } from "@otter/runtime/connections/registry";
-import { evaluate } from "@otter/runtime/effects";
+import * as Effect from "effect/Effect";
+import { getProviderSettings } from "./settings.ts";
 import { gatewayAuthenticated, runnable, settingsOf } from "./providers.ts";
 import type { AgentType } from "@otter/contracts/agent-provider";
 
@@ -15,8 +16,8 @@ export function gatewayConnectionProvider({
     source: "agent",
     resources: ["agent"],
     list: () =>
-      evaluate(() =>
-        runnable()
+      Effect.map(getProviderSettings, (all) =>
+        runnable(all)
           .filter(({ entry }) => entry.kind === kind)
           .map(({ entry, type }) => {
             const signedIn = gatewayAuthenticated(entry.id);

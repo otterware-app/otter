@@ -1,6 +1,6 @@
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { evaluate, attempt } from "@otter/runtime/effects";
+import { attempt } from "@otter/runtime/effects";
 import { demoAgents } from "@otter/contracts/demo";
 
 import type { Core } from "../index.ts";
@@ -27,7 +27,7 @@ export function addDemoAgents(core: Core, json: string): Promise<void> {
       ] as const;
       for (const [kind, channel, params] of connections) {
         if (!params) continue;
-        const added = (yield* evaluate(getProviderSettings)).agents.find((a) => a.kind === kind);
+        const added = (yield* getProviderSettings).agents.find((a) => a.kind === kind);
         // Connecting again would drop a turn the agent is resuming.
         const settings = added?.settings as { url?: unknown; baseUrl?: unknown } | undefined;
         if (

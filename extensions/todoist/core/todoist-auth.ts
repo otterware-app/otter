@@ -57,7 +57,7 @@ type Session = typeof sessionSchema.Type;
 
 type Connection = {
   current(): boolean;
-  suffix: string;
+  suffix: Effect.Effect<string, Error>;
   expired: boolean;
   refreshing?: Effect.Effect<string, Error>;
   signingIn?: boolean;
@@ -76,7 +76,9 @@ export function connection(): Connection {
       current: captureAccount(),
       // Existing device credentials belong to the original profile. After the first
       // switch, every local copy has its own keychain namespace.
-      suffix: canImportLocalPreferences() ? "" : ":" + (owner ?? "standalone"),
+      suffix: Effect.map(canImportLocalPreferences, (first) =>
+        first ? "" : ":" + (owner ?? "standalone"),
+      ),
       expired: owner !== activeAccountDataId(),
     };
   }
@@ -95,7 +97,6 @@ function withSecrets<T>(
 ) {
   const host = backend();
   const session = owner ?? connection();
-  const key = (name: string) => name + session.suffix;
   const check = () => {
     if (session.expired || !session.current() || host !== backend())
       throw new Error("Todoist connection changed. Please try again.");
@@ -106,6 +107,8 @@ function withSecrets<T>(
       Effect.gen(function* () {
         if (owner) yield* assertConnection(owner);
         yield* evaluate(check);
+        const suffix = yield* session.suffix;
+        const key = (name: string) => name + suffix;
         const result = yield* run({
           get: (name) => host.secrets.get(key(name)),
           set: (name, value) => host.secrets.set(key(name), value),

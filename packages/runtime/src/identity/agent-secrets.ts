@@ -7,6 +7,7 @@ import * as Semaphore from "effect/Semaphore";
 import { backendCache, captureBackend } from "../cache.ts";
 import { attempt, evaluate } from "../effects.ts";
 import { logger } from "../logger.ts";
+import { undisturbed } from "../sql-client.ts";
 import { platform } from "../platform.ts";
 import { commit } from "../writes.ts";
 import { accountDb, save, savedAs, state } from "./account-store.ts";
@@ -27,7 +28,7 @@ const keychain = backendCache(() => ({
 }));
 
 export const withSecretWrite = <A>(work: Effect.Effect<A, Error>) =>
-  commit(Semaphore.withPermit(keychain().lock, work));
+  commit(Semaphore.withPermit(keychain().lock, undisturbed(work)));
 
 function secretName(key: string) {
   const [, agent, name] = key.split("/");
@@ -60,7 +61,7 @@ export const readAgentSecret = Effect.fnUntraced(function* (
     return "";
   if (recorded === null) yield* bind(key, true);
   return value;
-});
+}, undisturbed);
 
 type Changes = ReadonlyMap<string, string | null>;
 

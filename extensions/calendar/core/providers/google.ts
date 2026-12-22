@@ -523,21 +523,17 @@ const RENEW_BEFORE_MS = 24 * 60 * 60_000;
 const channelsKey = (accountId: string) => `googleCalendarChannels:${accountId}`;
 const readChannelAnswer = S.decodeUnknownResult(channelAnswer);
 
-const decodeChannels = S.decodeUnknownSync(S.Record(recordKey, S.Unknown));
+const decodeChannels = S.decodeUnknownOption(S.fromJsonString(S.Record(recordKey, S.Unknown)));
 
-function readChannels(accountId: string): Record<string, Channel> {
-  try {
-    const records = decodeChannels(JSON.parse(state.getKv(channelsKey(accountId)) || "{}"));
-    const channels: Record<string, Channel> = {};
-    for (const [key, value] of Object.entries(records)) {
-      const channel = readChannelAnswer(value);
-      if (Result.isSuccess(channel)) channels[key] = channel.success;
-    }
-    return channels;
-  } catch {
-    return {};
+const readChannels = Effect.fnUntraced(function* (accountId: string) {
+  const saved = yield* state.getKv(channelsKey(accountId));
+  const channels: Record<string, Channel> = {};
+  for (const [key, value] of Object.entries(Option.getOrElse(decodeChannels(saved), () => ({})))) {
+    const channel = readChannelAnswer(value);
+    if (Result.isSuccess(channel)) channels[key] = channel.success;
   }
-}
+  return channels;
+});
 
 const stopChannels = Effect.fnUntraced(function* (
   owner: MailboxSession,
@@ -568,7 +564,7 @@ export const watchEvents = Effect.fnUntraced(function* (
   assertActive?: () => void,
 ): Effect.fn.Return<boolean, Error | CalendarFailure> {
   const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
-  const channels = readChannels(accountId);
+  const channels = yield* readChannels(accountId);
   const created: Channel[] = [];
   const retired: Channel[] = [];
   for (const [calendarId, channel] of Object.entries(channels)) {
@@ -628,7 +624,7 @@ export const watchEvents = Effect.fnUntraced(function* (
       }
     }
     yield* evaluate(check);
-    yield* evaluate(() => state.setKv(channelsKey(accountId), JSON.stringify(channels)));
+    yield* state.setKv(channelsKey(accountId), JSON.stringify(channels));
   }).pipe(
     Effect.onError(() => stopChannels(owner, created)),
     Effect.uninterruptible,
@@ -643,8 +639,8 @@ export const stopWatchingEvents = Effect.fnUntraced(function* (
   assertActive?: () => void,
 ): Effect.fn.Return<void, Error | CalendarFailure> {
   const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
-  const channels = readChannels(accountId);
-  yield* evaluate(() => state.setKv(channelsKey(accountId), ""));
+  const channels = yield* readChannels(accountId);
+  yield* state.setKv(channelsKey(accountId), "");
   yield* stopChannels(owner, Object.values(channels), check);
 });
 

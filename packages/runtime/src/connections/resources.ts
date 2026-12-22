@@ -6,8 +6,8 @@ import { runs } from "../modules.ts";
 import { grantsService } from "./account-store.ts";
 
 export type InvitationSource = {
-  cachedMessage(accountId: string, messageId: string): MessageDetail | null;
-  cachedThread(accountId: string, threadId: string): MessageSummary[];
+  cachedMessage(accountId: string, messageId: string): Effect.Effect<MessageDetail | null, Error>;
+  cachedThread(accountId: string, threadId: string): Effect.Effect<MessageSummary[], Error>;
   fetchMessage(accountId: string, messageId: string): Effect.Effect<MessageDetail, Error>;
   hasCachedAttachment(
     accountId: string,

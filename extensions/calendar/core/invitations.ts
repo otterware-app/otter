@@ -20,7 +20,7 @@ const addedEvent = S.StructWithRest(
   [S.Record(recordKey, S.Unknown)],
 );
 type Added = typeof addedEvent.Type;
-const readAddedEvent = S.decodeUnknownSync(addedEvent);
+const readAddedEvent = S.decodeUnknownEffect(S.fromJsonString(addedEvent));
 
 // Capture both owners before the extension fetches the message and its ICS attachment.
 export function invitations(accountId: string, target?: Destination) {
@@ -49,11 +49,11 @@ export function invitations(accountId: string, target?: Destination) {
         return yield* Effect.fail(new Error("This invitation isn't in your calendar."));
       syncAccountSoon(source, 0);
     }, Effect.uninterruptible),
-    added(uid: string) {
-      assertActive();
-      const value = getKv(addedKey(uid));
-      return value ? readAddedEvent(JSON.parse(value)) : null;
-    },
+    added: Effect.fnUntraced(function* (uid: string) {
+      yield* evaluate(assertActive);
+      const value = yield* getKv(addedKey(uid));
+      return value ? yield* readAddedEvent(value) : null;
+    }),
     add: Effect.fnUntraced(function* (uid: string, input: EventInput) {
       yield* evaluate(assertActive);
       if (!target || !destination)
@@ -66,7 +66,7 @@ export function invitations(accountId: string, target?: Destination) {
       yield* evaluate(assertActive);
       if (!target.calendarId) syncAccountSoon(destination, 0);
       const added: Added = { ...target, eventId: created.id, htmlLink: created.htmlLink };
-      yield* evaluate(() => setKv(addedKey(uid), JSON.stringify(added)));
+      yield* setKv(addedKey(uid), JSON.stringify(added));
     }, Effect.uninterruptible),
   };
 }

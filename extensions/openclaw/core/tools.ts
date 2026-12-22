@@ -142,7 +142,7 @@ export function createToolHost(
    */
   const lendTools = Effect.fnUntraced(function* (g: Gateway) {
     if (!g.methods.includes(TOOLS_NEXT) || !holdsAll(g.scopes)) return;
-    if (!hostsTools() && platform().kind === "mobile") return;
+    if (!(yield* hostsTools) && platform().kind === "mobile") return;
     const caller: ToolCaller = {
       mode: () => "approval-required",
       turn: () => null,
@@ -150,13 +150,14 @@ export function createToolHost(
     };
     const poll = Effect.gen(function* () {
       if (connection.current?.client !== g.client) return false;
-      const available = hostsTools();
+      const available = yield* hostsTools;
+      const tools = available ? yield* gatewayTools(caller) : [];
       const { calls } = yield* g.client
         .request(
           TOOLS_NEXT,
           {
             device: toolDevice,
-            tools: available ? gatewayTools(caller) : [],
+            tools,
             sessions: [...new Set([...turns.values()].map((t) => t.sessionKey))],
             instructions: available ? REMOTE_TOOL_INSTRUCTIONS : undefined,
             waitMs: TOOLS_POLL_MS,

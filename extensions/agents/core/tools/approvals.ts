@@ -67,17 +67,16 @@ export const confirm = Effect.fn("Agents.confirm")(function* (
   detail: string,
   turn: ReturnType<ToolCaller["turn"]>,
   current: () => boolean,
-  checkAccess: () => void,
+  checkAccess: Effect.Effect<void, Error>,
   signal?: AbortSignal,
 ) {
   const check = () => {
     if (!current()) throw new AccountChanged();
     throwIfAborted(signal);
-    checkAccess();
     if (turn && turn.requestId !== caller.turn()?.requestId)
       throw new Error("Stopped by the user.");
   };
-  const stillActive = evaluate(check);
+  const stillActive = Effect.andThen(evaluate(check), checkAccess);
   yield* stillActive;
   const key = tool.approval ?? tool.name;
   const configured = yield* evaluate(() => caller.mode());
@@ -109,11 +108,7 @@ export const confirm = Effect.fn("Agents.confirm")(function* (
   };
   const waiting = pending();
   const unsubscribe = toolChanges.subscribe(() => {
-    try {
-      checkAccess();
-    } catch {
-      cancel();
-    }
+    Effect.runFork(Effect.catch(checkAccess, () => Effect.sync(cancel)));
   });
   const answer = yield* Effect.gen(function* () {
     waiting.set(approval.id, { caller, requestId: turn.requestId, decision });

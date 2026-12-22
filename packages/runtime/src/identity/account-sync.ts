@@ -11,6 +11,7 @@ import {
   type AgentMutation,
 } from "@otter/contracts/agent-sync";
 
+import { undisturbed } from "../sql-client.ts";
 import { clearCatalog } from "../catalog/store.ts";
 import { backendCache } from "../cache.ts";
 import { touching, store, type Touched } from "./account-replica.ts";
@@ -171,7 +172,7 @@ export const mutate = Effect.fnUntraced(function* (
     );
   else yield* announceChanges(touched, false);
   if (getOtterUser() === user) requestSync(delay);
-});
+}, undisturbed);
 
 export const ownsAccountData = Effect.map(
   state("user"),
@@ -222,7 +223,7 @@ export const selectAccountData = Effect.fnUntraced(function* (
   user: string | null,
   discard = false,
 ): Effect.fn.Return<void, Error> {
-  if (discard) return yield* clearAccountData();
+  if (discard) return yield* clearAccountData(undefined);
   if (!user) {
     resetSync();
     bindAccountEvents((yield* state("user")) ? yield* ownId("copy") : undefined, false);
@@ -242,10 +243,10 @@ export const selectAccountData = Effect.fnUntraced(function* (
     ),
   );
   bindAccountEvents(copy);
-});
+}, undisturbed);
 
 export const clearAccountData = Effect.fnUntraced(function* (
-  next?: string,
+  next: string | undefined,
 ): Effect.fn.Return<void, Error> {
   bindAccountEvents();
   resetSync();
@@ -274,7 +275,7 @@ export const clearAccountData = Effect.fnUntraced(function* (
     }),
   );
   yield* clearSecrets(secrets.keys());
-});
+}, undisturbed);
 
 const prepareOutbox = Effect.fnUntraced(function* (copy: string) {
   const { cycle } = coordinator();
@@ -373,6 +374,7 @@ function sync(cycle: Cycle) {
     cycle.arrived = new Set();
     synced.notify(kinds);
   }).pipe(
+    undisturbed,
     Effect.withSpan("Identity.sync"),
     Effect.catchCause((cause) =>
       Effect.sync(() => {

@@ -539,15 +539,12 @@ type Subscription = typeof subscription.Type;
 const LIFETIME_MS = 70 * 60 * 60_000;
 const RENEW_BEFORE_MS = 24 * 60 * 60_000;
 const subscriptionKey = (accountId: string) => `outlookCalendarSubscription:${accountId}`;
-const decodeSubscription = S.decodeUnknownSync(subscription);
+const decodeSubscription = S.decodeUnknownOption(S.fromJsonString(subscription));
 
-function readSubscription(accountId: string): Subscription | null {
-  try {
-    return decodeSubscription(JSON.parse(state.getKv(subscriptionKey(accountId)) || "null"));
-  } catch {
-    return null;
-  }
-}
+const readSubscription = (accountId: string) =>
+  Effect.map(state.getKv(subscriptionKey(accountId)), (saved) =>
+    Option.getOrNull(decodeSubscription(saved)),
+  );
 const subscriptionAnswer = S.Struct({ id: S.String });
 
 export const watchEvents = Effect.fnUntraced(function* (
@@ -557,7 +554,7 @@ export const watchEvents = Effect.fnUntraced(function* (
   assertActive?: () => void,
 ): Effect.fn.Return<boolean, Error | CalendarFailure> {
   const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
-  const current = readSubscription(accountId);
+  const current = yield* readSubscription(accountId);
   if (
     current?.notificationUrl === target.notificationUrl &&
     current.expiration - Date.now() > RENEW_BEFORE_MS
@@ -597,16 +594,14 @@ export const watchEvents = Effect.fnUntraced(function* (
         if (!created) return yield* Effect.fail(new Error("Missing Outlook subscription id."));
         id = created;
       }
-      yield* evaluate(() =>
-        state.setKv(
-          subscriptionKey(accountId),
-          JSON.stringify({
-            ...(current?.id === id ? current : {}),
-            id,
-            notificationUrl: target.notificationUrl,
-            expiration,
-          } satisfies Subscription),
-        ),
+      yield* state.setKv(
+        subscriptionKey(accountId),
+        JSON.stringify({
+          ...(current?.id === id ? current : {}),
+          id,
+          notificationUrl: target.notificationUrl,
+          expiration,
+        } satisfies Subscription),
       );
     }).pipe(
       Effect.onError(() => (created ? endSubscription(owner, created) : Effect.void)),
@@ -648,8 +643,8 @@ export const stopWatchingEvents = Effect.fnUntraced(function* (
   assertActive?: () => void,
 ): Effect.fn.Return<void, Error | CalendarFailure> {
   const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
-  const current = readSubscription(accountId);
-  yield* evaluate(() => state.setKv(subscriptionKey(accountId), ""));
+  const current = yield* readSubscription(accountId);
+  yield* state.setKv(subscriptionKey(accountId), "");
   if (current) yield* endSubscription(owner, current.id, check);
 });
 

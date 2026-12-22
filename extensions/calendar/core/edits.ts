@@ -28,20 +28,22 @@ const editing = Effect.fnUntraced(function* <A>(
     ),
   );
 });
-export function changeEvent<A extends CalendarEvent | void>(
+export const changeEvent = Effect.fnUntraced(function* <A extends CalendarEvent | void>(
   target: { accountId: string; eventId: string; calendarId?: string },
   preview: (before: CalendarEvent) => CalendarEvent | null,
   write: () => Effect.Effect<A, Error>,
-  committed?: (before: CalendarEvent | null) => void,
+  committed?: (before: CalendarEvent | null) => Effect.Effect<void, Error>,
 ) {
   const { accountId, eventId } = target;
-  if (!eventId) return Effect.fail(new Error("eventId is required."));
+  if (!eventId) return yield* Effect.fail(new Error("eventId is required."));
   const session = calendarSession(accountId);
   // Agents may know only the event id. Gmail defaults to primary, Graph uses the
   // calendar that holds the event, if it's already in the local store.
   const calendarId =
     target.calendarId ??
-    (providerKindOf(accountId) === "gmail" ? "primary" : store.calendarHolding(accountId, eventId));
+    (providerKindOf(accountId) === "gmail"
+      ? "primary"
+      : yield* store.calendarHolding(accountId, eventId));
 
   const save = Effect.gen(function* () {
     yield* evaluate(session.assertActive);
@@ -55,35 +57,35 @@ export function changeEvent<A extends CalendarEvent | void>(
       session,
       calendarId,
       Effect.gen(function* () {
-        const before = yield* evaluate(() => store.getEvent(accountId, calendarId, eventId));
+        const before = yield* store.getEvent(accountId, calendarId, eventId);
         if (before) {
           const next = yield* evaluate(() => preview(before));
-          yield* evaluate(() =>
-            next
-              ? store.putEvent(accountId, calendarId, next)
-              : store.deleteEvent(accountId, calendarId, eventId),
-          );
+          yield* next
+            ? store.putEvent(accountId, calendarId, next)
+            : store.deleteEvent(accountId, calendarId, eventId);
           changed(session);
         }
         const done = yield* evaluate(write).pipe(
           Effect.flatten,
           Effect.tapError(() =>
-            evaluate(() => {
-              if (before && session.current()) store.putEvent(accountId, calendarId, before);
-            }),
+            before && session.current()
+              ? store.putEvent(accountId, calendarId, before)
+              : Effect.void,
           ),
         );
-        if (session.current())
-          yield* evaluate(() => {
-            if (done) store.putEvent(accountId, calendarId, done);
-            committed?.(before);
-          });
+        if (session.current()) {
+          if (done) yield* store.putEvent(accountId, calendarId, done);
+          if (committed) yield* committed(before);
+        }
         return done;
       }),
     );
   });
-  return calendarState(session, calendarId ?? "").writes(eventId, Effect.uninterruptible(save));
-}
+  return yield* calendarState(session, calendarId ?? "").writes(
+    eventId,
+    Effect.uninterruptible(save),
+  );
+});
 
 export function createEvent(
   accountId: string,
@@ -98,23 +100,13 @@ export function createEvent(
       Effect.gen(function* () {
         const event = yield* evaluate(write).pipe(Effect.flatten);
         if (session.current() && event.seriesId !== event.id)
-          yield* evaluate(() => store.putEvent(accountId, calendarId, event));
+          yield* store.putEvent(accountId, calendarId, event);
         return event;
       }),
     );
     if (made.seriesId === made.id) syncAccountSoon(session, 0);
     return made;
   }).pipe(Effect.uninterruptible);
-}
-
-export function answeredSeries(
-  accountId: string,
-  calendarId: string,
-  seriesId: string,
-  response: CalendarEvent["response"],
-): void {
-  for (const event of store.seriesEvents(accountId, calendarId, seriesId))
-    store.putEvent(accountId, calendarId, { ...event, response });
 }
 
 /** An event as a patch leaves it, until the provider says. */

@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import { removeCalendarLinks } from "@otter/runtime/connections/state";
-import { hasTable } from "@otter/runtime/sqlite";
+import { hasTable } from "@otter/runtime/sql-client";
 import { removeAccount } from "./calendar-store.ts";
 import type { AccountResource } from "@otter/runtime/connections/resources";
 import { evaluate } from "@otter/runtime/effects";
@@ -28,13 +28,13 @@ export const calendarResource: AccountResource = {
       closeCalendarAccount(id);
       syncAccountSoon(calendarSession(id), 0);
     }),
-  stop: (id) => evaluate(() => forgetCalendarAccount(id)),
+  stop: forgetCalendarAccount,
   removeData: (id, running) =>
-    evaluate(() => {
-      if (!running && hasTable("calendar_events")) removeAccount(id);
-      removeCalendarLinks(id);
+    Effect.gen(function* () {
+      if (!running && (yield* hasTable("calendar_events"))) yield* removeAccount(id);
+      yield* removeCalendarLinks(id);
     }),
-  onGrantLost: forgetCalendarAccount,
+  onGrantLost: (id) => void Effect.runFork(forgetCalendarAccount(id)),
   probe(account) {
     const session = calendarSession(account.id);
     const provider = calendarProvider(account);
