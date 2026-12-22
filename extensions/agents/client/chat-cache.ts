@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
 import * as Effect from "effect/Effect";
 import {
   stored,
@@ -36,17 +38,13 @@ import {
 } from "./chat-state.ts";
 import { tellWatching, stopWatching } from "./chat-presence.ts";
 
+const readActive = S.decodeUnknownSync(S.String);
+const readDrafts = S.decodeUnknownSync(
+  readableItems(S.Struct({ id: S.String, provider: S.String, createdAt: S.Finite })),
+);
 function restoreNewDrafts(owner: string, drafts: Record<string, string>): Conversation[] {
-  const saved = readChatStorage<NewDraft[]>(owner, "new-drafts", []);
-  if (!Array.isArray(saved)) return [];
-  return saved
-    .filter(
-      (d) =>
-        typeof d?.id === "string" &&
-        typeof d.provider === "string" &&
-        Number.isFinite(d.createdAt) &&
-        hasDraft(drafts, d.id),
-    )
+  return readChatStorage(owner, "new-drafts", readDrafts, [])
+    .filter((d) => hasDraft(drafts, d.id))
     .map(({ id, provider, createdAt }) => ({
       ...newConversation(provider),
       id,
@@ -390,7 +388,7 @@ export function selectChatOwner(owner: ChatOwner | null, copy: string | undefine
     ...emptyChats(),
     owner,
     conversations: restoreNewDrafts(owner.id, drafts),
-    activeId: readChatStorage(owner.id, "active", ""),
+    activeId: readChatStorage(owner.id, "active", readActive, ""),
     activeTabs: readChatMap(owner.id, "active-tabs"),
     drafts,
   });

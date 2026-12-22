@@ -1,4 +1,7 @@
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
 import { evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import {
@@ -25,20 +28,14 @@ type StoredTheme = {
   variants?: Partial<Record<ThemeAppearance, Palette>>;
 };
 
-const palette = z.record(z.string(), z.string());
-const isTheme = z.looseObject({ id: z.string(), colors: palette });
+const palette = S.Record(recordKey, S.String);
+const isTheme = S.is(S.Struct({ id: S.String, colors: palette }));
 /** Kept whole: an edit writes the whole library back. */
-const storedTheme = z.custom<StoredTheme>((value) => isTheme.safeParse(value).success);
+const storedTheme = S.declare((value): value is StoredTheme => isTheme(value));
+const readLibrary = S.decodeUnknownOption(S.fromJsonString(readableItems(storedTheme)));
 
 function library(raw: string | undefined): StoredTheme[] {
-  try {
-    return z
-      .array(z.unknown())
-      .parse(JSON.parse(raw ?? "[]"))
-      .flatMap((value) => storedTheme.safeParse(value).data ?? []);
-  } catch {
-    return [];
-  }
+  return Option.getOrElse(readLibrary(raw ?? "[]"), () => []);
 }
 
 function palettes(theme: StoredTheme): Partial<Record<ThemeAppearance, Palette>> {
@@ -117,15 +114,17 @@ function stored(
   id: string,
   label: string,
   modes: Partial<Record<ThemeAppearance, Palette>>,
+  previous?: StoredTheme,
 ): StoredTheme {
   const [first, second] = MODES.filter((m) => modes[m]);
   if (!first) throw new Error("A theme needs a light or a dark palette.");
   return {
+    ...previous,
     id,
     label,
     appearance: first,
     colors: modes[first]!,
-    ...(second ? { variants: { [second]: modes[second]! } } : {}),
+    ...(second ? { variants: { ...previous?.variants, [second]: modes[second]! } } : {}),
   };
 }
 
@@ -248,7 +247,7 @@ export const themeTools: AgentTool[] = [
             ].join("\n"),
           );
           const next = yield* evaluate(() =>
-            own.map((t) => (t.id === existing.id ? stored(t.id, label, modes) : t)),
+            own.map((t) => (t.id === existing.id ? stored(t.id, label, modes, t) : t)),
           );
           yield* changeUiPreference(LIBRARY, JSON.stringify(next));
           ctx.changed?.({

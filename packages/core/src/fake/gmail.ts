@@ -1,3 +1,6 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { fakeTodoist } from "./todoist.ts";
 
@@ -210,6 +213,18 @@ function seedMailbox(seed: SeedAccount, index: number, seededAt: number): Mailbo
 }
 
 type State = { version: number; seededAt: number; mailboxes: Record<string, Mailbox> };
+export const readMessages = S.decodeUnknownSync(
+  S.Struct({ messages: S.Array(S.Struct({ id: S.String })), nextPageToken: S.optional(S.String) }),
+);
+const readBody = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
+const isState = S.is(
+  S.Struct({
+    version: S.Literal(STATE_VERSION),
+    seededAt: S.Finite,
+    mailboxes: S.Record(recordKey, S.Struct({ email: S.String })),
+  }),
+);
+const readState = S.decodeUnknownOption(S.declare((value): value is State => isState(value)));
 
 let state: State;
 let files: Platform["files"];
@@ -275,11 +290,8 @@ async function restoreGenerated(box: Mailbox, seededAt: number, seed: SeedAccoun
 async function loadState(generated: number): Promise<void> {
   const bytes = await files.read(STATE_FILE);
   if (bytes) {
-    const saved = JSON.parse(new TextDecoder().decode(bytes)) as State;
-    if (
-      saved.version === STATE_VERSION &&
-      (saved.mailboxes[SEEDS[0].email]?.generated ?? 0) === generated
-    ) {
+    const saved = Option.getOrNull(readState(JSON.parse(new TextDecoder().decode(bytes))));
+    if (saved && (saved.mailboxes[SEEDS[0].email]?.generated ?? 0) === generated) {
       state = saved;
       let added = false;
       for (const [i, seed] of SEEDS.entries()) {
@@ -1067,14 +1079,14 @@ function answer(
     const account = /^Bearer demo:(.+)$/.exec(headers.get("Authorization") ?? "")?.[1];
     const box = account ? state.mailboxes[account] : undefined;
     if (!box) return json({ error: { code: 401, message: "Not a demo account." } }, 401);
-    const body = typeof rawBody === "string" && rawBody ? JSON.parse(rawBody) : {};
-    return gmail(box, method, url, body as Record<string, unknown>);
+    const body = typeof rawBody === "string" && rawBody ? readBody(rawBody) : {};
+    return gmail(box, method, url, body);
   }
   if (url.hostname === "www.googleapis.com" && url.pathname.startsWith("/calendar/")) {
     const account = /^Bearer demo:(.+)$/.exec(headers.get("Authorization") ?? "")?.[1];
     if (!account) return json({ error: { code: 401, message: "Not a demo account." } }, 401);
-    const body = typeof rawBody === "string" && rawBody ? JSON.parse(rawBody) : {};
-    return fakeCalendar(account, method, url, body as Record<string, unknown>);
+    const body = typeof rawBody === "string" && rawBody ? readBody(rawBody) : {};
+    return fakeCalendar(account, method, url, body);
   }
   if (url.hostname === "www.googleapis.com" && url.pathname === "/oauth2/v3/userinfo") {
     const account = /^Bearer demo:(.+)$/.exec(headers.get("Authorization") ?? "")?.[1];
@@ -1174,9 +1186,7 @@ export async function stageLargeGmailChanges(accountId: string, count: number): 
     if (!response.ok) throw new Error(`Fake Gmail returned ${response.status} for ${path}`);
     return response;
   };
-  const { messages } = (await (await gmail(`/messages?maxResults=${count}`)).json()) as {
-    messages: { id: string }[];
-  };
+  const { messages } = readMessages(await (await gmail(`/messages?maxResults=${count}`)).json());
   let netMessages = 0;
   for (const [index, { id }] of messages.entries()) {
     if (index % 5 < 2) {

@@ -1,3 +1,4 @@
+import { readSyncRequest } from "../fake/relay.ts";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -34,7 +35,12 @@ const user = (id: string) => ({ id, email: `${id}@example.test`, name: null, pic
 const session = (id: string) => JSON.stringify({ token: id, user: user(id) });
 const cleanups: (() => void | Promise<void>)[] = [];
 const legacy = new TextEncoder().encode(
-  JSON.stringify({ agents: [{ id: "legacy", name: "Previous", kind: "fixture" }] }),
+  JSON.stringify({
+    agents: [
+      { id: "broken", name: "", kind: "fixture" },
+      { id: "legacy", name: "Previous", kind: "fixture" },
+    ],
+  }),
 );
 
 afterEach(async () => {
@@ -63,7 +69,7 @@ async function fixture(beforeSignOut?: () => Promise<void>) {
           user: user(request.headers.get("authorization")?.slice(7) ?? "web"),
         });
       case "/v1/agent-sync": {
-        const body = (await request.json()) as AgentSyncRequest;
+        const body = readSyncRequest(await request.json());
         exchanges.push(body);
         return Response.json({
           lastMutationId: body.mutations.at(-1)?.id ?? 0,

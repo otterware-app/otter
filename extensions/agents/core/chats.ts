@@ -1,6 +1,8 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import * as FiberSet from "effect/FiberSet";
 import { subscribe } from "@otter/runtime/background";
 import type { ChatDevice as Device } from "@otter/contracts/agent-operations";
@@ -41,19 +43,22 @@ export { CHATS_CHANGED } from "@otter/runtime/identity/account-sync";
  * What the account keeps may come from a newer Otter on another device: checked only for what
  * tells it is a chat or a turn, and kept whole, so nothing this version doesn't know is lost.
  */
-const isTurn = z.looseObject({
-  id: z.string(),
-  role: z.enum(["user", "assistant"]),
-  text: z.string(),
-});
-const isChat = z.looseObject({ id: z.string(), title: z.string(), provider: z.string() });
-export const storedTurn = z.custom<ChatTurn>((value) => isTurn.safeParse(value).success);
-export const storedChat = z.custom<ChatRecord>((value) => isChat.safeParse(value).success);
-const turnRecord = z.looseObject({ turn: storedTurn });
+const role = S.Literals(["user", "assistant"]);
+const isTurn = S.is(S.Struct({ id: S.String, role, text: S.String }));
+const isChat = S.is(S.Struct({ id: S.String, title: S.String, provider: S.String }));
+export const storedTurn = S.declare((value): value is ChatTurn => isTurn(value));
+export const storedChat = S.declare((value): value is ChatRecord => isChat(value));
+const turnRecord = S.StructWithRest(S.Struct({ turn: storedTurn }), [
+  S.Record(recordKey, S.Unknown),
+]);
+const readTurnRecord = S.decodeUnknownSync(turnRecord);
+const readChat = S.decodeUnknownSync(storedChat);
+const readListing = S.decodeUnknownOption(storedChat);
+const readRole = S.decodeUnknownSync(role);
 
 function record(id: string) {
   const value = entry<unknown>(chatKey(id));
-  return value == null ? value : storedChat.parse(value);
+  return value == null ? value : readChat(value);
 }
 
 const device = (): Device => ({
@@ -82,7 +87,7 @@ function turnsOf(chat: string): ChatTurn[] {
       "SELECT value FROM agent_entries WHERE chat = ? AND value IS NOT NULL ORDER BY position, key",
     )
     .all(chat)
-    .map((row) => turnRecord.parse(JSON.parse(String(row.value))).turn);
+    .map((row) => readTurnRecord(JSON.parse(String(row.value))).turn);
 }
 
 /** Each with when its last message came, read in SQL: a turn can be large, and only its time is needed. */
@@ -94,7 +99,7 @@ export const listChats = (
     const chats = accountDb()
       .prepare(
         `SELECT c.value, (
-         SELECT coalesce(json_extract(t.value, '$.turn.finishedAt'), json_extract(t.value, '$.turn.startedAt'))
+         SELECT CASE WHEN json_valid(t.value) THEN coalesce(json_extract(t.value, '$.turn.finishedAt'), json_extract(t.value, '$.turn.startedAt')) END
          FROM agent_entries t WHERE t.chat = substr(c.key, 6) AND t.value IS NOT NULL
          ORDER BY t.position DESC, t.key DESC LIMIT 1
        ) AS last
@@ -103,9 +108,15 @@ export const listChats = (
       )
       .all()
       .flatMap((row) => {
-        const chat = storedChat.safeParse(JSON.parse(String(row.value)));
-        if (!chat.success) return [];
-        return [{ ...chat.data, ...(row.last != null && { lastMessageAt: Number(row.last) }) }];
+        let value: unknown;
+        try {
+          value = JSON.parse(String(row.value));
+        } catch {
+          return [];
+        }
+        const chat = readListing(value);
+        if (Option.isNone(chat)) return [];
+        return [{ ...chat.value, ...(row.last != null && { lastMessageAt: Number(row.last) }) }];
       });
     return { chats, device: device() };
   });
@@ -144,7 +155,7 @@ export const searchChats = (
       best.set(id, {
         id,
         turnId: String(row.key).split("/").at(-1)!,
-        role: isTurn.shape.role.parse(row.role),
+        role: readRole(row.role),
         snippet: messageSnippet(text, match.offset),
         ...match,
       });

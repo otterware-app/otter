@@ -1,3 +1,6 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 /**
  * The made-up Outlook (index.ts): a pretend Microsoft Graph in the backend,
@@ -123,6 +126,16 @@ type State = {
   signedIn: string[];
   mailboxes: Record<string, Mailbox>;
 };
+const isState = S.is(
+  S.Struct({
+    version: S.Literal(STATE_VERSION),
+    seededAt: S.Finite,
+    signedIn: S.Array(S.String),
+    introduced: S.Boolean,
+    mailboxes: S.Record(recordKey, S.Struct({ email: S.String })),
+  }),
+);
+const readState = S.decodeUnknownOption(S.declare((value): value is State => isState(value)));
 
 function newId(box: Mailbox, kind: string): string {
   return `AAkALgAAAAAA${kind}${(box.nextId++).toString(36).padStart(6, "0")}AAA`;
@@ -287,8 +300,8 @@ function save(): void {
 async function loadState(): Promise<void> {
   const bytes = await files.read(STATE_FILE);
   if (bytes) {
-    const saved = JSON.parse(new TextDecoder().decode(bytes)) as State;
-    if (saved.version === STATE_VERSION) {
+    const saved = Option.getOrNull(readState(JSON.parse(new TextDecoder().decode(bytes))));
+    if (saved) {
       state = saved;
       return;
     }

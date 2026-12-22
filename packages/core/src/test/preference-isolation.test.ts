@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import { storedMutation } from "@otter/runtime/identity/outbox";
 import { answering } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
@@ -5,7 +7,7 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { UI_PREFERENCE_FIELDS as fields } from "@otter/contracts/operations";
-import type { AgentMutation, AgentSyncRequest } from "@otter/contracts/agent-sync";
+import type { AgentSyncRequest } from "@otter/contracts/agent-sync";
 import {
   accountDataId,
   mutate,
@@ -34,6 +36,7 @@ import { followMailPreferences } from "@otter/extension-mail/core/preferences";
 import { followMailboxArrangement } from "@otter/extension-mail/core/sync/mail-sync";
 import { followAliasMailApart } from "@otter/extension-mail/core/accounts/alias-mailboxes";
 
+const readMutation = S.decodeUnknownSync(storedMutation);
 const user = (id: string) => ({ id, email: id + "@example.test", name: null, picture: null });
 const sent: AgentSyncRequest[] = [];
 
@@ -113,7 +116,7 @@ async function fixture(installed = false) {
     database
       .prepare("SELECT mutation FROM agent_outbox ORDER BY id")
       .all()
-      .map((row) => JSON.parse(String(row.mutation)) as AgentMutation);
+      .map((row) => readMutation(JSON.parse(String(row.mutation))));
   const broadcast = vi.fn();
   const host = {
     kind: "desktop",

@@ -1,3 +1,6 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 /**
  * The made-up Otter Drive (index.ts): drive.otterware.app as Otter Drive's plugin asks it
  * (extensions/otter-drive/core/drive.ts). Robin's own drive, the Acme Team drive, a folder and
@@ -71,6 +74,18 @@ type State = {
   docs: Doc[];
   apiKeys: ApiKey[];
 };
+const readBody = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
+const isState = S.is(
+  S.Struct({
+    version: S.Literal(STATE_VERSION),
+    next: S.Finite,
+    docs: S.Array(S.Unknown),
+    folders: S.Array(S.Unknown),
+    apiKeys: S.Array(S.Unknown),
+  }),
+);
+const readState = S.decodeUnknownOption(S.declare((value): value is State => isState(value)));
+
 type Upload = {
   id: string;
   docId: string;
@@ -1299,9 +1314,7 @@ export async function answerDrive(
   const path = url.pathname;
   const parse = () => {
     try {
-      return typeof rawBody === "string" && rawBody
-        ? (JSON.parse(rawBody) as Record<string, unknown>)
-        : {};
+      return typeof rawBody === "string" && rawBody ? readBody(rawBody) : {};
     } catch {
       return {};
     }
@@ -1479,8 +1492,8 @@ export async function answerDrive(
 export async function installFakeDrive(demoFiles: Platform["files"]): Promise<void> {
   files = demoFiles;
   const bytes = await files.read(FILE);
-  const saved = bytes ? (JSON.parse(utf8Decode(bytes)) as State) : null;
-  if (saved?.version === STATE_VERSION) state = saved;
+  const saved = bytes ? Option.getOrNull(readState(JSON.parse(utf8Decode(bytes)))) : null;
+  if (saved) state = saved;
   else {
     state = seed(Date.now());
     await save();

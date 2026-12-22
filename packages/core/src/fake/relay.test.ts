@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
@@ -9,13 +10,15 @@ import {
   startSignedIn,
 } from "./relay.ts";
 
+const readSessions = S.decodeUnknownSync(S.Array(S.Struct({ userAgent: S.String })));
 const call = async (method: string, path: string, body?: unknown) => {
   const response = await answerRelay(
     new URL(path, FAKE_RELAY_URL),
     method,
     body === undefined ? undefined : JSON.stringify(body),
   );
-  return { status: response.status, body: (await response.json().catch(() => null)) as unknown };
+  const bodyValue: unknown = await response.json().catch(() => null);
+  return { status: response.status, body: bodyValue };
 };
 
 let files: Platform["files"];
@@ -36,7 +39,7 @@ beforeEach(async () => {
 describe("the made-up relay's Otter account", () => {
   it("lists this device and two others, and signs one out", async () => {
     const names = async () =>
-      ((await call("GET", "/v1/auth/list-sessions")).body as { userAgent: string }[]).map((s) =>
+      readSessions((await call("GET", "/v1/auth/list-sessions")).body).map((s) =>
         decodeURIComponent(s.userAgent),
       );
     expect(await names()).toEqual([

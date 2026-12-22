@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import { recordKey } from "@otter/contracts/formats";
 import type { QuoteContext } from "@otter/contracts/mail-model";
 import type { ChatContextKind, ChatContextMeta } from "@otter/contracts/chats";
 
@@ -229,6 +231,7 @@ export function attachedContext(
   };
 }
 
+const readMail = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
 /**
  * The mail in the link Otter Mail for iPhone opens Otter Agents with to start a chat about it
  * (Send to agent): `<scheme>://new?mail=<json>&mail=<json>`, each a pointer as
@@ -240,8 +243,8 @@ export function mailOfLink(link: string): AgentContext["conversations"] {
   if (url.host !== "new") return [];
   return url.searchParams.getAll("mail").flatMap((json) => {
     try {
-      const mail = JSON.parse(json) as Record<string, unknown>;
-      const text = (key: string) => (typeof mail[key] === "string" ? (mail[key] as string) : "");
+      const mail = readMail(json);
+      const text = (key: string) => (typeof mail[key] === "string" ? mail[key] : "");
       const messageIds = Array.isArray(mail.messageIDs)
         ? mail.messageIDs.filter((id): id is string => typeof id === "string")
         : [];
