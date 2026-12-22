@@ -300,23 +300,22 @@ export function HistoryDialog({ onClose }: { onClose: () => void }) {
 
 /** What the address bar suggests from history for what's typed. */
 export function useSuggestions(typed: string | null): Visit[] {
-  const [suggestions, setSuggestions] = useState<{ typed: string; visits: Visit[] } | null>(null);
+  const [visits, setVisits] = useState<Visit[]>([]);
+  const query = typed?.trim() ? typed : null;
+  if (!query && visits.length > 0) setVisits([]);
   useEffect(() => {
-    if (!typed?.trim()) return;
+    if (!query) return;
     let current = true;
+    const show = (found: Visit[]) => {
+      if (current) setVisits(found);
+    };
     const timer = setTimeout(() => {
-      void browserCall("browser:suggest", typed)
-        .then((found) => {
-          if (current) setSuggestions({ typed, visits: found });
-        })
-        .catch(() => {
-          if (current) setSuggestions(null);
-        });
+      void browserCall("browser:suggest", query).then(show, () => show([]));
     }, 80);
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [typed]);
-  return suggestions && typed === suggestions.typed ? suggestions.visits : [];
+  }, [query]);
+  return visits;
 }
