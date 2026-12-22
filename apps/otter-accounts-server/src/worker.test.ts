@@ -1,10 +1,55 @@
 import { createServer, type Server } from "node:http";
 import { readFileSync, readdirSync } from "node:fs";
+import { getAuthStateVerificationIdentifier } from "better-auth";
+import * as S from "effect/Schema";
+import { idToken, keySet } from "./mail.ts";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { exportJWK, generateKeyPair, SignJWT, createLocalJWKSet, jwtVerify } from "jose";
 import { beforeAll, afterAll, it, expect } from "vite-plus/test";
 import { MICROSOFT_CONSUMER_TENANT } from "@otter/contracts";
+
+const readUrl = S.decodeUnknownSync(S.Struct({ url: S.String }));
+const readToken = S.decodeUnknownSync(S.Struct({ token: S.String }));
+const readSignIn = S.decodeUnknownSync(
+  S.Struct({
+    token: S.String,
+    user: S.Struct({ id: S.String, email: S.String }),
+  }),
+);
+const readSession = S.decodeUnknownSync(
+  S.NullOr(
+    S.Struct({
+      user: S.Struct({ id: S.String, emailVerified: S.Boolean }),
+    }),
+  ),
+);
+const readMailSession = S.decodeUnknownSync(
+  S.NullOr(
+    S.Struct({
+      user: S.Struct({ id: S.String, signInMethods: S.Array(S.String) }),
+    }),
+  ),
+);
+const readIdToken = S.decodeUnknownSync(idToken);
+const readKeySet = S.decodeUnknownSync(keySet);
+const readLifecycle = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      user: S.optional(S.String),
+      drive: S.optional(S.String),
+      path: S.optional(S.String),
+    }),
+  ),
+);
+const readEmail = S.decodeUnknownSync(
+  S.Struct({
+    to: S.mutable(S.Array(S.String)),
+    subject: S.String,
+    text: S.String,
+    html: S.String,
+  }),
+);
 
 const accounts = "https://accounts.otterware.app";
 const mail = "https://relay.mail.otterware.app";
@@ -92,7 +137,7 @@ beforeAll(async () => {
       }
       if (request.url === "https://api.resend.com/emails") {
         expect(request.headers.get("authorization")).toBe("Bearer re_test");
-        emails.push(await request.json());
+        emails.push(readEmail(await request.json()));
         return Response.json({ id: `email-${emails.length}` });
       }
       if (new URL(request.url).origin === "https://drive.otterware.app") {
@@ -295,11 +340,11 @@ async function signIn(
   return {
     response,
     cookie: cookies(response),
-    ...((await response.json()) as { token: string; user: { id: string; email: string } }),
+    ...readSignIn(await response.json()),
   };
 }
 async function redirect(response: TestResponse) {
-  if (response.status === 200) return ((await response.json()) as { url: string }).url;
+  if (response.status === 200) return readUrl(await response.json()).url;
   expect(response.status, await response.clone().text()).toBe(302);
   return response.headers.get("location")!;
 }
@@ -390,7 +435,7 @@ it("uses central OIDC for Mail browser sign-in and validates state before issuin
   );
   expect(started.status, await started.clone().text()).toBe(200);
   const stateCookies = cookies(started);
-  const url = new URL(((await started.json()) as { url: string }).url);
+  const url = new URL(readUrl(await started.json()).url);
   expect(url.origin).toBe(accounts);
   expect(url.searchParams.get("code_challenge_method")).toBe("S256");
   const authorized = await request(`${url.pathname}${url.search}`, {
@@ -428,7 +473,7 @@ it("signs Mail in on Otter's relay host, back to its own web app with a host-onl
     otterRelay,
   );
   expect(started.status, await started.clone().text()).toBe(200);
-  const url = new URL(((await started.json()) as { url: string }).url);
+  const url = new URL(readUrl(await started.json()).url);
   expect(url.searchParams.get("redirect_uri")).toBe(`${otterRelay}/v1/auth/callback/otter`);
   const authorized = await request(`${url.pathname}${url.search}`, {
     headers: { cookie: signed.cookie, accept: "text/html" },
@@ -461,13 +506,43 @@ it("keeps Google's registered callback while returning new flows to their state 
       { origin: accounts },
     ),
   );
-  const url = new URL(((await started.json()) as { url: string }).url);
+  const url = new URL(readUrl(await started.json()).url);
   expect(url.searchParams.get("redirect_uri")).toBe(`${mail}/v1/auth/callback/google`);
   const route = `/v1/auth/callback/google?state=${url.searchParams.get("state")}&error=access_denied`;
   const returned = await request(route, undefined, true);
   expect(returned.headers.get("location")).toBe(`${accounts}${route}`);
   const failed = await request(route, { headers: { cookie: cookies(started) } });
   expect(failed.headers.get("location")).toContain("error=access_denied");
+});
+
+it("only returns a pending Google callback to Accounts for an explicit stored marker", async () => {
+  const db = await runtime.getD1Database("DB", "accounts");
+  for (const [value, expired, expected] of [
+    [{ otterAccounts: true, future: { keep: true } }, false, true],
+    [{ otterAccounts: true }, true, false],
+    [{ otterAccounts: "true" }, false, false],
+    [{}, false, false],
+    [null, false, false],
+  ] as const) {
+    const state = crypto.randomUUID();
+    const now = Date.now();
+    await db
+      .prepare(
+        "INSERT INTO verification (id, identifier, value, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .bind(
+        state,
+        getAuthStateVerificationIdentifier(state),
+        JSON.stringify(value),
+        now + (expired ? -60000 : 60000),
+        now,
+        now,
+      )
+      .run();
+    const route = `/v1/auth/callback/google?state=${state}&error=access_denied`;
+    const response = await request(route, undefined, true);
+    expect(response.headers.get("location") === `${accounts}${route}`).toBe(expected);
+  }
 });
 
 it("issues Drive tokens under the central issuer and rejects invalid redirects and PKCE", async () => {
@@ -490,9 +565,7 @@ it("issues Drive tokens under the central issuer and rejects invalid redirects a
     headers: { cookie: signed.cookie },
   });
   const callback = new URL(await redirect(authorization));
-  const keys = (await (await request("/v1/auth/jwks")).json()) as Parameters<
-    typeof createLocalJWKSet
-  >[0];
+  const keys = readKeySet(await (await request("/v1/auth/jwks")).json());
   const response = await request("/v1/auth/oauth2/token", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", "x-test-plain": "1" },
@@ -505,7 +578,7 @@ it("issues Drive tokens under the central issuer and rejects invalid redirects a
     }),
   });
   expect(response.status, await response.clone().text()).toBe(200);
-  const { id_token } = (await response.json()) as { id_token: string };
+  const { id_token } = readIdToken(await response.json());
   expect(
     (
       await jwtVerify(id_token, createLocalJWKSet(keys), {
@@ -542,7 +615,7 @@ it("issues Drive tokens under the central issuer and rejects invalid redirects a
   ).toBe(200);
   const notification = lifecycle
     .slice(before)
-    .map((value) => JSON.parse(value) as { drive?: string })
+    .map((event) => readLifecycle(event))
     .find((value) => value.drive);
   expect(notification).toBeDefined();
   const logoutToken = new URLSearchParams(notification!.drive).get("logout_token")!;
@@ -611,7 +684,7 @@ it("revokes existing Mail sessions and notifies Mail's private lifecycle endpoin
       await request("/session", { headers: { authorization: `Bearer ${signed.token}` } }, true)
     ).json(),
   ).toBeNull();
-  expect(lifecycle.some((event) => JSON.parse(event).user === signed.user.id)).toBe(true);
+  expect(lifecycle.some((event) => readLifecycle(event).user === signed.user.id)).toBe(true);
 });
 
 it("requires same-origin confirmation and deletes the identity and Mail sessions together", async () => {
@@ -653,7 +726,7 @@ it("requires same-origin confirmation and deletes the identity and Mail sessions
   expect(
     await db.prepare("SELECT id FROM user WHERE id=?").bind(signed.user.id).first(),
   ).toBeNull();
-  expect(lifecycle.some((event) => JSON.parse(event).user === signed.user.id)).toBe(true);
+  expect(lifecycle.some((event) => readLifecycle(event).user === signed.user.id)).toBe(true);
 });
 
 function form(app: string, origin: string, cookie = "", authorization?: string): RequestInit {
@@ -816,7 +889,7 @@ it("returns a new Google browser sign-in to the original Mail deep link", async 
     json({ provider: "google", callbackURL: destination }, { origin: app }),
     true,
   );
-  const authorize = new URL(((await started.json()) as { url: string }).url);
+  const authorize = new URL(readUrl(await started.json()).url);
   const login = new URL(
     await redirect(
       await request(authorize.pathname + authorize.search, { headers: { accept: "text/html" } }),
@@ -837,7 +910,7 @@ it("returns a new Google browser sign-in to the original Mail deep link", async 
     ),
   );
   expect(beginGoogle.status, await beginGoogle.clone().text()).toBe(200);
-  const googleUrl = new URL(((await beginGoogle.json()) as { url: string }).url);
+  const googleUrl = new URL(readUrl(await beginGoogle.json()).url);
   const code = `fake-google-code-${++sequence}`;
   const email = `browser-${sequence}@otter.example`;
   googleCodes.set(
@@ -884,7 +957,7 @@ it("returns Google cancellation to the branded page with a retryable app request
     json({ provider: "google", callbackURL: `${app}/app` }, { origin: app }),
     true,
   );
-  const authorize = new URL(((await started.json()) as { url: string }).url);
+  const authorize = new URL(readUrl(await started.json()).url);
   const login = new URL(
     await redirect(
       await request(authorize.pathname + authorize.search, { headers: { accept: "text/html" } }),
@@ -898,7 +971,7 @@ it("returns Google cancellation to the branded page with a retryable app request
     oauth_query: login.search.slice(1),
   };
   const begun = await request("/v1/auth/sign-in/social", json(body, { origin: accounts }));
-  const googleUrl = new URL(((await begun.json()) as { url: string }).url);
+  const googleUrl = new URL(readUrl(await begun.json()).url);
   const cancelled = await request(
     `/v1/auth/callback/google?state=${googleUrl.searchParams.get("state")}&error=access_denied`,
     { headers: { cookie: cookies(begun) } },
@@ -930,9 +1003,7 @@ it("fans account deletion out to Mail and Drive", async () => {
     json({ confirmation: "DELETE" }, { cookie: signed.cookie, origin: accounts }),
   );
   expect(deleted.status, await deleted.clone().text()).toBe(200);
-  const events = lifecycle
-    .slice(before)
-    .map((event) => JSON.parse(event) as { user?: string; drive?: string; path?: string });
+  const events = lifecycle.slice(before).map((event) => readLifecycle(event));
   expect(events.some((event) => event.user === signed.user.id)).toBe(true);
   expect(
     events.some((event) => event.drive !== undefined && event.path === "/api/identity/delete"),
@@ -971,7 +1042,7 @@ async function microsoftRedirect(claims: Record<string, unknown>, cookie = "", l
     ),
   );
   expect(started.status, await started.clone().text()).toBe(200);
-  const url = new URL(((await started.json()) as { url: string }).url);
+  const url = new URL(readUrl(await started.json()).url);
   expect(url.origin + url.pathname).toBe(
     "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
   );
@@ -989,7 +1060,7 @@ async function microsoftRedirect(claims: Record<string, unknown>, cookie = "", l
 
 async function sessionUser(cookie: string) {
   const response = await request("/v1/auth/get-session", { headers: { cookie } });
-  return ((await response.json()) as { user: { id: string; emailVerified: boolean } } | null)?.user;
+  return readSession(await response.json())?.user;
 }
 async function mailSession(token: string) {
   const response = await request(
@@ -997,7 +1068,7 @@ async function mailSession(token: string) {
     { headers: { authorization: `Bearer ${token}` } },
     true,
   );
-  return (await response.json()) as { user: { id: string; signInMethods: string[] } } | null;
+  return readMailSession(await response.json());
 }
 async function userCount(email: string) {
   const db = await runtime.getD1Database("DB", "accounts");
@@ -1051,7 +1122,7 @@ it("signs up and back in with Microsoft as one stable account", async () => {
     true,
   );
   expect(native.status, await native.clone().text()).toBe(200);
-  const { token } = (await native.json()) as { token: string };
+  const { token } = readToken(await native.json());
   expect(await mailSession(token)).toMatchObject({
     user: { id: user!.id, signInMethods: ["microsoft"] },
   });
@@ -1159,7 +1230,7 @@ it("signs in with a password only after the emailed confirmation", async () => {
   expect((await password(email, "wrong password!", client)).status).toBe(401);
   const signedIn = await password(email, "correct horse battery", client);
   expect(signedIn.status, await signedIn.clone().text()).toBe(200);
-  const { token } = (await signedIn.json()) as { token: string };
+  const { token } = readToken(await signedIn.json());
   expect((await mailSession(token))?.user.signInMethods).toEqual(["password"]);
   const expired = await request(`/otter/verified?error=INVALID_TOKEN`);
   expect(await expired.text()).toContain("This link has expired");
@@ -1348,7 +1419,7 @@ it("returns a password sign-in to the Mail browser flow that asked for it", asyn
     json({ provider: "google", callbackURL: `${app}/inbox` }, { origin: app }),
     true,
   );
-  const authorize = new URL(((await started.json()) as { url: string }).url);
+  const authorize = new URL(readUrl(await started.json()).url);
   const login = new URL(
     await redirect(
       await request(authorize.pathname + authorize.search, { headers: { accept: "text/html" } }),

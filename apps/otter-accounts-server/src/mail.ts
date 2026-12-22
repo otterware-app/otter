@@ -1,5 +1,6 @@
 /** Mail's installed clients retain their API and cookies. Browser sign-in uses OIDC. */
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { Hono } from "hono";
@@ -7,10 +8,19 @@ import { deleteCookie, getSignedCookie, setSignedCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { and, eq } from "drizzle-orm";
-import { browserBody } from "./browser.ts";
+import { readBrowserBody } from "./browser.ts";
 import { createAuth } from "./auth.ts";
 import type { App } from "./env.ts";
 import { session } from "./schema.ts";
+
+export const idToken = S.Struct({ id_token: S.String });
+export const keySet = S.Struct({
+  keys: S.mutable(
+    S.Array(S.StructWithRest(S.Struct({ kty: S.String }), [S.Record(recordKey, S.Unknown)])),
+  ),
+});
+const readToken = S.decodeUnknownEffect(idToken);
+const readKeys = S.decodeUnknownEffect(keySet);
 
 const routes = new Hono<App>();
 const stateCookie = (secure: boolean) => `${secure ? "__Host-" : ""}otter-mail-login`;
@@ -26,10 +36,10 @@ routes.post("/start", (c) =>
           new HTTPException(403, { message: "Start sign-in from Otter Mail." }),
         );
       const raw = yield* attempt(() => c.req.json<unknown>());
-      const callback = yield* evaluate(() => {
-        const { callbackURL } = browserBody.parse(raw);
-        return new URL(String(callbackURL || c.env.APP_ORIGIN), c.env.APP_ORIGIN);
-      });
+      const { callbackURL } = yield* readBrowserBody(raw);
+      const callback = yield* evaluate(
+        () => new URL(String(callbackURL || c.env.APP_ORIGIN), c.env.APP_ORIGIN),
+      );
       if (callback.origin !== c.env.APP_ORIGIN)
         return yield* Effect.fail(new HTTPException(400, { message: "Invalid Mail callback." }));
       const state = crypto.randomUUID();
@@ -137,16 +147,12 @@ routes.get("/callback", (c) =>
           new HTTPException(400, { message: "Could not finish sign-in. Try again." }),
         );
       const tokens = yield* attempt(() => response.json());
-      const { id_token: token } = yield* evaluate(() =>
-        z.object({ id_token: z.string() }).parse(tokens),
-      );
+      const { id_token: token } = yield* readToken(tokens);
       const jwks = yield* attempt(() =>
         auth.handler(new Request(`${c.env.BETTER_AUTH_URL}/v1/auth/jwks`)),
       );
       const rawKeys = yield* attempt(() => jwks.json());
-      const keys = yield* evaluate(() =>
-        z.object({ keys: z.array(z.looseObject({ kty: z.string() })) }).parse(rawKeys),
-      );
+      const keys = yield* readKeys(rawKeys);
       const { payload } = yield* attempt(() =>
         jwtVerify(token, createLocalJWKSet(keys), {
           issuer: `${c.env.BETTER_AUTH_URL}/v1/auth`,

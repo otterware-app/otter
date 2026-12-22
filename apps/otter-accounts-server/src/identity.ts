@@ -1,6 +1,6 @@
 /** Browser sign-in and account management for the shared Otter identity. */
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/shared/effects";
+import { attempt } from "@otter/shared/effects";
 import { eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { html } from "hono/html";
@@ -12,7 +12,7 @@ import { identityApps } from "./schema.ts";
 import { appIcon, icon, page } from "./page.ts";
 import type { App } from "./env.ts";
 import {
-  browserBody,
+  readBrowserBody,
   continueLogout,
   endSession,
   logoutDestination,
@@ -567,7 +567,7 @@ const deleteAccount = Effect.fnUntraced(function* (c: Context<App>) {
     );
   }
   const body = yield* attempt(() => c.req.json<unknown>());
-  if ((yield* evaluate(() => browserBody.parse(body))).confirmation !== "DELETE")
+  if ((yield* readBrowserBody(body)).confirmation !== "DELETE")
     return yield* Effect.fail(new HTTPException(400, { message: "Type DELETE to confirm." }));
   const linked = yield* attempt(() =>
     c.var.db.query.identityApps.findMany({

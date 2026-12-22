@@ -1,6 +1,7 @@
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { IdentitySession, MailIdentity as MailIdentityRpc } from "@otter/contracts/identity";
 import { getAuthStateVerificationIdentifier } from "better-auth";
@@ -15,7 +16,8 @@ import { favicon } from "./page.ts";
 import { verification } from "./schema.ts";
 import { openDb } from "./store.ts";
 import {
-  browserBody,
+  readBrowserBody,
+  readAdditionalData,
   configuredHosts,
   continueLogout,
   endSession,
@@ -103,6 +105,8 @@ const signOutOfMailHost = Effect.fnUntraced(function* (c: Context<App>, url: URL
   return continueLogout(c, next, destination);
 });
 
+const readState = S.decodeUnknownOption(S.Struct({ otterAccounts: S.optional(S.Unknown) }));
+
 const returnToHostWithStateCookie = Effect.fnUntraced(function* (c: Context<App>, url: URL) {
   const identifier = url.searchParams.get("state");
   if (identifier === null) return undefined;
@@ -112,14 +116,9 @@ const returnToHostWithStateCookie = Effect.fnUntraced(function* (c: Context<App>
     }),
   );
   const isPending = state && state.expiresAt.getTime() > Date.now();
-  if (
-    isPending &&
-    (yield* evaluate(
-      () =>
-        z.object({ otterAccounts: z.unknown().optional() }).safeParse(JSON.parse(state.value)).data
-          ?.otterAccounts,
-    )) === true
-  )
+  if (!isPending) return;
+  const raw = yield* evaluate(() => JSON.parse(state.value));
+  if (Option.getOrUndefined(readState(raw))?.otterAccounts === true)
     return c.redirect(`${c.env.BETTER_AUTH_URL}${url.pathname}${url.search}`);
 });
 
@@ -134,7 +133,7 @@ const socialSignIn = Effect.fnUntraced(function* (
   const isSocial = pathname === SIGN_IN || pathname === LINK;
   if (c.req.method !== "POST" || !isSocial) return undefined;
   const raw = yield* attempt(() => c.req.json<unknown>());
-  const body = yield* evaluate(() => browserBody.parse(raw));
+  const body = yield* readBrowserBody(raw);
   const startsInBrowser = pathname === SIGN_IN && !body.idToken;
   if (legacy && startsInBrowser)
     return yield* attempt(async () =>
@@ -149,7 +148,7 @@ const socialSignIn = Effect.fnUntraced(function* (
       ),
     );
   const additionalData = {
-    ...browserBody.safeParse(body.additionalData).data,
+    ...Option.getOrUndefined(readAdditionalData(body.additionalData)),
     otterAccounts: !legacy,
   };
   return yield* attempt(() =>
