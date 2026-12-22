@@ -466,6 +466,7 @@ const runSchedule = Effect.fn("Mail.runSchedule")(function* (
   if (entry.kind === "send") {
     const { mail, provider } = yield* atomic(
       Effect.gen(function* () {
+        yield* evaluate(owner.assertActive);
         const row = yield* readMail(
           (yield* (yield* getDb)`SELECT payload FROM mail_schedule WHERE id = ${entry.id}`)[0],
         );
@@ -522,7 +523,13 @@ const tick = Effect.gen(function* () {
     const account = yield* getAccount(item.accountId);
     if (!owner.current() || !mailEnabled(item.accountId)) continue;
     if (!account) {
-      yield* removeAccountSchedules(item.accountId);
+      yield* atomic(
+        Effect.suspend(() =>
+          owner.current() && mailEnabled(item.accountId)
+            ? removeAccountSchedules(item.accountId)
+            : Effect.void,
+        ),
+      );
       continue;
     }
     const claimed = yield* atomic(

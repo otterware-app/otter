@@ -11,8 +11,7 @@ import {
   readIds,
   readDetail,
   type MessageRow,
-  isLabel,
-  jsonList,
+  labelsJson,
   SUMMARY_COLUMNS,
   rowToSummary,
   rowToThreadSummary,
@@ -22,7 +21,7 @@ import {
 const readSubject = S.decodeUnknownEffect(S.Array(S.Struct({ subject: S.String })));
 const readSender = S.decodeUnknownEffect(S.Array(S.Struct({ fromEmail: S.String })));
 const readCopyLabels = S.decodeUnknownEffect(
-  S.Array(S.Struct({ id: S.String, labelIds: jsonList, own: jsonList })),
+  S.Array(S.Struct({ id: S.String, labelIds: labelsJson, own: labelsJson })),
 );
 const readRecipients = S.decodeUnknownEffect(
   S.Array(S.Struct({ toField: S.String, cc: S.NullOr(S.String) })),
@@ -44,7 +43,7 @@ function copyRank(row: MessageRow, alias: string | undefined): number {
     !!alias && (row.deliveredTo?.includes(`<${alias}>`) || row.fromEmail.toLowerCase() === alias)
       ? 0
       : 2;
-  return own + (row.labelIds.filter(isLabel).includes("DRAFT") ? 1 : 0);
+  return own + (row.labelIds.includes("DRAFT") ? 1 : 0);
 }
 
 /** Each message once, unread while any copy is; actions still take every copy (`getCopies`). */
@@ -71,9 +70,9 @@ export const getThreadForReading = Effect.fnUntraced(function* (
   });
 });
 
-const folderOf = (labelIds: readonly unknown[]): string =>
+const folderOf = (labelIds: readonly string[]): string =>
   labelIds
-    .filter(isLabel)
+
     .filter((id) => !["UNREAD", "STARRED", "IMPORTANT"].includes(id) && !id.startsWith("category:"))
     .sort()
     .join();

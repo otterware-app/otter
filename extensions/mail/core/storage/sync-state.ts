@@ -2,10 +2,10 @@ import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { setKv } from "@otter/runtime/connections/state";
 import { getDb, atomic, updatingThreads } from "./database.ts";
-import { readIds, readCount, isLabel, jsonList } from "./rows.ts";
+import { readIds, readCount, labelsJson } from "./rows.ts";
 
 const readMessageLabels = S.decodeUnknownEffect(
-  S.Array(S.Struct({ id: S.String, labelIds: jsonList })),
+  S.Array(S.Struct({ id: S.String, labelIds: labelsJson })),
 );
 const readDates = S.decodeUnknownEffect(S.Array(S.Struct({ id: S.String, date: S.Number })));
 const readSyncState = S.decodeUnknownEffect(
@@ -38,7 +38,7 @@ export const getAllMessageLabels = Effect.fnUntraced(function* (accountId: strin
   const rows = yield* readMessageLabels(
     yield* sql`SELECT id, labelIds FROM messages WHERE accountId = ${accountId}`,
   );
-  return new Map(rows.map((r) => [r.id, r.labelIds.filter(isLabel)]));
+  return new Map(rows.map((r) => [r.id, r.labelIds]));
 });
 
 export const getMessageDates = Effect.fnUntraced(function* (accountId: string, ids: string[]) {

@@ -4,7 +4,7 @@ import { getDb, atomic } from "./database.ts";
 import { type LabelCounts, addCounts, moveCounts } from "./counts.ts";
 import { refreshThreads } from "./thread-index.ts";
 import { recordDeleted } from "./deletions.ts";
-import { readLabelState, isLabel } from "./rows.ts";
+import { readLabelState } from "./rows.ts";
 
 export type HistoryOp =
   | { kind: "labelsAdded" | "labelsRemoved"; id: string; labelIds: string[] }
@@ -31,7 +31,7 @@ export const applyHistoryChanges = Effect.fnUntraced(function* (
       const [row] = yield* readLabelState(
         yield* sql`SELECT labelIds, unread FROM messages WHERE accountId = ${accountId} AND id = ${id}`,
       );
-      const labels = row ? new Set(row.labelIds.filter(isLabel)) : null;
+      const labels = row ? new Set(row.labelIds) : null;
       if (counted && row && labels) addCounts(counts, labels, row.unread === 1, -1);
       if (labels) prior.set(id, new Set(labels));
       current.set(id, labels);

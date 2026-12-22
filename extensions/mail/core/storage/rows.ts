@@ -1,18 +1,25 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
+import * as G from "effect/SchemaGetter";
 import type { MessageSummary, MessageDetail } from "@otter/contracts/mail-model";
 
 export const SUMMARY_COLUMNS =
   "m.accountId, m.id, m.threadId, m.fromName, m.fromEmail, m.toField, m.cc, m.subject, m.snippet, m.date, m.unread, m.starred, m.hasAttachments, m.labelIds";
 
-export const jsonList = S.fromJsonString(S.Array(S.Unknown)).pipe(
+const jsonList = S.fromJsonString(S.Array(S.Unknown)).pipe(
   S.catchDecoding(() => Effect.succeed(Option.some([]))),
+);
+export const labelsJson = jsonList.pipe(
+  S.decodeTo(S.mutable(S.Array(S.String)), {
+    decode: G.transform((items) => items.filter((id): id is string => typeof id === "string")),
+    encode: G.passthroughSubtype(),
+  }),
 );
 export const readIds = S.decodeUnknownEffect(S.Array(S.Struct({ id: S.String })));
 export const readCount = S.decodeUnknownEffect(S.Array(S.Struct({ n: S.Number })));
 export const readLabelState = S.decodeUnknownEffect(
-  S.Array(S.Struct({ labelIds: jsonList, unread: S.Number })),
+  S.Array(S.Struct({ labelIds: labelsJson, unread: S.Number })),
 );
 export const readTotals = S.decodeUnknownEffect(
   S.Array(S.Struct({ total: S.Number, unread: S.Number })),
@@ -30,7 +37,7 @@ const summary = S.Struct({
   unread: S.Number,
   starred: S.Number,
   hasAttachments: S.Number,
-  labelIds: jsonList,
+  labelIds: labelsJson,
   cc: S.NullOr(S.String),
 });
 const copy = S.Struct({
@@ -70,7 +77,6 @@ const isSender = S.is(S.Struct({ name: S.String, email: S.String }));
 const isAttachment = S.is(
   S.Struct({ id: S.String, filename: S.String, mimeType: S.String, size: S.Finite }),
 );
-export const isLabel = S.is(S.String);
 
 export function rowToSummary(row: typeof summary.Type): MessageSummary {
   return {
@@ -86,7 +92,7 @@ export function rowToSummary(row: typeof summary.Type): MessageSummary {
     date: row.date,
     unread: row.unread === 1,
     starred: row.starred === 1,
-    labelIds: row.labelIds.filter(isLabel),
+    labelIds: row.labelIds,
     hasAttachments: row.hasAttachments === 1,
   };
 }
