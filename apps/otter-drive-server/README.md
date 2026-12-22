@@ -252,8 +252,9 @@ Register the local callback in its local OAuth client. Do not add localhost or w
 to the production client. `src/server/identity.test.ts` tests the real auth library and migrations
 against SQLite and a local mock OIDC issuer, including device login and API keys.
 
-Merging to `main` releases Drive. Cloudflare Workers Builds is connected to
-this repository (`otterware-app/otter`): for every push to `main` it builds, applies pending D1 migrations,
+A release ships Drive ([the servers](../../docs/runbook.md#the-servers)), never a merge. Cloudflare
+Workers Builds is connected to this repository (`otterware-app/otter`): when a release moves the
+`deployed` branch, it builds, applies pending D1 migrations,
 then deploys the Worker (it reports as the `Workers Builds: otterware` check on each
 commit). If a migration fails, nothing is deployed and the live Worker keeps serving.
 Pull request builds only upload preview versions; they never migrate.
@@ -261,7 +262,7 @@ Pull request builds only upload preview versions; they never migrate.
 Its settings live in the Cloudflare dashboard under Workers → otterware → Settings → Build:
 
 - Build command: `pnpm --filter @otter/otter-drive-server build`
-- Deploy command (`main`): `pnpm --filter @otter/otter-drive-server db:migrate:remote && pnpm --dir apps/otter-drive-server exec wrangler deploy`
+- Deploy command (`deployed`): `pnpm --filter @otter/otter-drive-server db:migrate:remote && pnpm --dir apps/otter-drive-server exec wrangler deploy`
 - Version command (other branches): `pnpm --dir apps/otter-drive-server exec wrangler versions upload`
 - Root directory: `/`
 - API token: `collab build token`, which includes **Account → D1 → Edit** for migrations.
@@ -319,13 +320,13 @@ isn't set), bound to the bucket's row. Credentials are never returned.
 
 Artifact agents receive only Otter Drive device tokens or scoped API keys. They must not have Cloudflare API tokens, R2 credentials, production deployment credentials, or unreviewed access to the protected deployment branch.
 
-Production deployment runs from Cloudflare Workers Builds on the protected `main` branch.
+Production deployment runs from Cloudflare Workers Builds on the `deployed` branch, which only the Release workflow moves.
 
 ## Production trust boundary
 
 Artifact agents receive only Otter Drive device tokens or scoped API keys. They must not have Cloudflare API tokens, R2 credentials, production deployment credentials, or unreviewed access to the protected deployment branch.
 
-Production deployment runs from Cloudflare Workers Builds on the protected `main` branch.
+Production deployment runs from Cloudflare Workers Builds on the `deployed` branch, which only the Release workflow moves.
 
 ## Legacy hosts and clients
 

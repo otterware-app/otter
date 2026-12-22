@@ -130,15 +130,14 @@ plays Google and signs the ID and push tokens.
 
 ## Deploying
 
-Cloudflare Workers Builds deploys on every push to `main` that touches `apps/otter-server/`,
-`packages/contracts/` or `pnpm-lock.yaml` (trigger "Deploy relay from main" on the
-`otter-mail-relay` Worker): it installs the workspace from the repo root and runs
+It goes out with a release, never on merge ([the servers](../../docs/runbook.md#the-servers)): the
+release moves the `deployed` branch, and Cloudflare Workers Builds deploys that (trigger "Deploy relay" on
+the `otter-mail-relay` Worker): it installs the workspace from the repo root and runs
 `pnpm --filter @otter/otter-server run deploy`, which bundles the Worker into `dist/` with Sentry debug
-IDs injected, applies D1 migrations and deploys that bundle. The Relay source maps workflow
-builds the same bundle (the same debug IDs) and uploads its maps to Sentry, so the relay's
-stack traces show our TypeScript. Builds and
-logs are in the Cloudflare dashboard (Workers → otter-mail-relay → Deployments) and on the
-commit's checks. `apps/otter-web-server/` deploys the same way ("Deploy site from main").
+IDs injected, applies D1 migrations and deploys that bundle. The release builds the same bundle (the
+same debug IDs) and uploads its maps to Sentry, so the relay's stack traces show our TypeScript.
+Builds and logs are in the Cloudflare dashboard (Workers → otter-mail-relay → Deployments) and on the
+commit's checks.
 
 The Relay smoke test workflow checks production every 6 hours (and on demand): it signs in with a
 real Google ID token, links the address, publishes a notification to the real topic, waits for it

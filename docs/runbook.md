@@ -4,16 +4,14 @@ How each part of Otter gets from `main` to people, what to check, and what to do
 breaks. The details behind each step are in `docs/release.md`, `apps/otter-server/README.md` and
 `apps/otter-mail-mobile/README.md`.
 
-| Part            | Ships                                 | You do                 |
-| --------------- | ------------------------------------- | ---------------------- |
-| Relay           | on merge to `main`                    | nothing                |
-| Accounts        | on merge to `main`                    | nothing                |
-| Drive           | on merge to `main`                    | nothing                |
-| Website         | on merge to `main`                    | nothing                |
-| Drive CLI       | version bump on `main`                | bump `package.json`    |
-| Mac, Linux, web | every 6h + on demand, when it changed | promote a nightly      |
-| Otter Mail      | every 6h + on demand, when it changed | TestFlight / App Store |
-| Otter Agents    | every 6h + on demand, when it changed | TestFlight             |
+| Part                                            | Ships                                  | You do                 |
+| ----------------------------------------------- | -------------------------------------- | ---------------------- |
+| The servers: relay, accounts, Drive, Accounting | every 6h + on demand, when one changed | nothing                |
+| Website                                         | on merge to `main`                     | nothing                |
+| Drive CLI                                       | version bump on `main`                 | bump `package.json`    |
+| Mac, Linux, web                                 | every 6h + on demand, when it changed  | promote a nightly      |
+| Otter Mail                                      | every 6h + on demand, when it changed  | TestFlight / App Store |
+| Otter Agents                                    | every 6h + on demand, when it changed  | TestFlight             |
 
 ## One Release workflow
 
@@ -27,36 +25,37 @@ run's summary; only those apps' jobs run (and a run with nothing new is a ~10s n
 | anything but the iPhone apps, `apps/otter-drive-server`, `apps/otter-drive-cli`, `apps/website`, `apps/otter-server`, `apps/otter-accounts-server`, `skills`, `docs`, `changelog`, `.github`, `.agents` | Mac, Linux and web      |
 | `apps/otter-mail-mobile` and what it bundles                                                                                                                                                            | Otter Mail for iPhone   |
 | `apps/otter-agents-mobile` and its shared packages                                                                                                                                                      | Otter Agents for iPhone |
+| a server, or a package one is built from                                                                                                                                                                | The servers             |
 
 Run it by hand (Actions → **Release** → Run workflow, or `gh workflow run release.yml`) and it
 ships whatever `main` has that an app's last release doesn't: the way to finish a release that
 failed, or was cancelled. Its inputs, when you want something else:
 
 - `channel=stable`: promote the latest nightly of the Mac, Linux and web app.
-- `apps`: `desktop`, `iphone`, `agents` or `all` release those now, whatever changed.
+- `apps`: `desktop`, `iphone`, `agents`, `servers` or `all` release those now, whatever changed.
 - `bump` (`patch`, `minor`, `major`) and `version` (an exact one): the iPhone apps' version;
   `version` is also a stable release's.
 
-## Relay
+## The servers
 
-Cloudflare Workers Builds deploys `apps/otter-server` (https://relay.otterware.app) on every
-push to `main` that touches it. The relay's database and secrets stay with the existing
-workers. The old mail site redirects to `.app`;
-the old relay still serves installed apps. See [domain migration](domain-migration.md) for
-the Google and GitHub settings that go with these URLs. D1 migrations run before deployment.
+A merge to `main` changes nothing for anyone. The relay, the accounts server, Drive and Accounting
+go out with a release: its job "Deploy the servers" runs after the checks and before anything that
+talks to them ships, so no app gets ahead of its servers. There is one of each, shared by nightly
+and stable: stable installs get a server change with the nightly, so servers keep working with older apps.
+A stable release deploys none, since a nightly already did.
 
-- **Check:** the commit's checks on GitHub ("Workers Builds: …"), or Cloudflare → Workers →
-  the worker → Deployments. The relay smoke test (Actions → Relay smoke test) runs every 6 hours;
+- **How:** the job moves the `deployed` branch to the release's commit. Cloudflare Workers Builds
+  deploys that branch (all four Workers, D1 migrations first) with credentials that stay in
+  Cloudflare. Once all four run it, the job moves the `servers-live` tag, which the next release compares with.
+  Never push to `deployed` by hand.
+- **Now, on their own** (an urgent fix): `gh workflow run release.yml -f apps=servers`.
+- **When one fails:** nothing that needs it ships, and the next release tries again. Its log is in
+  the commit's checks ("Workers Builds: …"). Retry it in Cloudflare, then rerun the job, or merge a fix.
+- **Check:** Cloudflare → Workers → the worker → Deployments. The relay smoke test (Actions → Relay smoke test) runs every 6 hours;
   run it by hand after a risky relay change.
 - **Roll back:** Cloudflare → the worker → Deployments → pick the last good one → Rollback. Then
   revert on `main` so the next deploy doesn't bring it back. Migrations don't roll back: fix
   forward.
-
-## Accounting server
-
-Cloudflare Workers Builds deploys `apps/otter-accounting-server` (https://accounting.otterware.app)
-on every push to `main` that touches it, `packages/ledger`, `packages/contracts` or the lockfile.
-D1 migrations run before deployment. Check and roll back as the relay; its README has what it runs on.
 
 ## Mac, Linux and web app
 
@@ -188,7 +187,7 @@ See [verified background notifications](#verified-background-notifications) for 
 Before merging a notification-service change, confirm the dedicated
 `NOTIFICATION_CREDENTIAL_SECRET` and separate Outlook notification app ID/secret are configured
 on `otter-mail-relay`. Use `pnpm dlx cf@latest auth whoami` first; `cf` and Wrangler have separate
-logins. Preserve the existing Workers Builds deployment script: it applies D1 migrations on merge,
+logins. Preserve the existing Workers Builds deployment script: it applies D1 migrations first,
 including the notification credential/authorization tables and the NotificationMailbox DO binding.
 See [provider configuration](../apps/otter-server/README.md#provider-grant-configuration).
 

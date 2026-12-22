@@ -106,7 +106,8 @@ binding and selects the local identity implementation. Production always uses Ac
    deploy Drive. Migration 0006 replaces organization tables; the old Worker cannot serve
    that schema. Preserve both apps' existing auth and content-signing secrets.
 5. Verify canonical IDs, ownership, counts, login, CLI credentials, key scope and membership
-   revocation. Merge the tested commits and verify Workers Builds deployed those commits.
+   revocation. Merge the tested commits, release the servers and verify Workers Builds deployed
+   those commits.
 
 The Mail changes are additive and can be rolled back independently after Drive is no longer
 using the issuer. Drive rollback requires coordinating the old Worker with the old schema;

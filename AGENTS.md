@@ -242,9 +242,10 @@ setting usually needs no new package. Read [architecture](docs/architecture.md) 
   says `Fixes <SHORT-ID>` in its commit or PR, so Sentry resolves it with the release.
 - Usage analytics: anonymous and opt-in, to PostHog, only through `@otter/client`'s `track()`
   (docs/analytics.md).
-- Deploys: Cloudflare Workers Builds deploys `apps/otter-server`, `apps/otter-accounts-server`, `apps/otter-drive-server`, `apps/otter-accounting-server` (D1
-  migrations then deploy) and `apps/website` on pushes to `main` that touch them; the Release
-  workflow deploys `apps/otter-web-server/` with each release (below); `.github/workflows/publish-otterdrive-cli.yml`
+- Deploys: the four servers (`apps/otter-server`, `apps/otter-accounts-server`, `apps/otter-drive-server`,
+  `apps/otter-accounting-server`) and `apps/otter-web-server/` go out with a release (below), never on
+  merge. Nightly and stable share the servers, so a server must keep working with older apps. Cloudflare
+  Workers Builds deploys `apps/website` on pushes to `main` that touch it; `.github/workflows/publish-otterdrive-cli.yml`
   publishes `apps/otter-drive-cli` (`otterdrive`) to npm when its version bumps. GitHub Actions
   smoke-tests the relay every 6 hours (keyless Google Cloud access).
 
@@ -328,6 +329,9 @@ One workflow, Release, ships every app: it runs every 6 hours (UTC) and on deman
 one release. The desktop app (Mac and Linux) and the web app have stable and nightly channels.
 The iPhone apps release separately, each with its own version:
 
+- The servers ship first, with whichever nightly or iPhone release finds them changed: the job moves the
+  `deployed` branch, which Cloudflare deploys (D1 migrations, then the Worker). Alone, for an urgent
+  fix: `apps=servers`. A stable release deploys none.
 - Mac, Linux and web ship a nightly for changes to their workspace inputs. The release
   planner follows manifests and source dependencies. Phone-only screens and independent
   [gateway releases](docs/gateway-companions.md) stay out of app nightlies.

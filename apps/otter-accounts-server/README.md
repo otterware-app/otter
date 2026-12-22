@@ -25,9 +25,9 @@ To see the pages locally, put `BETTER_AUTH_URL=http://localhost:8787` and any
 
 `wrangler.jsonc` owns the Worker, custom domain, D1 binding and private Mail service
 binding. SQL migrations live in `migrations/`; apply them before deploying.
-`pnpm run deploy` (in `apps/otter-accounts-server`) applies them and deploys. Pushes to `main` that touch
-`apps/otter-accounts-server/` run typechecking and the integration tests in Cloudflare Workers Builds,
-then apply migrations and deploy.
+`pnpm run deploy` (in `apps/otter-accounts-server`) applies them and deploys. A release
+does it for production ([the servers](../../docs/runbook.md#the-servers)): Cloudflare Workers Builds runs
+typechecking and the integration tests, then applies migrations and deploys.
 Production requires `BETTER_AUTH_SECRET`, `GOOGLE_AUTH_CLIENT_SECRET` (the current
 Otterware Web client), and the original `GOOGLE_WEB_CLIENT_SECRET` for compatibility.
 `MICROSOFT_CLIENT_SECRET` and `RESEND_API_KEY` turn on Microsoft and email sign-in
