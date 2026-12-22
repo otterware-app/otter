@@ -202,12 +202,20 @@ export function accountsAndCategories(store: Store) {
   const seed = Effect.fnUntraced(function* (kind: WorkspaceKind): LedgerResult<void> {
     if (yield* meta("seeded")) return;
 
-    for (const top of DEFAULT_CATEGORIES[kind]) {
+    const sql = yield* SqlClient;
+    const categories = DEFAULT_CATEGORIES[kind].flatMap(({ name, kind, children }) => {
       const id = newId();
-      yield* applyCategory(id, { parentId: null, name: top.name, kind: top.kind, archived: false });
-      for (const name of top.children ?? [])
-        yield* applyCategory(newId(), { parentId: id, name, kind: top.kind, archived: false });
-    }
+      return [
+        { id, parent: null, name, kind },
+        ...(children ?? []).map((name) => ({ id: newId(), parent: id, name, kind })),
+      ];
+    });
+    yield* sql`INSERT INTO ledger_categories (id, parent_id, name, kind, archived, position)
+      SELECT value ->> 'id', value ->> 'parent', value ->> 'name', value ->> 'kind', 0,
+        (SELECT COALESCE(MAX(position), 0) FROM ledger_categories) + key + 1
+      FROM json_each(${JSON.stringify(categories)}) WHERE true ORDER BY key
+      ON CONFLICT (id) DO UPDATE SET parent_id = excluded.parent_id, name = excluded.name,
+        kind = excluded.kind, archived = excluded.archived, removed = 0`;
     yield* setMeta("seeded", "1");
   });
 

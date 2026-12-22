@@ -23,4 +23,4 @@ export { openLedger } from "./ledger.ts";
 export type { Ledger } from "./ledger.ts";
 export { LedgerError, fingerprint } from "./store.ts";
 export type { Changed, FeedAccess, LedgerOptions } from "./store.ts";
-export { migrate } from "./sql.ts";
+export { migrate, migrateWith } from "./sql.ts";

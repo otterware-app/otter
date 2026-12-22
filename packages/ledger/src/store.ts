@@ -414,12 +414,15 @@ export function openStore(options: LedgerOptions = {}) {
   const applyLayer = Effect.fnUntraced(function* (
     id: string,
     patch: Partial<LayerState>,
+    held?: { layer: LayerState; line: Rows.Detail },
   ): LedgerResult<void> {
     const sql = yield* SqlClient;
-    const current = yield* layerState(id);
+    const current = held?.layer ?? (yield* layerState(id));
     if (!current) return yield* conflict("The entry is gone.");
     const next = { ...current, ...patch };
-    yield* sql`UPDATE ledger_layer SET merchant = ${next.merchant}, category_id = ${next.categoryId}, note = ${next.note}, tags = ${JSON.stringify(next.tags)}, paired_with = ${next.pairedWith}, rule_id = ${next.ruleId}, proof_mark = ${next.proofMark}, tab_id = ${next.tabId ?? null} WHERE line_id = ${id}`;
+    const line = held?.line ?? (yield* lineRow(id));
+    if (!line) return yield* conflict("The entry is gone.");
+    yield* sql`UPDATE ledger_layer SET search = ${searchFor(line, next)}, merchant = ${next.merchant}, category_id = ${next.categoryId}, note = ${next.note}, tags = ${JSON.stringify(next.tags)}, paired_with = ${next.pairedWith}, rule_id = ${next.ruleId}, proof_mark = ${next.proofMark}, tab_id = ${next.tabId ?? null} WHERE line_id = ${id}`;
     if (patch.proofIds) {
       yield* sql`DELETE FROM ledger_proof_links WHERE line_id = ${id}`;
       for (const proof of patch.proofIds)
@@ -430,7 +433,6 @@ export function openStore(options: LedgerOptions = {}) {
       for (const [position, split] of patch.splits.entries())
         yield* sql`INSERT INTO ledger_splits (line_id, position, category_id, amount_minor, note) VALUES (${id}, ${position}, ${split.categoryId}, ${split.amountMinor}, ${split.note})`;
     }
-    yield* refreshSearch(id);
   });
 
   const searchText = (
@@ -451,21 +453,34 @@ export function openStore(options: LedgerOptions = {}) {
         .join(" "),
     );
 
+  const searchFor = (
+    line: Pick<Rows.Line, "description" | "counterparty" | "counterparty_account" | "reference">,
+    layer: LayerState,
+  ) =>
+    searchText(
+      {
+        description: line.description,
+        counterparty: line.counterparty,
+        counterpartyAccount: line.counterparty_account,
+        reference: line.reference,
+      },
+      layer,
+    );
+
   const refreshSearch = Effect.fnUntraced(function* (id: string): LedgerResult<void> {
     const sql = yield* SqlClient;
     const row = yield* lineRow(id);
     const layer = yield* layerState(id);
     if (!row || !layer) return;
-    yield* sql`UPDATE ledger_layer SET search = ${searchText(
-      {
-        description: row.description,
-        counterparty: row.counterparty,
-        counterpartyAccount: row.counterparty_account,
-        reference: row.reference,
-      },
-      layer,
-    )} WHERE line_id = ${id}`;
+    yield* sql`UPDATE ledger_layer SET search = ${searchFor(row, layer)} WHERE line_id = ${id}`;
   });
+
+  function selectLayer(
+    layer: Record<string, LayerState[keyof LayerState]>,
+    keys: readonly string[] = Object.keys(layer),
+  ) {
+    return Object.fromEntries(keys.map((k) => [k, layer[k]]));
+  }
 
   const read = Effect.fnUntraced(function* (
     kind: Kind,
@@ -478,8 +493,8 @@ export function openStore(options: LedgerOptions = {}) {
     if (kind === "import") return yield* importState(target);
     const part = kinds[kind];
     if (part) return yield* part.state(target);
-    const layer: Record<string, LayerState[keyof LayerState]> | null = yield* layerState(target);
-    return layer && Object.fromEntries((keys ?? Object.keys(layer)).map((k) => [k, layer[k]]));
+    const layer = yield* layerState(target);
+    return layer && selectLayer(layer, keys);
   });
 
   const apply = Effect.fnUntraced(function* (
@@ -495,9 +510,9 @@ export function openStore(options: LedgerOptions = {}) {
     else yield* applyLayer(target, Snapshots.layer(state));
   });
 
-  const insertLine = Effect.fnUntraced(function* (
-    line: Line & {
-      id: string;
+  const insertLines = Effect.fnUntraced(function* (
+    lines: readonly (Line & { id: string })[],
+    batch: {
       accountId: string;
       currency: string;
       source: Entry["source"];
@@ -507,11 +522,29 @@ export function openStore(options: LedgerOptions = {}) {
     layer: Pick<LayerState, "categoryId" | "note">,
   ): LedgerResult<void> {
     const sql = yield* SqlClient;
-    yield* sql`INSERT INTO ledger_lines (id, account_id, booked_on, value_on, amount_minor, currency,
-         description, counterparty, counterparty_account, reference, external_id, source,
-         import_id, key, fingerprint, raw)
-       VALUES (${line.id}, ${line.accountId}, ${line.bookedOn}, ${line.valueOn}, ${line.amountMinor}, ${line.currency}, ${line.description}, ${line.counterparty}, ${line.counterpartyAccount}, ${line.reference}, ${line.externalId}, ${line.source}, ${line.importId}, ${line.key}, ${fingerprint(line)}, ${line.raw ? JSON.stringify(line.raw) : null})`;
-    yield* sql`INSERT INTO ledger_layer (line_id, category_id, note, search) VALUES (${line.id}, ${layer.categoryId}, ${layer.note}, ${searchText(line, { merchant: null, note: layer.note, tags: [] })})`;
+    // Keep statement order (and therefore seq) while binding a whole group as one value.
+    for (const group of chunks(lines, 100)) {
+      const facts = group.map((line) => ({
+        ...line,
+        fingerprint: fingerprint(line),
+        raw: line.raw ? JSON.stringify(line.raw) : null,
+      }));
+      yield* sql`INSERT INTO ledger_lines (id, account_id, booked_on, value_on, amount_minor, currency,
+          description, counterparty, counterparty_account, reference, external_id, source,
+          import_id, key, fingerprint, raw)
+        SELECT value ->> 'id', ${batch.accountId}, value ->> 'bookedOn', value ->> 'valueOn',
+          value ->> 'amountMinor', ${batch.currency}, value ->> 'description', value ->> 'counterparty',
+          value ->> 'counterpartyAccount', value ->> 'reference', value ->> 'externalId', ${batch.source},
+          ${batch.importId}, ${batch.key}, value ->> 'fingerprint', value ->> 'raw'
+        FROM json_each(${JSON.stringify(facts)}) ORDER BY key`;
+      const layers = group.map((line) => ({
+        id: line.id,
+        search: searchText(line, { merchant: null, note: layer.note, tags: [] }),
+      }));
+      yield* sql`INSERT INTO ledger_layer (line_id, category_id, note, search)
+        SELECT value ->> 'id', ${layer.categoryId}, ${layer.note}, value ->> 'search'
+        FROM json_each(${JSON.stringify(layers)}) ORDER BY key`;
+    }
   });
 
   return {
@@ -535,8 +568,9 @@ export function openStore(options: LedgerOptions = {}) {
     searchText,
     refreshSearch,
     read,
+    selectLayer,
     apply,
-    insertLine,
+    insertLines,
   };
 }
 

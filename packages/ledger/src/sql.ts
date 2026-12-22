@@ -194,24 +194,28 @@ const MIGRATIONS: readonly (readonly string[])[] = [
   ],
 ];
 
+type Migration = Effect.Effect<void, SqlError, SqlClient>;
+
 /**
  * Brings the database to this code's schema. Each Durable Object does it when it next wakes, so
  * a migration only adds: an object still on the last schema must keep working until then.
  */
-export const migrate = Effect.gen(function* () {
+export const migrateWith = Effect.fnUntraced(function* (atomic: (step: Migration) => Migration) {
   const sql = yield* SqlClient;
   yield* sql`CREATE TABLE IF NOT EXISTS ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
   const at = Number(
     values(yield* sql`SELECT value FROM ledger_meta WHERE key = 'schema'`)[0]?.value ?? 0,
   );
   for (let version = at; version < MIGRATIONS.length; version++)
-    yield* sql.withTransaction(
+    yield* atomic(
       Effect.gen(function* () {
         for (const statement of MIGRATIONS[version]!) yield* sql.unsafe(statement);
         yield* setMeta("schema", String(version + 1));
       }),
     );
 });
+
+export const migrate = migrateWith(transaction);
 
 export const meta = Effect.fnUntraced(function* (key: string) {
   const sql = yield* SqlClient;

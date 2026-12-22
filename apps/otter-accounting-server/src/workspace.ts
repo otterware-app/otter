@@ -17,7 +17,7 @@ import {
   type BankHost,
   type BankProvider,
   type LedgerRequest,
-  migrate,
+  migrateWith,
   type StoredBankApplication,
 } from "@otter/ledger";
 
@@ -85,13 +85,28 @@ export class WorkspaceLedger extends DurableObject<Env> {
     super(ctx, env);
     const { storage } = ctx;
     this.runtime = ManagedRuntime.make(SqliteClient.layer({ storage }));
-    void ctx.blockConcurrencyWhile(() => this.run(migrate));
+    // Keep each schema version atomic without eight async storage commits on a fresh object.
+    const migrations = migrateWith((step) =>
+      Effect.try({
+        try: () =>
+          storage.transactionSync(() =>
+            this.runtime.runSync(Effect.withTracerEnabled(step, false)),
+          ),
+        catch: (cause) => {
+          if (isSqlError(cause)) return cause;
+          throw cause;
+        },
+      }),
+    );
+    void ctx.blockConcurrencyWhile(() => this.run(migrations));
     this.bank = bankHost(env);
   }
 
   private run<A, E>(effect: Effect.Effect<A, E, SqlClient>) {
     return this.runtime.runPromise(
       effect.pipe(
+        // Bulk changes run thousands of statements. The object has no span exporter.
+        Effect.withTracerEnabled(false),
         Effect.mapError((error) => {
           if (!isSqlError(error)) return error;
           console.error(error.reason.cause);

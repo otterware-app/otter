@@ -15,7 +15,7 @@ export function transferFunctions(core: Core) {
     change,
     accountState,
     lineState,
-    insertLine,
+    insertLines,
     toEntries,
     entriesById,
     entryRow,
@@ -130,20 +130,24 @@ export function transferFunctions(core: Core) {
       (record) =>
         Effect.gen(function* () {
           const id = newId();
-          yield* insertLine(
+          yield* insertLines(
+            [
+              {
+                id,
+                bookedOn: entry.bookedOn,
+                valueOn: null,
+                amountMinor: -entry.amountMinor,
+                description: `${entry.amountMinor < 0 ? "From" : "To"} ${from.name}`,
+                counterparty: null,
+                counterpartyAccount: null,
+                reference: null,
+                externalId: null,
+                raw: null,
+              },
+            ],
             {
-              id,
               accountId,
               currency: to.currency,
-              bookedOn: entry.bookedOn,
-              valueOn: null,
-              amountMinor: -entry.amountMinor,
-              description: `${entry.amountMinor < 0 ? "From" : "To"} ${from.name}`,
-              counterparty: null,
-              counterpartyAccount: null,
-              reference: null,
-              externalId: null,
-              raw: null,
               source: "manual",
               importId: null,
               key: null,

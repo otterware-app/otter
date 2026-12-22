@@ -52,8 +52,17 @@ export function entryChanges(
   { entryRow, singleEntry }: EntryQueries,
   { runRules }: Rules,
 ) {
-  const { change, newId, insertLine, lineRow, lineState, applyLine, layerState, applyLayer, read } =
-    store;
+  const {
+    change,
+    newId,
+    insertLines,
+    lineRow,
+    lineState,
+    applyLine,
+    layerState,
+    applyLayer,
+    read,
+  } = store;
 
   const createEntry = Effect.fnUntraced(function* (
     actor: Actor,
@@ -70,20 +79,24 @@ export function entryChanges(
       (record) =>
         Effect.gen(function* () {
           const id = newId();
-          yield* insertLine(
+          yield* insertLines(
+            [
+              {
+                id,
+                bookedOn: input.bookedOn,
+                valueOn: null,
+                amountMinor: input.amountMinor,
+                description: input.description,
+                counterparty: input.counterparty,
+                counterpartyAccount: null,
+                reference: null,
+                externalId: null,
+                raw: null,
+              },
+            ],
             {
-              id,
               accountId: input.accountId,
               currency,
-              bookedOn: input.bookedOn,
-              valueOn: null,
-              amountMinor: input.amountMinor,
-              description: input.description,
-              counterparty: input.counterparty,
-              counterpartyAccount: null,
-              reference: null,
-              externalId: null,
-              raw: null,
               source: "manual",
               importId: null,
               key: input.key,
@@ -216,10 +229,11 @@ export function entryChanges(
         Effect.gen(function* () {
           let changed = 0;
           for (const id of ids) {
-            yield* entryRow(id);
-            const before = yield* read("layer", id, keys);
+            const line = yield* entryRow(id);
+            const layer = (yield* layerState(id))!;
+            const before = store.selectLayer(layer, keys);
             if (same(before, patch)) continue;
-            yield* applyLayer(id, patch);
+            yield* applyLayer(id, patch, { line, layer });
             yield* record("layer", id, before, patch);
             changed++;
           }

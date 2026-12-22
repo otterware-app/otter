@@ -32,7 +32,7 @@ export function importFunctions(
   { usable }: AccountsAndCategories,
   { runRules }: Rules,
 ) {
-  const { now, newId, change, insertLine, importState } = store;
+  const { now, newId, change, insertLines, importState } = store;
 
   /** Which of a statement's lines the ledger holds already. `named`: those it held without the bank's id for them. */
   const compare = Effect.fnUntraced(function* (accountId: string, lines: readonly Line[]) {
@@ -135,21 +135,13 @@ export function importFunctions(
       (record, batch) =>
         Effect.gen(function* () {
           yield* learnBankIds();
-          for (const [i, line] of input.lines.entries()) {
-            if (preview.lines[i] !== "new") continue;
-            yield* insertLine(
-              {
-                ...line,
-                id: newId(),
-                accountId: input.accountId,
-                currency,
-                source: "import",
-                importId: id,
-                key: null,
-              },
-              { categoryId: null, note: "" },
-            );
-          }
+          yield* insertLines(
+            input.lines
+              .filter((_, i) => preview.lines[i] === "new")
+              .map((line) => ({ ...line, id: newId() })),
+            { accountId: input.accountId, currency, source: "import", importId: id, key: null },
+            { categoryId: null, note: "" },
+          );
           yield* sql`INSERT INTO ledger_imports (id, account_id, name, format, key, added, duplicates, batch) VALUES (${id}, ${input.accountId}, ${input.name}, ${input.format}, ${input.key}, ${preview.new}, ${preview.duplicates}, ${batch})`;
           yield* record("import", id, null, yield* importState(id));
           yield* runRules(record, { importId: id });
