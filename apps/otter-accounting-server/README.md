@@ -4,9 +4,8 @@ https://accounting.otterware.app, a Cloudflare Worker: Otter Accounting's API. I
 and no sign-in of its own. The Accounting plugin in Otter (`extensions/otter-accounting`) is its
 client; the API's schemas are in `packages/contracts/src/accounting.ts`.
 
-Cloudflare Workers Builds deploys it on pushes to `main` that touch it, `packages/ledger`,
-`packages/contracts` or the lockfile ("Deploy Accounting from main": D1 migrations, then the
-Worker).
+It goes out with a release ([the servers](../../docs/runbook.md#the-servers)): D1 migrations, then the
+Worker.
 
 ## How it is laid out
 

@@ -16,8 +16,12 @@ import {
   type App,
 } from "./release-plan.ts";
 
-const release = (apps: string, files: readonly string[] | null, channel = "nightly") =>
+const everything = (apps: string, files: readonly string[] | null, channel = "nightly") =>
   plan({ channel: channel as "nightly" | "stable", apps, changed: () => files });
+const release = (...args: Parameters<typeof everything>) => {
+  const { servers: _, ...apps } = everything(...args);
+  return apps;
+};
 
 test("the pre-install filters cover the workspace sources each app imports", () => {
   const root = path.dirname(import.meta.dirname);
@@ -240,13 +244,7 @@ test("CI follows shared dependencies through each workspace, including the bundl
   );
 });
 
-test("the source-map workflow covers every relay input, including Mail's IMAP entry point", () => {
-  const workflow = fs.readFileSync(
-    path.join(import.meta.dirname, "../.github/workflows/relay-sourcemaps.yml"),
-    "utf8",
-  );
-  const paths = [...workflow.matchAll(/^      - (\S+)$/gm)].map(([, entry]) => entry);
-  assert.deepEqual(paths.sort(), RELAY_INPUTS.map((p) => (p.endsWith("/") ? p + "**" : p)).sort());
+test("CI follows every relay input, including Mail's IMAP entry point", () => {
   for (const file of [
     "extensions/mail/package.json",
     "extensions/mail/core/protocols/common.ts",
@@ -256,6 +254,92 @@ test("the source-map workflow covers every relay input, including Mail's IMAP en
     assert.ok(ciPlan([file]).relay, file);
   assert.equal(ciPlan(["extensions/mail/ui/message-reader.tsx"]).relay, false);
   assert.equal(ciPlan(["packages/core/src/core.ts"]).relay, false);
+});
+
+test("the servers ship before any app that may need them, and never with stable", () => {
+  for (const file of [
+    ...RELAY_INPUTS.map((input) => (input.endsWith("/") ? `${input}src/a.ts` : input)),
+    "apps/otter-accounts-server/migrations/0009.sql",
+    "apps/otter-drive-server/src/server/http.ts",
+    "apps/otter-accounting-server/wrangler.jsonc",
+    "packages/ledger/src/store.ts",
+    "packages/contracts/src/drive.ts",
+    "packages/ui/src/components/button.tsx",
+    "pnpm-lock.yaml",
+  ])
+    assert.equal(everything("auto", [file]).servers, true, file);
+  for (const file of [
+    "extensions/mail/ui/reader.tsx",
+    "apps/otter-desktop/src/main.ts",
+    "apps/otter-server/README.md",
+    "docs/runbook.md",
+  ])
+    assert.equal(everything("auto", [file]).servers, false, file);
+  const drive = ["apps/otter-drive-server/src/server/http.ts"];
+  for (const apps of ["desktop", "iphone", "agents"])
+    assert.equal(everything(apps, drive).servers, true, apps);
+  assert.equal(everything("desktop", []).servers, false);
+  assert.deepEqual(everything("servers", []), {
+    desktop: false,
+    iphone: false,
+    agents: false,
+    servers: true,
+  });
+  assert.equal(everything("auto", null, "stable").servers, false);
+});
+
+test("servers are compared with what they all run", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "otter-servers-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: tmp, encoding: "utf8", stdio: "pipe" }).trim();
+  const commit = (file: string) => {
+    fs.mkdirSync(path.join(tmp, path.dirname(file)), { recursive: true });
+    fs.appendFileSync(path.join(tmp, file), "x");
+    git("add", ".");
+    git("-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", file);
+  };
+  try {
+    git("init", "-b", "main");
+    commit("apps/otter-server/src/a.ts");
+    assert.equal(unreleased("servers", tmp), null);
+    git("tag", "servers-live");
+    assert.deepEqual(unreleased("servers", tmp), []);
+    commit("packages/ledger/src/b.ts");
+    assert.deepEqual(unreleased("servers", tmp), ["packages/ledger/src/b.ts"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("jobs that ship to people wait for the servers", () => {
+  const workflow = fs.readFileSync(
+    path.join(import.meta.dirname, "../.github/workflows/release.yml"),
+    "utf8",
+  );
+  const jobs = new Map(
+    [...workflow.matchAll(/^ {2}([\w-]+):\n((?: {4}.*\n|\n)+)/gm)].map(([, name, body]) => [
+      name,
+      body,
+    ]),
+  );
+  const waits = (name: string): boolean => {
+    const body = jobs.get(name)!;
+    const needs = /^ {4}needs: \[(.+)\]$/m.exec(body)?.[1].split(", ") ?? [];
+    assert.match(body, /!cancelled\(\)/, `${name} is skipped when the servers are`);
+    if (needs.includes("servers"))
+      return body.includes("outputs.servers != 'true' || needs.servers.result == 'success'");
+    return needs.some((need) => need !== "plan" && waits(need));
+  };
+  for (const name of [
+    "release",
+    "deploy_web_nightly",
+    "deploy_web",
+    "iphone",
+    "iphone-update",
+    "agents",
+    "agents-update",
+  ])
+    assert.ok(jobs.has(name) && waits(name), name);
 });
 
 test("what no app is built from ships nothing", () => {
@@ -284,12 +368,17 @@ test("what no app is built from ships nothing", () => {
 });
 
 test("with nothing to compare with, an app ships", () => {
-  assert.deepEqual(release("auto", null), { desktop: true, iphone: true, agents: true });
+  assert.deepEqual(release("auto", null), {
+    desktop: true,
+    iphone: true,
+    agents: true,
+  });
   const neverReleased = (app: App) => (app === "agents" ? null : []);
   assert.deepEqual(plan({ channel: "nightly", apps: "auto", changed: neverReleased }), {
     desktop: false,
     iphone: false,
     agents: true,
+    servers: false,
   });
 });
 
@@ -341,8 +430,14 @@ test("unreleased checks stop at both native build tags and OTA update tags", () 
     git(["add", rel]);
     git(["commit", "-m", msg]);
   };
-  const runPlan = () =>
-    plan({ channel: "nightly", apps: "auto", changed: (app) => unreleased(app, tmp) });
+  const runPlan = () => {
+    const { servers: _, ...apps } = plan({
+      channel: "nightly",
+      apps: "auto",
+      changed: (app) => unreleased(app, tmp),
+    });
+    return apps;
+  };
 
   try {
     git(["init", "-b", "main"]);

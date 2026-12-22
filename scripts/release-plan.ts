@@ -7,13 +7,14 @@ import { parseArgs } from "node:util";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
 
-export const APPS = ["desktop", "iphone", "agents"] as const;
+export const APPS = ["desktop", "iphone", "agents", "servers"] as const;
 export type App = (typeof APPS)[number];
 
 const NAMES: Record<App, string> = {
   desktop: "Mac, Linux and web",
   iphone: "Otter Mail for iPhone",
   agents: "Otter Agents for iPhone",
+  servers: "The servers",
 };
 
 // Both the release planner and CI run before installation. Read workspace links without
@@ -143,6 +144,7 @@ const within = (file: string, paths: readonly string[]) =>
 export function ships(app: App, files: readonly string[]): boolean {
   return files.some((file) => {
     if (README.test(file) || GATEWAY.test(file) || within(file, RELEASE_EXCLUDES)) return false;
+    if (app === "servers") return within(file, SERVERS);
     if (app !== "desktop") return within(file, PHONES[app]) || within(file, PHONE_BUILD);
     if (/^extensions\/[^/]+\/mobile\//.test(file)) return false;
     return !/^(?:apps|packages|extensions)\//.test(file) || within(file, DESKTOP);
@@ -150,7 +152,6 @@ export function ships(app: App, files: readonly string[]): boolean {
 }
 
 // The relay imports the Mail package's IMAP entry point and its shared protocol helpers.
-// The source-map workflow's path filters are checked against this set in release-plan.test.ts.
 export const RELAY_INPUTS = [
   ...inputs(["@otter/otter-server", "@otter/runtime"], "relay"),
   "extensions/mail/package.json",
@@ -160,6 +161,15 @@ export const RELAY_INPUTS = [
   "pnpm-workspace.yaml",
   "patches/",
   "tsconfig.base.json",
+];
+
+const SERVERS = [
+  ...RELAY_INPUTS,
+  ...inputs([
+    "@otter/otter-accounts-server",
+    "@otter/otter-drive-server",
+    "@otter/otter-accounting-server",
+  ]),
 ];
 
 export function ciPlan(files: readonly string[] | null) {
@@ -234,7 +244,8 @@ export function plan(request: Request): Record<App, boolean> {
     if (apps !== "auto" && apps !== "desktop") {
       throw new Error(`A stable release is the ${NAMES.desktop} app's; drop apps=${apps}.`);
     }
-    return { desktop: true, iphone: false, agents: false };
+    // It ships a commit a nightly already shipped, servers included.
+    return { desktop: true, iphone: false, agents: false, servers: false };
   }
   if (request.version && apps !== "iphone" && apps !== "agents") {
     throw new Error(
@@ -247,12 +258,19 @@ export function plan(request: Request): Record<App, boolean> {
     const files = request.changed(app);
     return files === null || ships(app, files);
   };
-  return { desktop: chosen("desktop"), iphone: chosen("iphone"), agents: chosen("agents") };
+  // An app never ships ahead of the servers it talks to, whichever was asked for.
+  const servers = request.changed("servers");
+  return {
+    desktop: chosen("desktop"),
+    iphone: chosen("iphone"),
+    agents: chosen("agents"),
+    servers: chosen("servers") || servers === null || ships("servers", servers),
+  };
 }
 
 const lines = (text: string) => text.split("\n").filter(Boolean);
 
-export const TAGS: Record<App, readonly string[]> = {
+export const TAGS: Record<Exclude<App, "servers">, readonly string[]> = {
   desktop: ["v*-nightly.*"],
   iphone: ["ios-v*", "ios-update-*"],
   agents: ["ios-agents-v*", "ios-agents-update-*"],
@@ -276,6 +294,10 @@ export function unreleasedLogArgs(patterns: readonly string[]): string[] {
 export function unreleased(app: App, cwd = repoRoot): string[] | null {
   const exec = (args: readonly string[]) =>
     NodeChildProcess.execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  if (app === "servers") {
+    if (!exec(["tag", "--list", "servers-live"])) return null;
+    return lines(exec(["diff", "--name-only", "--no-renames", "servers-live", "HEAD"]));
+  }
   const hasTag = TAGS[app].some(
     (pattern) => lines(exec(["tag", "--list", pattern, "--merged", "HEAD"])).length > 0,
   );

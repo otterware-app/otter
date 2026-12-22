@@ -98,7 +98,7 @@ environment for `pnpm dev:mobile:mail`, `pnpm dev:mobile:agents`). A local relay
 2. Source maps, so stacks show our TypeScript: an auth token (scope `project:releases`) as
    `SENTRY_AUTH_TOKEN`, and the org slug as `SENTRY_ORG`:
    - GitHub: secret `SENTRY_AUTH_TOKEN`, variable `SENTRY_ORG` (the Release workflow).
-   - The relay's: the Relay source maps workflow, with the same two (see apps/otter-server's README).
+   - The relay's: the Release workflow's servers job, with the same two (see apps/otter-server's README).
    - The web app's deploy (`apps/otter-web-server/scripts/build.ts`, in the Release workflow) uses the same two;
      `scripts/upload-sourcemaps.ts` skips the upload without them.
    - The iPhone apps' source maps and dSYMs (`otter-mail-ios`, `otter-agents-ios`): the Release
@@ -119,7 +119,7 @@ environment for `pnpm dev:mobile:mail`, `pnpm dev:mobile:agents`). A local relay
    associate later IDs with that fix too. Use issue URLs to discuss reports that need
    more evidence. Check each issue's activity after release to confirm what changed.
 
-   Relay events use `otter-mail-relay@<Cloudflare version ID>`. The Relay source maps
+   Relay events use `otter-mail-relay@<Cloudflare version ID>`. The Release
    workflow uploads symbols without attaching commits to that release. For a Relay fix,
    verify the affected Worker's deployment and the original failure path before resolving
    the issue manually in Sentry.

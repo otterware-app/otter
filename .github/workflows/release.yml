@@ -27,6 +27,7 @@ on:
           - desktop
           - iphone
           - agents
+          - servers
           - all
       bump:
         description: "iPhone apps: version bump from the app's latest release"
@@ -62,6 +63,7 @@ jobs:
       desktop: ${{ steps.apps.outputs.desktop }}
       iphone: ${{ steps.apps.outputs.iphone }}
       agents: ${{ steps.apps.outputs.agents }}
+      servers: ${{ steps.apps.outputs.servers }}
       ref: ${{ steps.source.outputs.ref }}
       channel: ${{ steps.source.outputs.channel }}
       version: ${{ steps.meta.outputs.version }}
@@ -142,7 +144,7 @@ jobs:
   quality:
     name: Checks
     needs: [plan]
-    if: needs.plan.outputs.desktop == 'true'
+    if: needs.plan.outputs.desktop == 'true' || needs.plan.outputs.servers == 'true'
     concurrency:
       group: release-${{ needs.plan.outputs.channel }}-quality
       cancel-in-progress: ${{ needs.plan.outputs.channel == 'nightly' }}
@@ -151,6 +153,45 @@ jobs:
       ref: ${{ needs.plan.outputs.ref }}
       fresh: ${{ needs.plan.outputs.channel == 'stable' }}
       mobile_licenses: ${{ needs.plan.outputs.channel == 'stable' || needs.plan.outputs.iphone == 'true' || needs.plan.outputs.agents == 'true' }}
+
+  # Cloudflare deploys the `deployed` branch: its credentials stay there, and only this job moves it.
+  # What depends on this job says `!cancelled()`: a skipped job otherwise skips all that follows it.
+  servers:
+    name: Deploy the servers
+    needs: [plan, quality]
+    if: needs.plan.outputs.servers == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    concurrency:
+      group: deploy-servers
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      checks: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0
+
+      - name: Setup
+        uses: ./.github/actions/setup
+
+      - name: Upload the relay's source maps
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+        run: |
+          pnpm --filter @otter/otter-server run build
+          pnpm --filter @otter/otter-server exec sentry-cli sourcemaps upload --org "$SENTRY_ORG" --project otter-mail-relay dist
+
+      - name: Deploy, and wait for all four
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ needs.plan.outputs.ref }}
+        run: bash .github/scripts/deploy-servers.sh "$REF"
 
   build_mac:
     name: Build macOS (Apple Silicon)
@@ -306,7 +347,11 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: [plan, quality, build_mac, build_linux]
+    needs: [plan, quality, servers, build_mac, build_linux]
+    if: >-
+      ${{ !cancelled() && (needs.plan.outputs.servers != 'true' || needs.servers.result == 'success')
+      && needs.quality.result == 'success' && needs.build_mac.result == 'success'
+      && needs.build_linux.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -355,6 +400,7 @@ jobs:
   sentry_release:
     name: Sentry release
     needs: [plan, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: true
@@ -380,8 +426,10 @@ jobs:
 
   deploy_web_nightly:
     name: Deploy the web app (nightly)
-    needs: [plan, quality]
-    if: needs.plan.outputs.prerelease == 'true'
+    needs: [plan, quality, servers]
+    if: >-
+      ${{ !cancelled() && (needs.plan.outputs.servers != 'true' || needs.servers.result == 'success')
+      && needs.quality.result == 'success' && needs.plan.outputs.prerelease == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -422,7 +470,7 @@ jobs:
   deploy_web:
     name: Deploy the web app
     needs: [plan, release]
-    if: needs.plan.outputs.prerelease == 'false'
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.plan.outputs.prerelease == 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -433,7 +481,7 @@ jobs:
   finalize:
     name: Bump package versions on main
     needs: [plan, release]
-    if: needs.plan.outputs.prerelease == 'false'
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.plan.outputs.prerelease == 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -474,7 +522,7 @@ jobs:
   iphone:
     name: Otter Mail for iPhone
     needs: [plan, iphone-plan]
-    if: needs.iphone-plan.outputs.mode == 'build'
+    if: ${{ !cancelled() && needs.iphone-plan.outputs.mode == 'build' }}
     runs-on: xcode-27
     timeout-minutes: 45
     concurrency:
@@ -704,8 +752,10 @@ jobs:
 
   iphone-plan:
     name: Otter Mail, build or update
-    needs: [plan]
-    if: needs.plan.outputs.iphone == 'true'
+    needs: [plan, servers]
+    if: >-
+      ${{ !cancelled() && (needs.plan.outputs.servers != 'true' || needs.servers.result == 'success')
+      && needs.plan.outputs.iphone == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -729,7 +779,7 @@ jobs:
   iphone-update:
     name: Otter Mail update
     needs: [iphone-plan]
-    if: needs.iphone-plan.outputs.mode == 'update'
+    if: ${{ !cancelled() && needs.iphone-plan.outputs.mode == 'update' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -801,8 +851,10 @@ jobs:
 
   agents-plan:
     name: Otter Agents, build or update
-    needs: [plan]
-    if: needs.plan.outputs.agents == 'true'
+    needs: [plan, servers]
+    if: >-
+      ${{ !cancelled() && (needs.plan.outputs.servers != 'true' || needs.servers.result == 'success')
+      && needs.plan.outputs.agents == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -815,7 +867,7 @@ jobs:
   agents-update:
     name: Otter Agents update
     needs: [agents-plan]
-    if: needs.agents-plan.outputs.mode == 'update'
+    if: ${{ !cancelled() && needs.agents-plan.outputs.mode == 'update' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -842,7 +894,7 @@ jobs:
   agents:
     name: Otter Agents for iPhone
     needs: [plan, agents-plan]
-    if: needs.agents-plan.outputs.mode == 'build'
+    if: ${{ !cancelled() && needs.agents-plan.outputs.mode == 'build' }}
     runs-on: xcode-27
     timeout-minutes: 45
     concurrency:
