@@ -116,6 +116,26 @@ export function shownFolders(
     .sort((a, b) => byName(a.name, b.name) * (f.sort === "za" ? -1 : 1));
 }
 
+export function folderAt(list: DriveFolder[], location: string): DriveFolder | null {
+  return (
+    list.find((folder) => folder.id === location) ??
+    list.find((folder) => folder.kind === "personal") ??
+    list.find((folder) => folder.parentId === null) ??
+    null
+  );
+}
+
+export function trailTo(list: DriveFolder[], folder: DriveFolder): DriveFolder[] {
+  const byId = new Map(list.map((f) => [f.id, f]));
+  const trail = [folder];
+  while (trail.length < 50) {
+    const parent = byId.get(trail[0]!.parentId ?? "");
+    if (!parent) break;
+    trail.unshift(parent);
+  }
+  return trail;
+}
+
 export function topOf(list: DriveFolder[], folder: DriveFolder): DriveFolder {
   const byId = new Map(list.map((f) => [f.id, f]));
   let current = folder;

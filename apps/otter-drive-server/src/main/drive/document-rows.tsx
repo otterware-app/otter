@@ -167,6 +167,53 @@ export function FolderRow({
   );
 }
 
+function documentDetails(artifact: Artifact, sharedBy: SharedBy | undefined) {
+  const version = artifact.currentVersion?.number ?? 1;
+  const sharedRole = artifact.role === "viewer" ? "Can view" : "Can edit";
+  return [
+    KIND_META[documentKind(artifact)].one,
+    version > 1 ? `v${version}` : null,
+    artifact.shared && !sharedBy ? "Shared" : null,
+    sharedBy ? sharedRole : null,
+    artifact.archivedAt ? "Archived" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function DocumentSummary({
+  artifact,
+  sharedBy,
+}: {
+  artifact: Artifact;
+  sharedBy: SharedBy | undefined;
+}) {
+  const summary = sharedBy ? sharedByLabel(sharedBy) : artifact.description;
+  return (
+    <>
+      <span
+        className={cn(
+          "truncate text-[13px] leading-snug",
+          summary ? "text-muted-foreground" : "text-muted-foreground/60",
+        )}
+      >
+        {summary || artifact.currentVersion?.entryPath || artifact.slug}
+      </span>
+      <span className="flex min-w-0 items-center gap-1 truncate text-2xs text-muted-foreground/75">
+        {artifact.shared && !sharedBy ? (
+          <UsersIcon aria-hidden className="size-3 shrink-0" />
+        ) : null}
+        <span className="truncate">{documentDetails(artifact, sharedBy)}</span>
+      </span>
+    </>
+  );
+}
+
+function rowTone(selected: boolean, menuOpen: boolean) {
+  if (selected) return "bg-sidebar-row-active";
+  return menuOpen ? "bg-sidebar-row-hover" : "group-hover/row:bg-sidebar-row-hover";
+}
+
 export function DocumentRow({
   entry,
   selected,
@@ -180,16 +227,7 @@ export function DocumentRow({
 }) {
   const { artifact, folderSlug, folderId, sharedBy } = entry;
   const [menuOpen, setMenuOpen] = useState(false);
-  const kind = KIND_META[documentKind(artifact)].one;
-  const version = artifact.currentVersion?.number ?? 1;
   const href = `/${folderSlug}/a/${artifact.slug}`;
-  const details = [
-    kind,
-    version > 1 ? `v${version}` : null,
-    artifact.shared && !sharedBy ? "Shared" : null,
-    sharedBy ? (artifact.role === "viewer" ? "Can view" : "Can edit") : null,
-    artifact.archivedAt ? "Archived" : null,
-  ].filter(Boolean);
   const menu = <DocumentMenuItems artifact={artifact} folderId={folderId} href={href} />;
 
   return (
@@ -219,11 +257,7 @@ export function DocumentRow({
           className={cn(
             "group relative flex w-full gap-3 overflow-hidden rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring",
             compact ? "items-center py-1.5" : "items-start py-2.5",
-            selected
-              ? "bg-sidebar-row-active"
-              : menuOpen
-                ? "bg-sidebar-row-hover"
-                : "group-hover/row:bg-sidebar-row-hover",
+            rowTone(selected, menuOpen),
           )}
         >
           <DocumentThumb
@@ -251,28 +285,7 @@ export function DocumentRow({
                 {formatListDate(sharedBy?.at ?? artifact.updatedAt)}
               </span>
             </div>
-            {compact ? null : (
-              <>
-                <span
-                  className={cn(
-                    "truncate text-[13px] leading-snug",
-                    artifact.description || sharedBy
-                      ? "text-muted-foreground"
-                      : "text-muted-foreground/60",
-                  )}
-                >
-                  {sharedBy
-                    ? sharedByLabel(sharedBy)
-                    : artifact.description || artifact.currentVersion?.entryPath || artifact.slug}
-                </span>
-                <span className="flex min-w-0 items-center gap-1 truncate text-2xs text-muted-foreground/75">
-                  {artifact.shared && !sharedBy ? (
-                    <UsersIcon aria-hidden className="size-3 shrink-0" />
-                  ) : null}
-                  <span className="truncate">{details.join(" · ")}</span>
-                </span>
-              </>
-            )}
+            {compact ? null : <DocumentSummary artifact={artifact} sharedBy={sharedBy} />}
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent>{menu}</ContextMenuContent>

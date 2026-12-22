@@ -57,17 +57,7 @@ export function TaskBrowser({
       size="xl"
     >
       <div className="flex items-center gap-2">
-        <Choice
-          label="Task view"
-          value={view === "all" ? "" : view}
-          onChange={(v) => setView(v || "all")}
-          empty="All tasks"
-          options={[
-            { id: "today", name: "Today & overdue" },
-            { id: "upcoming", name: "Upcoming · 7 days" },
-            { id: "filter", name: "Search & filters" },
-          ]}
-        />
+        <ViewChoice view={view} onChange={setView} />
         {view === "all" ? (
           <Choice
             label="Todoist project"
@@ -97,62 +87,16 @@ export function TaskBrowser({
         </Button>
       </div>
       {view === "filter" ? (
-        <form
-          className="flex gap-2"
-          onKeyDown={(e) => e.stopPropagation()}
-          onSubmit={(e) => {
-            e.preventDefault();
-            setAppliedFilter(filterText.trim());
-          }}
-        >
-          <Input
-            aria-label="Todoist search or filter"
-            value={filterText}
-            onChange={(e) => setFilterText(e.target.value)}
-            maxLength={1024}
-            placeholder="search: proposal, or p1 & @work"
-          />
-          <Button type="submit" disabled={!filterText.trim()}>
-            Apply
-          </Button>
-        </form>
+        <FilterForm text={filterText} onText={setFilterText} onApply={setAppliedFilter} />
       ) : null}
-      {view === "filter" ? (
-        <p className="text-xs text-muted-foreground">
-          Use search: followed by words, or a{" "}
-          <a
-            className="underline"
-            href="https://todoist.com/help/articles/introduction-to-filters-V98wIH"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Todoist filter
-          </a>{" "}
-          such as today & p1. One filter at a time.
-        </p>
-      ) : null}
-      {status.isError ? (
-        <p role="alert">{readableError(status.error)}</p>
-      ) : !status.data ? (
-        <p>Loading Todoist…</p>
-      ) : !connected ? (
-        <ConnectTodoist onClose={onClose} />
-      ) : null}
+      <ConnectionState status={status} onClose={onClose} />
       {projects.isError ? <p role="alert">{readableError(projects.error)}</p> : null}
-      {tasks.isError ? (
-        <p role="alert">
-          {readableError(tasks.error)}{" "}
-          <button className="underline" onClick={() => void tasks.refetch()}>
-            Retry
-          </button>
-        </p>
-      ) : null}
-      {connected && tasks.isFetching && tasks.isPending ? <p>Loading tasks…</p> : null}
-      {scope && tasks.isSuccess && rows.length === 0 ? (
-        <p className="py-8 text-center text-muted-foreground">
-          No active tasks{scope.project ? " in this project" : ""}.
-        </p>
-      ) : null}
+      <TasksState
+        tasks={tasks}
+        connected={connected}
+        empty={scope !== null && rows.length === 0}
+        inProject={Boolean(scope?.project)}
+      />
       <ul className="divide-y divide-border">
         {rows.map((task) => (
           <TaskItem
@@ -175,6 +119,108 @@ export function TaskBrowser({
       ) : null}
     </Dialog>
   );
+}
+
+function ViewChoice({ view, onChange }: { view: string; onChange: (view: string) => void }) {
+  return (
+    <Choice
+      label="Task view"
+      value={view === "all" ? "" : view}
+      onChange={(v) => onChange(v || "all")}
+      empty="All tasks"
+      options={[
+        { id: "today", name: "Today & overdue" },
+        { id: "upcoming", name: "Upcoming · 7 days" },
+        { id: "filter", name: "Search & filters" },
+      ]}
+    />
+  );
+}
+
+function FilterForm({
+  text,
+  onText,
+  onApply,
+}: {
+  text: string;
+  onText: (text: string) => void;
+  onApply: (filter: string) => void;
+}) {
+  return (
+    <>
+      <form
+        className="flex gap-2"
+        onKeyDown={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          onApply(text.trim());
+        }}
+      >
+        <Input
+          aria-label="Todoist search or filter"
+          value={text}
+          onChange={(e) => onText(e.target.value)}
+          maxLength={1024}
+          placeholder="search: proposal, or p1 & @work"
+        />
+        <Button type="submit" disabled={!text.trim()}>
+          Apply
+        </Button>
+      </form>
+      <p className="text-xs text-muted-foreground">
+        Use search: followed by words, or a{" "}
+        <a
+          className="underline"
+          href="https://todoist.com/help/articles/introduction-to-filters-V98wIH"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Todoist filter
+        </a>{" "}
+        such as today & p1. One filter at a time.
+      </p>
+    </>
+  );
+}
+
+function ConnectionState({
+  status,
+  onClose,
+}: {
+  status: ReturnType<typeof useTodoistStatus>;
+  onClose: () => void;
+}) {
+  if (status.isError) return <p role="alert">{readableError(status.error)}</p>;
+  if (!status.data) return <p>Loading Todoist…</p>;
+  return status.data.connected ? null : <ConnectTodoist onClose={onClose} />;
+}
+
+function TasksState({
+  tasks,
+  connected,
+  empty,
+  inProject,
+}: {
+  tasks: ReturnType<typeof useTasks>;
+  connected: boolean;
+  empty: boolean;
+  inProject: boolean;
+}) {
+  if (tasks.isError)
+    return (
+      <p role="alert">
+        {readableError(tasks.error)}{" "}
+        <button className="underline" onClick={() => void tasks.refetch()}>
+          Retry
+        </button>
+      </p>
+    );
+  if (tasks.isPending) return connected && tasks.isFetching ? <p>Loading tasks…</p> : null;
+  return empty ? (
+    <p className="py-8 text-center text-muted-foreground">
+      No active tasks{inProject ? " in this project" : ""}.
+    </p>
+  ) : null;
 }
 
 function TaskItem({

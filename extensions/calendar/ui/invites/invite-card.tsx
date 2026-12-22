@@ -69,21 +69,14 @@ const DONE: Record<RsvpResponse, string> = {
   tentative: "You might go",
 };
 
-export function InviteCard({
-  accountId,
-  messageId,
-  onAnswered,
-}: {
-  accountId: string;
-  messageId: string;
-  /** Answered: the invitation goes to Trash, as Outlook does (its calendar keeps the event). */
-  onAnswered?: () => void;
-}) {
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function useInvitation(accountId: string, messageId: string, onAnswered?: () => void) {
   const qc = useQueryClient();
-  const { calendar } = useCapabilities(accountId);
+  const queryKey = inviteKey(accountId, messageId);
   const target = useDefaultCalendar();
   const query = useQuery({
-    queryKey: inviteKey(accountId, messageId),
+    queryKey,
     queryFn: () => invitesApi.getCalendarInvite(accountId, messageId),
     staleTime: 60_000,
   });
@@ -100,13 +93,13 @@ export function InviteCard({
     mutationFn: (response: RsvpResponse) =>
       invitesApi.respondToInvite(accountId, messageId, response),
     onMutate: async (response) => {
-      await qc.cancelQueries({ queryKey: inviteKey(accountId, messageId) });
-      const previous = qc.getQueryData<CalendarInvite | null>(inviteKey(accountId, messageId));
-      if (previous) qc.setQueryData(inviteKey(accountId, messageId), { ...previous, response });
+      await qc.cancelQueries({ queryKey });
+      const previous = qc.getQueryData<CalendarInvite | null>(queryKey);
+      if (previous) qc.setQueryData(queryKey, { ...previous, response });
       return { previous };
     },
     onSuccess: (next, response) => {
-      if (next) qc.setQueryData(inviteKey(accountId, messageId), next);
+      if (next) qc.setQueryData(queryKey, next);
       toast.success(DONE[response]);
       // Once the reader moved on, trashing through it would advance from where the user went.
       if (mounted.current) onAnswered?.();
@@ -116,23 +109,18 @@ export function InviteCard({
           .catch(() => toast.error("Couldn't move the invitation to Trash"));
     },
     onError: (error, _response, context) => {
-      if (context?.previous) qc.setQueryData(inviteKey(accountId, messageId), context.previous);
-      toast.error(
-        `Couldn't send your answer: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      if (context?.previous) qc.setQueryData(queryKey, context.previous);
+      toast.error(`Couldn't send your answer: ${errorText(error)}`);
     },
   });
 
   const add = useMutation({
     mutationFn: () => invitesApi.addInvite(accountId, messageId, target!),
     onSuccess: (next) => {
-      if (next) qc.setQueryData(inviteKey(accountId, messageId), next);
+      if (next) qc.setQueryData(queryKey, next);
       toast.success("Added to your calendar");
     },
-    onError: (error) =>
-      toast.error(
-        `Couldn't add it to your calendar: ${error instanceof Error ? error.message : String(error)}`,
-      ),
+    onError: (error) => toast.error(`Couldn't add it to your calendar: ${errorText(error)}`),
   });
 
   useEffect(() => {
@@ -147,10 +135,24 @@ export function InviteCard({
     };
   }, [messageId, respond, invite?.inCalendar]);
 
+  return { invite, respond, add: target ? add : null };
+}
+
+type Invitation = ReturnType<typeof useInvitation>;
+
+export function InviteCard({
+  accountId,
+  messageId,
+  onAnswered,
+}: {
+  accountId: string;
+  messageId: string;
+  /** Answered: the invitation goes to Trash, as Outlook does (its calendar keeps the event). */
+  onAnswered?: () => void;
+}) {
+  const { calendar } = useCapabilities(accountId);
+  const { invite, respond, add } = useInvitation(accountId, messageId, onAnswered);
   if (!invite || invite.reply || invite.superseded) return null;
-  const when = formatWhen(invite);
-  const was = invite.movedFrom ? formatWhen({ ...invite.movedFrom, allDay: invite.allDay }) : null;
-  const answered = invite.response !== "needsAction" ? invite.response : null;
 
   return (
     <div className="mb-4 flex flex-col gap-3 rounded-2xl border border-border/60 bg-card p-3">
@@ -158,33 +160,7 @@ export function InviteCard({
         <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent-surface">
           <CalendarIcon className="size-4 text-muted-foreground" aria-hidden />
         </span>
-        <div className="min-w-0 flex-1">
-          <div
-            className={cn(
-              "font-reading text-sm font-medium text-foreground",
-              invite.cancelled && "line-through",
-            )}
-          >
-            {invite.summary}
-          </div>
-          {when ? <div className="text-body text-muted-foreground">{when}</div> : null}
-          {was ? (
-            <div className="text-body text-muted-foreground">
-              Moved from <span className="line-through">{was}</span>
-            </div>
-          ) : null}
-          {invite.location ? (
-            <div className="flex min-w-0 items-center gap-1 text-body text-muted-foreground">
-              <MapPinIcon className="size-3 shrink-0" aria-hidden />
-              <span className="min-w-0 truncate">{invite.location}</span>
-            </div>
-          ) : null}
-          {invite.organizer ? (
-            <div className="text-body text-muted-foreground">
-              Organizer: {invite.organizer.name || invite.organizer.email}
-            </div>
-          ) : null}
-        </div>
+        <InviteDetails invite={invite} />
         {invite.htmlLink ? (
           <HintTooltip label="Open in calendar">
             <IconButton
@@ -196,43 +172,99 @@ export function InviteCard({
           </HintTooltip>
         ) : null}
       </div>
-      {invite.cancelled ? (
-        <div className="pl-13 text-sm text-muted-foreground">This event was cancelled.</div>
-      ) : invite.inCalendar ? (
-        <div className="flex flex-wrap items-center gap-2 pl-13">
-          <span className="text-sm text-muted-foreground">
-            {answered ? DONE[answered] : "Going?"}
-          </span>
-          <Rsvp
-            value={invite.response}
-            disabled={respond.isPending}
-            onChange={(response) => {
-              if (response !== invite.response) respond.mutate(response);
-            }}
-          />
-        </div>
-      ) : invite.added ? (
-        <div className="flex items-center gap-1.5 pl-13 text-sm text-muted-foreground">
-          <CheckIcon className="size-3.5" aria-hidden />
-          In your calendar
-        </div>
-      ) : calendar && !invite.calendarAccess ? (
-        <div className="pl-13 text-xs text-muted-foreground">
-          Re-add this account to answer from here.
-        </div>
-      ) : target && invite.start ? (
-        <div className="pl-13">
-          <Button
-            size="sm"
-            className="rounded-pill"
-            disabled={add.isPending}
-            onClick={() => add.mutate()}
-          >
-            <CalendarPlusIcon aria-hidden />
-            Add to calendar
-          </Button>
+      <InviteAnswer
+        invite={invite}
+        respond={respond}
+        add={add}
+        needsAccess={calendar && !invite.calendarAccess}
+      />
+    </div>
+  );
+}
+
+function InviteDetails({ invite }: { invite: CalendarInvite }) {
+  const { location, organizer, movedFrom, allDay } = invite;
+  const when = formatWhen(invite);
+  const was = movedFrom ? formatWhen({ ...movedFrom, allDay }) : null;
+  return (
+    <div className="min-w-0 flex-1">
+      <div
+        className={cn(
+          "font-reading text-sm font-medium text-foreground",
+          invite.cancelled && "line-through",
+        )}
+      >
+        {invite.summary}
+      </div>
+      {when ? <div className="text-body text-muted-foreground">{when}</div> : null}
+      {was ? (
+        <div className="text-body text-muted-foreground">
+          Moved from <span className="line-through">{was}</span>
         </div>
       ) : null}
+      {location ? (
+        <div className="flex min-w-0 items-center gap-1 text-body text-muted-foreground">
+          <MapPinIcon className="size-3 shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">{location}</span>
+        </div>
+      ) : null}
+      {organizer ? (
+        <div className="text-body text-muted-foreground">
+          Organizer: {organizer.name || organizer.email}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function InviteAnswer({
+  invite,
+  respond,
+  add,
+  needsAccess,
+}: Pick<Invitation, "respond" | "add"> & { invite: CalendarInvite; needsAccess: boolean }) {
+  if (invite.cancelled)
+    return <div className="pl-13 text-sm text-muted-foreground">This event was cancelled.</div>;
+  if (invite.inCalendar)
+    return (
+      <div className="flex flex-wrap items-center gap-2 pl-13">
+        <span className="text-sm text-muted-foreground">
+          {invite.response === "needsAction" ? "Going?" : DONE[invite.response]}
+        </span>
+        <Rsvp
+          value={invite.response}
+          disabled={respond.isPending}
+          onChange={(response) => {
+            if (response !== invite.response) respond.mutate(response);
+          }}
+        />
+      </div>
+    );
+  if (invite.added)
+    return (
+      <div className="flex items-center gap-1.5 pl-13 text-sm text-muted-foreground">
+        <CheckIcon className="size-3.5" aria-hidden />
+        In your calendar
+      </div>
+    );
+  if (needsAccess)
+    return (
+      <div className="pl-13 text-xs text-muted-foreground">
+        Re-add this account to answer from here.
+      </div>
+    );
+  if (!add || !invite.start) return null;
+  return (
+    <div className="pl-13">
+      <Button
+        size="sm"
+        className="rounded-pill"
+        disabled={add.isPending}
+        onClick={() => add.mutate()}
+      >
+        <CalendarPlusIcon aria-hidden />
+        Add to calendar
+      </Button>
     </div>
   );
 }

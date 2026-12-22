@@ -29,7 +29,7 @@ import {
   WandSparklesIcon,
 } from "lucide-react";
 import { type ComponentType, type ReactNode } from "react";
-import { type Account, type Workspace } from "../shared/api";
+import { type Account, type Feed, type Tab, type Workspace } from "../shared/api";
 import { FORECAST, NO_FILTERS, locationOf, type Filters } from "../shared/filters";
 import { useFeeds, useForecast, useTabs } from "../shared/hooks";
 import { formatMoney } from "../shared/money";
@@ -57,6 +57,24 @@ const WorkspaceMark = ({ workspace }: { workspace: Workspace }) => (
 
 const NEW_WORKSPACE = "__new__";
 
+const isWritable = (workspace: Workspace) => workspace.role !== "viewer";
+
+const Balances = ({ balances }: { balances: { currency: string; balanceMinor: number }[] }) =>
+  balances.map((b) => <span key={b.currency}>{formatMoney(b.balanceMinor, b.currency)}</span>);
+
+const Nothing = ({ children }: { children: ReactNode }) => (
+  <p className="px-2 py-2 text-body text-sidebar-muted-foreground">{children}</p>
+);
+
+const RunsShort = () => (
+  <TriangleAlertIcon aria-label="An account runs short" className="size-3 text-warning" />
+);
+
+function overallPlace(f: Filters): { tab?: string; row?: "everything" | "uncategorized" } {
+  if (f.tab) return { tab: f.tab };
+  return { row: f.category === "none" ? "uncategorized" : "everything" };
+}
+
 export function AccountingSidebar({ location, go }: WorkspaceProps) {
   const { workspaces, workspace, overview, account, forecast, signedOut } = usePlace(location);
   const feeds = useFeeds(workspace?.id);
@@ -65,17 +83,33 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
   const f = useFilters(workspace?.id);
   if (signedOut || !workspace) return <div className="flex min-h-0 min-w-0 flex-1 flex-col" />;
   const accounts = overview?.accounts ?? [];
-  const open = accounts.filter((a) => !a.archived);
-  const archived = accounts.filter((a) => a.archived);
-  const writable = workspace.role !== "viewer";
+  const writable = isWritable(workspace);
   const show = (accountId: string | null, patch: Partial<Filters> = {}) => {
     setFilters(workspace.id, { ...NO_FILTERS, sort: f.sort, ...patch });
     go({ location: locationOf(workspace.id, accountId) });
   };
-  const everything = account === null && !forecast && !f.tab && f.category !== "none";
-  const troubled = new Set(
-    (feeds.data ?? []).filter((feed) => feed.status !== "connected").map((feed) => feed.accountId),
-  );
+  const overall = account === null && !forecast ? overallPlace(f) : null;
+  const leftToDo = [
+    {
+      title: "Uncategorized",
+      icon: <CircleDashedIcon />,
+      count: overview?.uncategorized,
+      selected: overall?.row === "uncategorized",
+      onClick: () => show(null, { category: "none" }),
+    },
+    {
+      title: "Receipts to match",
+      icon: <PaperclipIcon />,
+      count: overview?.proofsToMatch,
+      onClick: () => openDialog({ type: "proofs", workspace }),
+    },
+    {
+      title: "Transfers to pair",
+      icon: <ArrowLeftRightIcon />,
+      count: writable && overview?.transfersToPair,
+      onClick: () => openDialog({ type: "transfers", workspace }),
+    },
+  ];
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -123,128 +157,38 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
         <PlaceRow
           icon={<BanknoteIcon />}
           title="All accounts"
-          selected={everything}
+          selected={overall?.row === "everything"}
           onClick={() => show(null)}
-          trailing={(overview?.balances ?? []).map((b) => (
-            <span key={b.currency}>{formatMoney(b.balanceMinor, b.currency)}</span>
-          ))}
+          trailing={<Balances balances={overview?.balances ?? []} />}
         />
-        {open.length ? (
+        {accounts.some((a) => !a.archived) ? (
           <PlaceRow
             icon={<CalendarClockIcon />}
             title="Forecast"
             selected={forecast}
             onClick={() => go({ location: locationOf(workspace.id, FORECAST) })}
-            trailing={
-              short ? (
-                <TriangleAlertIcon
-                  aria-label="An account runs short"
-                  className="size-3 text-warning"
-                />
-              ) : undefined
-            }
+            trailing={short ? <RunsShort /> : undefined}
           />
         ) : null}
-        {overview?.uncategorized ? (
-          <PlaceRow
-            icon={<CircleDashedIcon />}
-            title="Uncategorized"
-            selected={account === null && !forecast && !f.tab && f.category === "none"}
-            onClick={() => show(null, { category: "none" })}
-            trailing={<span>{overview.uncategorized}</span>}
-          />
-        ) : null}
-        {overview?.proofsToMatch ? (
-          <PlaceRow
-            icon={<PaperclipIcon />}
-            title="Receipts to match"
-            onClick={() => openDialog({ type: "proofs", workspace })}
-            trailing={<span>{overview.proofsToMatch}</span>}
-          />
-        ) : null}
-        {overview?.transfersToPair && writable ? (
-          <PlaceRow
-            icon={<ArrowLeftRightIcon />}
-            title="Transfers to pair"
-            onClick={() => openDialog({ type: "transfers", workspace })}
-            trailing={<span>{overview.transfersToPair}</span>}
-          />
-        ) : null}
-        <SidebarSection
-          title="Accounts"
-          action={
-            writable ? (
-              <SidebarSectionAction
-                label="New account"
-                onClick={() => openDialog({ type: "account", workspace })}
-              />
-            ) : undefined
-          }
-        >
-          {open.map((a) => (
-            <AccountRow
-              key={a.id}
-              account={a}
-              selected={a.id === account?.id}
-              troubled={troubled.has(a.id)}
-              onOpen={show}
-            />
+        {leftToDo
+          .filter(({ count }) => count)
+          .map(({ count, ...row }) => (
+            <PlaceRow key={row.title} {...row} trailing={<span>{count}</span>} />
           ))}
-          {open.length === 0 ? (
-            <p className="px-2 py-2 text-body text-sidebar-muted-foreground">No accounts yet.</p>
-          ) : null}
-        </SidebarSection>
-        {archived.length ? (
-          <SidebarSection title="Archived" defaultOpen={false}>
-            {archived.map((a) => (
-              <AccountRow
-                key={a.id}
-                account={a}
-                selected={a.id === account?.id}
-                troubled={false}
-                onOpen={show}
-              />
-            ))}
-          </SidebarSection>
-        ) : null}
+        <AccountSections
+          workspace={workspace}
+          accounts={accounts}
+          selected={account?.id}
+          feeds={feeds.data ?? []}
+          onOpen={show}
+        />
         {tabs.length || writable ? (
-          <SidebarSection
-            title="Money owed"
-            action={
-              writable ? (
-                <SidebarSectionAction
-                  label="Someone new"
-                  onClick={() => openDialog({ type: "tab", workspace })}
-                />
-              ) : undefined
-            }
-          >
-            {tabs.map((t) => (
-              <PlaceRow
-                key={t.id}
-                icon={<HandCoinsIcon />}
-                title={t.name}
-                selected={account === null && !forecast && f.tab === t.id}
-                onClick={() => show(null, { tab: t.id })}
-                trailing={
-                  t.archived ? (
-                    <span>Archived</span>
-                  ) : (
-                    t.balances
-                      .filter((b) => b.balanceMinor !== 0)
-                      .map((b) => (
-                        <span key={b.currency}>{formatMoney(b.balanceMinor, b.currency)}</span>
-                      ))
-                  )
-                }
-              />
-            ))}
-            {tabs.length === 0 ? (
-              <p className="px-2 py-2 text-body text-sidebar-muted-foreground">
-                Nobody owes, nothing owed.
-              </p>
-            ) : null}
-          </SidebarSection>
+          <OwedSection
+            workspace={workspace}
+            tabs={tabs}
+            selected={overall?.tab}
+            onOpen={(tab) => show(null, { tab })}
+          />
         ) : null}
         <SidebarSection title="Workspace">
           <PlaceRow
@@ -265,6 +209,109 @@ export function AccountingSidebar({ location, go }: WorkspaceProps) {
         </SidebarSection>
       </SidebarBody>
     </div>
+  );
+}
+
+function AccountSections({
+  workspace,
+  accounts,
+  selected,
+  feeds,
+  onOpen,
+}: {
+  workspace: Workspace;
+  accounts: Account[];
+  selected: string | undefined;
+  feeds: Feed[];
+  onOpen: (id: string) => void;
+}) {
+  const open = accounts.filter((a) => !a.archived);
+  const archived = accounts.filter((a) => a.archived);
+  const troubled = new Set(
+    feeds.filter((feed) => feed.status !== "connected").map((feed) => feed.accountId),
+  );
+  return (
+    <>
+      <SidebarSection
+        title="Accounts"
+        action={
+          isWritable(workspace) ? (
+            <SidebarSectionAction
+              label="New account"
+              onClick={() => openDialog({ type: "account", workspace })}
+            />
+          ) : undefined
+        }
+      >
+        {open.map((a) => (
+          <AccountRow
+            key={a.id}
+            account={a}
+            selected={a.id === selected}
+            troubled={troubled.has(a.id)}
+            onOpen={onOpen}
+          />
+        ))}
+        {open.length === 0 ? <Nothing>No accounts yet.</Nothing> : null}
+      </SidebarSection>
+      {archived.length ? (
+        <SidebarSection title="Archived" defaultOpen={false}>
+          {archived.map((a) => (
+            <AccountRow
+              key={a.id}
+              account={a}
+              selected={a.id === selected}
+              troubled={false}
+              onOpen={onOpen}
+            />
+          ))}
+        </SidebarSection>
+      ) : null}
+    </>
+  );
+}
+
+function OwedSection({
+  workspace,
+  tabs,
+  selected,
+  onOpen,
+}: {
+  workspace: Workspace;
+  tabs: Tab[];
+  selected: string | null | undefined;
+  onOpen: (id: string) => void;
+}) {
+  return (
+    <SidebarSection
+      title="Money owed"
+      action={
+        isWritable(workspace) ? (
+          <SidebarSectionAction
+            label="Someone new"
+            onClick={() => openDialog({ type: "tab", workspace })}
+          />
+        ) : undefined
+      }
+    >
+      {tabs.map((t) => (
+        <PlaceRow
+          key={t.id}
+          icon={<HandCoinsIcon />}
+          title={t.name}
+          selected={selected === t.id}
+          onClick={() => onOpen(t.id)}
+          trailing={
+            t.archived ? (
+              <span>Archived</span>
+            ) : (
+              <Balances balances={t.balances.filter((b) => b.balanceMinor !== 0)} />
+            )
+          }
+        />
+      ))}
+      {tabs.length === 0 ? <Nothing>Nobody owes, nothing owed.</Nothing> : null}
+    </SidebarSection>
   );
 }
 

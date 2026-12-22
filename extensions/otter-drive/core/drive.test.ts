@@ -3,7 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import * as XLSX from "@e965/xlsx";
 
 import { delimited, documentKind, emailPage, patchWorkbook, slugFor } from "./drive.ts";
-import { previewQuery } from "../shared/documents.ts";
+import type { DriveFolder } from "../shared/operations.ts";
+import { folderAt, previewQuery, trailTo } from "../shared/documents.ts";
 import { parseDelimited } from "../shared/table.ts";
 
 describe("slugFor", () => {
@@ -43,6 +44,15 @@ describe("documentKind", () => {
     expect(documentKind("application/octet-stream", "clip.mov")).toBe("video");
     expect(documentKind("image/png", "chart.png")).toBe("image");
     expect(documentKind("", "Photo.HEIC")).toBe("image");
+    expect(documentKind("", "config.json")).toBe("text");
+  });
+
+  it("goes by a table or text it is told of before a name that says otherwise", () => {
+    expect(documentKind("text/csv", "notes.md")).toBe("table");
+    expect(documentKind("text/plain", "movie.mp4")).toBe("text");
+    expect(documentKind("image/png", "clip.mov")).toBe("video");
+    expect(documentKind("video/mp4", "photo.png")).toBe("video");
+    expect(documentKind("TEXT/MARKDOWN; charset=utf-8", "readme")).toBe("markdown");
   });
 
   it("frames the rest: pages, sites, PDFs, audio", () => {
@@ -111,5 +121,32 @@ describe("previewQuery", () => {
     );
     expect(staleTime({ kind: "frame", url: "file:///app/otter-drive/files/x.pdf" })).toBe(Infinity);
     expect(staleTime({ kind: "markdown", text: "", truncated: false })).toBe(Infinity);
+  });
+});
+
+describe("where a location leads", () => {
+  const at = (id: string, parentId: string | null, kind: DriveFolder["kind"] = "folder") =>
+    ({ id, parentId, kind }) as DriveFolder;
+  const mine = at("mine", null, "personal");
+  const shared = at("shared", null, "shared");
+  const child = at("child", "shared");
+  const grandchild = at("grandchild", "child");
+  const list = [shared, mine, grandchild, child];
+
+  it("opens My Drive for a folder that isn't there, else the first drive", () => {
+    expect(folderAt(list, "child")).toBe(child);
+    expect(folderAt(list, "gone")).toBe(mine);
+    expect(folderAt([child, shared], "gone")).toBe(shared);
+    expect(folderAt([child], "gone")).toBeNull();
+  });
+
+  it("goes from the drive down to the folder, as far as it knows the way", () => {
+    expect(trailTo(list, grandchild)).toEqual([shared, child, grandchild]);
+    expect(trailTo([child], child)).toEqual([child]);
+  });
+
+  it("doesn't go round forever", () => {
+    const a = at("a", "b");
+    expect(trailTo([a, at("b", "a")], a)).toHaveLength(50);
   });
 });

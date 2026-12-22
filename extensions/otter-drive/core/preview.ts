@@ -15,150 +15,170 @@ const MAX_WORKBOOK = 25_000_000;
 
 const MAX_ROWS = 5_000;
 
+const KINDS: { kind: DrivePreview["kind"]; extensions: string[]; type: RegExp }[] = [
+  { kind: "table", extensions: ["tsv", "csv"], type: /^text\/(tab-separated-values|csv)$/ },
+  {
+    kind: "workbook",
+    extensions: ["xlsx"],
+    type: /^application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet$/,
+  },
+  { kind: "markdown", extensions: ["md", "markdown"], type: /^text\/markdown$/ },
+  { kind: "text", extensions: ["txt", "json"], type: /^text\/plain$/ },
+  { kind: "video", extensions: ["mp4", "m4v", "webm", "mov", "ogv"], type: /^video\// },
+  {
+    kind: "image",
+    extensions: ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff"],
+    type: /^image\//,
+  },
+];
+
+const mediaType = (contentType: string) => contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+const extensionOf = (entryPath: string) => entryPath.split(".").pop()?.toLowerCase() ?? "";
+
 export function documentKind(contentType: string, entryPath: string): DrivePreview["kind"] {
-  const type = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-  const extension = entryPath.split(".").pop()?.toLowerCase() ?? "";
-  if (extension === "tsv" || type === "text/tab-separated-values") return "table";
-  if (extension === "csv" || type === "text/csv") return "table";
-  if (
-    extension === "xlsx" ||
-    type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-  )
-    return "workbook";
-  if (extension === "md" || extension === "markdown" || type === "text/markdown") return "markdown";
-  if (extension === "txt" || extension === "json" || type === "text/plain") return "text";
-  if (type.startsWith("video/") || ["mp4", "m4v", "webm", "mov", "ogv"].includes(extension))
-    return "video";
-  if (type.startsWith("image/") || IMAGES.has(extension)) return "image";
-  return "frame";
+  const type = mediaType(contentType);
+  const extension = extensionOf(entryPath);
+  const match = KINDS.find((one) => one.extensions.includes(extension) || one.type.test(type));
+  return match?.kind ?? "frame";
 }
 
-const IMAGES = new Set([
-  "png",
-  "jpg",
-  "jpeg",
-  "gif",
-  "webp",
-  "heic",
-  "heif",
-  "avif",
-  "bmp",
-  "tif",
-  "tiff",
-]);
+type OpenDocument = { auth: Session; folder: string | undefined; id: string };
+type VersionFile = Pick<ArtifactVersion, "number" | "entryPath" | "byteSize">;
+type DrivePage = {
+  url: string;
+  expiresAt?: string;
+  contentType: string;
+  version: VersionFile;
+};
 
 export async function preview(
   id: string,
   folderId?: string,
   versionNumber?: number,
 ): Promise<DrivePreview> {
-  // Drawn here before, on this account, while its drive is on (as this device last saw them): a
-  // version never changes, so it's shown again with nothing asked of Drive or the relay.
-  const user = getOtterUser()?.id;
-  const shownBefore =
-    versionNumber && user && !(await refusedHere(user, folderId))
-      ? await kept({ user, folder: folderId, id, version: versionNumber })
-      : null;
+  const shownBefore = await keptWithoutAsking(id, folderId, versionNumber);
   if (shownBefore) return shownBefore;
   const { auth, folder, raw } = await documentAccess(id, folderId);
+  const document = { auth, folder, id };
   const current = raw.currentVersion;
   const number = versionNumber ?? current?.number;
-  const keptBefore = number ? await kept({ user: auth.user, folder, id, version: number }) : null;
+  const keptBefore = number ? await kept(keptVersion(document, number)) : null;
   if (keptBefore) return keptBefore;
 
-  let target: { number: number; entryPath: string; contentType: string };
   const known = current && current.number === number ? current : null;
-  const drawn = known ? documentKind("", known.entryPath) : null;
-  if (
-    known &&
-    drawn &&
-    !["video", "image", "frame"].includes(drawn) &&
-    known.byteSize <= MAX_WORKBOOK
-  ) {
-    target = { number: known.number, entryPath: known.entryPath, contentType: "" };
-  } else {
-    let tried = false;
-    if (known && drawn && keeps(drawn, known.entryPath, "", known.byteSize)) {
-      tried = true;
-      const file = await keep(auth, folder, id, known.number, known.entryPath);
-      if (file) return file;
-    }
-    // The link a list came with, while it has a minute left; else Drive's for this version.
-    const link = auth.cache.links.get(id);
-    const listed =
-      known &&
-      link &&
-      link.version === known.number &&
-      Date.parse(link.expiresAt) > Date.now() + 60_000
-        ? {
-            url: link.url,
-            expiresAt: link.expiresAt,
-            contentType: link.contentType,
-            version: known,
-          }
-        : null;
-    const page =
-      listed ??
-      (
-        await request<
-          ApiSuccess<{
-            url: string;
-            expiresAt?: string;
-            contentType: string;
-            version: ArtifactVersion;
-          }>
-        >(
-          `${API}/artifacts/${ref(id)}/preview${versionNumber ? `?version=${versionNumber}` : ""}`,
-          {},
-          auth,
-          folder,
-        )
-      ).data;
-    const { url, expiresAt, contentType } = page;
-    const { entryPath, byteSize } = page.version;
-    const kind = documentKind(contentType, entryPath);
-    if (!tried && keeps(kind, entryPath, contentType, byteSize)) {
-      const file = await keep(auth, folder, id, page.version.number, entryPath);
-      if (file) return file;
-    }
-    if (
-      kind === "video" ||
-      kind === "image" ||
-      kind === "frame" ||
-      (kind === "workbook" && byteSize > MAX_WORKBOOK)
-    )
-      return {
-        kind: kind === "workbook" ? "frame" : kind,
-        url,
-        ...(expiresAt ? { expiresAt } : {}),
-      };
-    target = { number: page.version.number, entryPath, contentType };
-  }
+  return openFromDrive(document, known, versionNumber);
+}
 
-  const { entryPath } = target;
-  const since = local.keeping();
-  const params = new URLSearchParams({ path: entryPath, version: String(target.number) });
-  const response = await call(
-    `${API}/artifacts/${ref(id)}/content?${params}`,
+async function openFromDrive(
+  document: OpenDocument,
+  known: VersionFile | null,
+  versionNumber: number | undefined,
+): Promise<DrivePreview> {
+  if (known && readsContent(known)) return draw(document, known, "");
+  const keepsKnown = known !== null && keepsVersion(known, "");
+  const keptKnown = keepsKnown ? await keep(document, known) : null;
+  if (keptKnown) return keptKnown;
+
+  const page = await drivePage(document, known, versionNumber);
+  const keptPage =
+    !keepsKnown && keepsVersion(page.version, page.contentType)
+      ? await keep(document, page.version)
+      : null;
+  return keptPage ?? drawnByDrive(page) ?? draw(document, page.version, page.contentType);
+}
+
+async function keptWithoutAsking(id: string, folder?: string, version?: number) {
+  const user = getOtterUser()?.id;
+  if (!version || !user || (await refusedHere(user, folder))) return null;
+  return kept({ user, folder, id, version });
+}
+
+const keptVersion = ({ auth, folder, id }: OpenDocument, version: number): local.Kept => ({
+  user: auth.user,
+  folder,
+  id,
+  version,
+});
+
+const DRAWN_FROM_URL = new Set<DrivePreview["kind"]>(["video", "image", "frame"]);
+
+function readsContent({ entryPath, byteSize }: VersionFile) {
+  return !DRAWN_FROM_URL.has(documentKind("", entryPath)) && byteSize <= MAX_WORKBOOK;
+}
+
+const keepsVersion = ({ entryPath, byteSize }: VersionFile, contentType: string) =>
+  keeps(documentKind(contentType, entryPath), entryPath, contentType, byteSize);
+
+function drawnByDrive({ url, expiresAt, contentType, version }: DrivePage): DrivePreview | null {
+  const kind = documentKind(contentType, version.entryPath);
+  const until = expiresAt ? { expiresAt } : {};
+  if (kind === "video" || kind === "image" || kind === "frame") return { kind, url, ...until };
+  if (kind === "workbook" && version.byteSize > MAX_WORKBOOK)
+    return { kind: "frame", url, ...until };
+  return null;
+}
+
+async function drivePage(
+  document: OpenDocument,
+  known: VersionFile | null,
+  versionNumber: number | undefined,
+) {
+  return (known && listedPage(document, known)) ?? askForPage(document, versionNumber);
+}
+
+function listedPage({ auth, id }: OpenDocument, version: VersionFile): DrivePage | null {
+  const link = auth.cache.links.get(id);
+  if (link?.version !== version.number) return null;
+  const lastsAMinute = Date.parse(link.expiresAt) > Date.now() + 60_000;
+  return lastsAMinute ? { ...link, version } : null;
+}
+
+async function askForPage({ auth, folder, id }: OpenDocument, version?: number) {
+  const { data } = await request<ApiSuccess<DrivePage>>(
+    `${API}/artifacts/${ref(id)}/preview${version ? `?version=${version}` : ""}`,
+    {},
+    auth,
+    folder,
+  );
+  return data;
+}
+
+const contentOf = ({ auth, folder, id }: OpenDocument, { number, entryPath }: VersionFile) =>
+  call(
+    `${API}/artifacts/${ref(id)}/content?${new URLSearchParams({ path: entryPath, version: String(number) })}`,
     { headers: { accept: "*/*" } },
     auth,
     folder,
   );
-  const contentType = target.contentType || (response.headers.get("content-type") ?? "");
-  const kind = documentKind(contentType, entryPath);
+
+async function draw(
+  document: OpenDocument,
+  version: VersionFile,
+  listedType: string,
+): Promise<DrivePreview> {
+  const since = local.keeping();
+  const response = await contentOf(document, version);
+  const contentType = listedType || (response.headers.get("content-type") ?? "");
   const bytes = new Uint8Array(await response.arrayBuffer());
-  const tsv = /\.tsv$/i.test(entryPath) || contentType.includes("tab-separated");
-  const shown: DrivePreview =
-    kind === "workbook"
-      ? await workbook(bytes)
-      : {
-          kind: kind === "table" || kind === "markdown" ? kind : "text",
-          ...(kind === "table" ? { delimiter: tsv ? "\t" : "," } : {}),
-          text: new TextDecoder().decode(bytes.subarray(0, MAX_TEXT)),
-          truncated: bytes.length > MAX_TEXT,
-        };
-  local.saveDocument({ user: auth.user, folder, id, version: target.number }, shown, since);
+  const shown = await drawContent(bytes, contentType, version.entryPath);
+  local.saveDocument(keptVersion(document, version.number), shown, since);
   return shown;
+}
+
+async function drawContent(
+  bytes: Uint8Array,
+  contentType: string,
+  entryPath: string,
+): Promise<DrivePreview> {
+  const kind = documentKind(contentType, entryPath);
+  if (kind === "workbook") return workbook(bytes);
+  const text = new TextDecoder().decode(bytes.subarray(0, MAX_TEXT));
+  const truncated = bytes.length > MAX_TEXT;
+  if (kind === "table") {
+    const tsv = /\.tsv$/i.test(entryPath) || contentType.includes("tab-separated");
+    return { kind, delimiter: tsv ? "\t" : ",", text, truncated };
+  }
+  return { kind: kind === "markdown" ? kind : "text", text, truncated };
 }
 
 /**
@@ -174,8 +194,7 @@ async function refusedHere(user: string, folderId: string | undefined): Promise<
 const MAX_KEPT = 50 * 1024 * 1024;
 
 const isPdf = (entryPath: string, contentType: string) =>
-  /\.pdf$/i.test(entryPath) ||
-  contentType.split(";")[0]?.trim().toLowerCase() === "application/pdf";
+  /\.pdf$/i.test(entryPath) || mediaType(contentType) === "application/pdf";
 
 /**
  * Whether this app keeps the file to draw it from where it is: where its views can load a file
@@ -204,32 +223,25 @@ export async function kept(version: local.Kept): Promise<DrivePreview | null> {
  * Keeps the version's file and gives where it is, or null when it isn't what it said: a "PDF"
  * that isn't one stays on Drive's host, as the app's web view would read any file it's given.
  */
-async function keep(
-  auth: Session,
-  folder: string | undefined,
-  id: string,
-  number: number,
-  entryPath: string,
-): Promise<DrivePreview | null> {
+async function keep(document: OpenDocument, version: VersionFile): Promise<DrivePreview | null> {
+  const { entryPath } = version;
   const since = local.keeping();
-  const params = new URLSearchParams({ path: entryPath, version: String(number) });
-  const response = await call(
-    `${API}/artifacts/${ref(id)}/content?${params}`,
-    { headers: { accept: "*/*" } },
-    auth,
-    folder,
-  );
+  const response = await contentOf(document, version);
   const pdf = isPdf(entryPath, response.headers.get("content-type") ?? "");
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (pdf && utf8Decode(bytes.subarray(0, 5)) !== "%PDF-") return null;
-  const extension = entryPath.split(".").pop()?.toLowerCase() ?? "";
   const path = await local.keepFile(
-    { user: auth.user, folder, id, version: number },
-    pdf ? "pdf" : /^[a-z0-9]{1,8}$/.test(extension) && extension !== "pdf" ? extension : "image",
+    keptVersion(document, version.number),
+    pdf ? "pdf" : imageExtension(entryPath),
     bytes,
     since,
   );
   return { kind: pdf ? "frame" : "image", url: platform().files.uri!(path) };
+}
+
+function imageExtension(entryPath: string) {
+  const extension = extensionOf(entryPath);
+  return /^[a-z0-9]{1,8}$/.test(extension) && extension !== "pdf" ? extension : "image";
 }
 
 /**

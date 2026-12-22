@@ -25,7 +25,15 @@ import {
   XIcon,
 } from "lucide-react";
 import { type ReactNode } from "react";
-import { accountingApi, type Account, type Feed, type Workspace } from "../shared/api";
+import {
+  accountingApi,
+  type Account,
+  type Category,
+  type Feed,
+  type Overview,
+  type Tab,
+  type Workspace,
+} from "../shared/api";
 import { HOME, entryFilter, owedText } from "../shared/filters";
 import { errorText, useCategories, useFeeds, useRefresh, useTabs } from "../shared/hooks";
 import { formatMoney } from "../shared/money";
@@ -47,10 +55,10 @@ export function AccountingMain({
 }: WorkspaceMainProps) {
   const { workspace, overview, account, forecast, signedOut, loading, error } = usePlace(location);
   const categories = useCategories(workspace?.id).data ?? [];
-  const feeds = useFeeds(workspace?.id).data ?? [];
+  const feeds = useFeeds(workspace?.id).data;
   const f = useFilters(workspace?.id);
-  const tabs = useTabs(workspace?.id).data ?? [];
-  const tab = account || forecast ? undefined : tabs.find((t) => t.id === f.tab);
+  const tabs = useTabs(workspace?.id).data;
+  const tab = account || forecast ? undefined : tabs?.find((t) => t.id === f.tab);
 
   if (signedOut)
     return (
@@ -77,27 +85,16 @@ export function AccountingMain({
       </Shell>
     );
 
-  const writable = workspace.role !== "viewer";
-  const feed = account ? feeds.find((f) => f.accountId === account.id) : undefined;
-  const balance = account
-    ? [{ currency: account.currency, balanceMinor: account.balanceMinor }]
-    : overview.balances;
+  const { title, detail } = placeTitle(workspace, overview, account, forecast, tab);
+  const feed = feeds?.find((f) => f.accountId === account?.id);
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <TitleBar leading={titleLeading} trailing={titleTrailing}>
         <div className="flex min-w-0 flex-1 items-baseline gap-workspace">
-          <h1 className="truncate text-sm font-medium text-foreground">
-            {forecast ? "Forecast" : tab ? tab.name : account ? account.name : workspace.name}
-          </h1>
-          <span className="truncate text-sm text-muted-foreground tabular-nums">
-            {forecast
-              ? workspace.name
-              : tab
-                ? owedText(tab, formatMoney)
-                : balance.map((b) => formatMoney(b.balanceMinor, b.currency)).join(" · ")}
-          </span>
-          {tab && writable ? (
+          <h1 className="truncate text-sm font-medium text-foreground">{title}</h1>
+          <span className="truncate text-sm text-muted-foreground tabular-nums">{detail}</span>
+          {tab && isWritable(workspace) ? (
             <Button
               size="xs"
               variant="ghost-muted"
@@ -107,10 +104,12 @@ export function AccountingMain({
               Edit
             </Button>
           ) : null}
-          {feed ? <FeedStatus workspace={workspace} feed={feed} writable={writable} /> : null}
+          {feed ? (
+            <FeedStatus workspace={workspace} feed={feed} writable={isWritable(workspace)} />
+          ) : null}
         </div>
         <div className="no-drag toolbar-group">
-          {writable ? (
+          {isWritable(workspace) ? (
             <>
               <Button
                 size="sm"
@@ -134,45 +133,15 @@ export function AccountingMain({
         </div>
       </TitleBar>
       <div className="flex min-h-0 flex-1">
-        {overview.accounts.length === 0 ? (
-          <div className={cn(centered, "flex-1")}>
-            <EmptyState
-              title={`${workspace.name} has no accounts yet`}
-              description="Connect a bank and its account arrives with its history. Or add accounts yourself (a bank account, savings, a card, your wallet), then import statements or add entries by hand."
-              actions={
-                writable ? (
-                  <>
-                    <Button
-                      variant="primary"
-                      onClick={() => openDialog({ type: "connect", workspace })}
-                    >
-                      Connect bank
-                    </Button>
-                    <Button onClick={() => openDialog({ type: "account", workspace })}>
-                      New account
-                    </Button>
-                  </>
-                ) : undefined
-              }
-            />
-          </div>
-        ) : forecast ? (
-          <ForecastView
-            workspace={workspace}
-            accounts={overview.accounts}
-            onOpen={(id) => go({ item: id })}
-          />
-        ) : (
-          <Ledger
-            key={`${workspace.id}:${account?.id ?? ""}`}
-            workspace={workspace}
-            account={account}
-            accounts={overview.accounts}
-            categories={categories}
-            item={item}
-            go={go}
-          />
-        )}
+        <PlaceBody
+          workspace={workspace}
+          accounts={overview.accounts}
+          account={account}
+          forecast={forecast}
+          categories={categories}
+          item={item}
+          go={go}
+        />
         {item ? (
           <EntryPanel
             key={`${workspace.id}:${item}`}
@@ -185,6 +154,82 @@ export function AccountingMain({
           />
         ) : null}
       </div>
+    </div>
+  );
+}
+
+function PlaceBody({
+  workspace,
+  accounts,
+  account,
+  forecast,
+  categories,
+  item,
+  go,
+}: {
+  workspace: Workspace;
+  accounts: Account[];
+  account: Account | null;
+  forecast: boolean;
+  categories: Category[];
+  item: string | null;
+  go: WorkspaceProps["go"];
+}) {
+  if (accounts.length === 0) return <NoAccounts workspace={workspace} />;
+  if (forecast)
+    return (
+      <ForecastView workspace={workspace} accounts={accounts} onOpen={(id) => go({ item: id })} />
+    );
+  return (
+    <Ledger
+      key={`${workspace.id}:${account?.id ?? ""}`}
+      workspace={workspace}
+      account={account}
+      accounts={accounts}
+      categories={categories}
+      item={item}
+      go={go}
+    />
+  );
+}
+
+const isWritable = (workspace: Workspace) => workspace.role !== "viewer";
+
+const balancesText = (balances: { currency: string; balanceMinor: number }[]) =>
+  balances.map((b) => formatMoney(b.balanceMinor, b.currency)).join(" · ");
+
+function placeTitle(
+  workspace: Workspace,
+  { balances }: Pick<Overview, "balances">,
+  account: Account | null,
+  forecast: boolean,
+  tab: Tab | undefined,
+) {
+  if (forecast) return { title: "Forecast", detail: workspace.name };
+  if (tab) return { title: tab.name, detail: owedText(tab, formatMoney) };
+  if (account) return { title: account.name, detail: balancesText([account]) };
+  return { title: workspace.name, detail: balancesText(balances) };
+}
+
+function NoAccounts({ workspace }: { workspace: Workspace }) {
+  return (
+    <div className={cn(centered, "flex-1")}>
+      <EmptyState
+        title={`${workspace.name} has no accounts yet`}
+        description="Connect a bank and its account arrives with its history. Or add accounts yourself (a bank account, savings, a card, your wallet), then import statements or add entries by hand."
+        actions={
+          isWritable(workspace) ? (
+            <>
+              <Button variant="primary" onClick={() => openDialog({ type: "connect", workspace })}>
+                Connect bank
+              </Button>
+              <Button onClick={() => openDialog({ type: "account", workspace })}>
+                New account
+              </Button>
+            </>
+          ) : undefined
+        }
+      />
     </div>
   );
 }

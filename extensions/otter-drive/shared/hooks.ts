@@ -3,7 +3,7 @@ import { useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tans
 import { useMemo } from "react";
 
 import { SHARED, driveApi, type DriveArtifact, type DriveFolder } from "./api";
-import { shownDocuments, shownFolders, topOf, type Filters } from "./documents";
+import { folderAt, shownDocuments, shownFolders, topOf, trailTo, type Filters } from "./documents";
 
 export const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -78,46 +78,47 @@ export type Place = {
   error: unknown;
 };
 
+function useFolderList(connected: boolean) {
+  const folders = useFolders(connected);
+  const list = useMemo(() => (connected ? (folders.data ?? []) : []), [connected, folders.data]);
+  return { list, loading: folders.isPending, error: folders.data ? null : folders.error };
+}
+
+function useDocumentList(
+  connected: boolean,
+  sharedWithMe: boolean,
+  folderId: string | undefined,
+  archived: boolean,
+) {
+  const queryKey = ["otter-drive", "artifacts", sharedWithMe ? SHARED : folderId, archived];
+  const enabled = connected && (sharedWithMe || folderId !== undefined);
+  useSaved(queryKey, enabled && !archived, sharedWithMe ? "shared" : "artifacts", folderId);
+  const documents = useQuery({
+    queryKey,
+    queryFn: () => (sharedWithMe ? driveApi.shared() : driveApi.artifacts(folderId!, archived)),
+    enabled,
+    retry: false,
+    staleTime: 60_000,
+  });
+  return {
+    data: documents.data,
+    dataUpdatedAt: documents.dataUpdatedAt,
+    loading: documents.isPending && documents.fetchStatus !== "idle",
+    error: documents.data ? null : documents.error,
+  };
+}
+
 /** A folder, a drive (its top) or Shared with me (`SHARED`), and what the filters show of it. */
 export function usePlace(location: string, f: Filters): Place {
   const status = useDriveStatus();
   const connected = status.data?.connected === true;
-  const sharedOn = !(status.data?.hidden ?? []).includes(SHARED);
-  const folders = useFolders(connected);
-  const list = useMemo(() => (connected ? (folders.data ?? []) : []), [connected, folders.data]);
+  const folders = useFolderList(connected);
+  const { list } = folders;
 
-  const sharedWithMe = location === SHARED && sharedOn;
-  const folder = sharedWithMe
-    ? null
-    : (list.find((x) => x.id === location) ??
-      list.find((x) => x.kind === "personal") ??
-      list.find((x) => x.parentId === null) ??
-      null);
-  const drive = folder ? topOf(list, folder) : null;
-  const drives = list.filter((x) => x.parentId === null && x.kind !== "folder");
+  const sharedWithMe = location === SHARED && !status.data?.hidden?.includes(SHARED);
+  const folder = sharedWithMe ? null : folderAt(list, location);
+  const documents = useDocumentList(connected, sharedWithMe, folder?.id, f.archived);
 
-  const documentsKey = ["otter-drive", "artifacts", sharedWithMe ? SHARED : folder?.id, f.archived];
-  useSaved(
-    documentsKey,
-    connected && (sharedWithMe || folder !== null) && !f.archived,
-    sharedWithMe ? "shared" : "artifacts",
-    folder?.id,
-  );
-  const documents = useQuery({
-    queryKey: documentsKey,
-    queryFn: () => (sharedWithMe ? driveApi.shared() : driveApi.artifacts(folder!.id, f.archived)),
-    enabled: connected && (sharedWithMe || folder !== null),
-    retry: false,
-    staleTime: 60_000,
-  });
-
-  const trail: DriveFolder[] = [];
-  for (let c = folder, i = 0; c && i < 50; i++) {
-    trail.unshift(c);
-    c = c.parentId ? (list.find((x) => x.id === c!.parentId) ?? null) : null;
-  }
-
-  // Filtered and sorted once per list and filter, not on every render (a keystroke elsewhere).
   const shown = useMemo(
     () => shownDocuments(connected ? (documents.data ?? []) : [], f, documents.dataUpdatedAt),
     [connected, documents.data, documents.dataUpdatedAt, f],
@@ -129,14 +130,14 @@ export function usePlace(location: string, f: Filters): Place {
 
   return {
     folder,
-    trail,
-    drive,
-    drives,
+    trail: folder ? trailTo(list, folder) : [],
+    drive: folder ? topOf(list, folder) : null,
+    drives: list.filter((x) => x.parentId === null && x.kind !== "folder"),
     sharedWithMe,
     writable: folder !== null && folder.role !== "viewer",
     subfolders,
     documents: shown,
-    loading: folders.isPending || (documents.isPending && documents.fetchStatus !== "idle"),
-    error: (folders.data ? null : folders.error) ?? (documents.data ? null : documents.error),
+    loading: folders.loading || documents.loading,
+    error: folders.error ?? documents.error,
   };
 }

@@ -132,71 +132,90 @@ export async function checkReminders(now = Date.now(), signal?: AbortSignal): Pr
   }
 }
 
-/** From the synced calendars (calendar-sync.ts), so a check costs no request. */
+type Target = ReturnType<typeof source>;
+type SyncedCalendar = NonNullable<ReturnType<typeof calendarStore.getList>>["calendars"][number];
+
+function isShown(shown: Record<string, unknown>, accountId: string, calendar: SyncedCalendar) {
+  if (shown[`group:${accountId}`] === false) return false;
+  const chosen = shown[`${accountId}|${calendar.id}`];
+  return typeof chosen === "boolean" ? chosen : !calendar.hiddenByDefault;
+}
+
 function checkAccount(
-  target: ReturnType<typeof source>,
+  target: Target,
   now: number,
   shown: Record<string, unknown>,
   reminding: boolean,
   upcoming: Map<string, UpcomingEvent>,
 ): void {
-  const { account, session } = target;
-  const timers = session.reminders;
-  const reminded = calendarRuntime().reminders.fired;
-  const list = calendarStore.getList(account.id);
-  if (!list) return;
-  const dayAfterTomorrow = new Date(now).setHours(48, 0, 0, 0);
-  const on = (calendarId: string, hiddenByDefault: boolean) => {
-    if (shown[`group:${account.id}`] === false) return false;
-    const chosen = shown[`${account.id}|${calendarId}`];
-    return typeof chosen === "boolean" ? chosen : !hiddenByDefault;
-  };
-  // Only the mailbox's own calendars: someone else's shared one, or a subscription, isn't yours to attend.
-  for (const calendar of list.calendars) {
-    if (!calendar.owned || !on(calendar.id, calendar.hiddenByDefault)) continue;
-    const events = calendarStore.eventsIn(
-      account.id,
-      calendar.id,
-      now - LATE_MS,
-      now + FURTHEST_MS + CHECK_MS,
-    );
+  const accountId = target.account.id;
+  const calendars = calendarStore.getList(accountId)?.calendars ?? [];
+  const attended = calendars.filter((c) => c.owned && isShown(shown, accountId, c));
+  for (const calendar of attended) {
+    const events = calendarStore
+      .eventsIn(accountId, calendar.id, now - LATE_MS, now + FURTHEST_MS + CHECK_MS)
+      .filter((event) => event.status !== "cancelled" && event.response !== "declined");
     for (const event of events) {
-      if (event.status === "cancelled" || event.response === "declined") continue;
-      const { startMs, endMs } = calendarStore.timesOf(event);
-      if (!event.allDay && endMs > now && startMs < dayAfterTomorrow)
-        upcoming.set(`${startMs}:${event.title}`, {
-          title: event.title || "Untitled event",
-          startMs,
-          endMs,
-          meetingLink: event.meetingLink,
-          ref: { accountId: account.id, calendarId: calendar.id, id: event.id, startMs },
-        });
-      if (!reminding) continue;
-      // Google doesn't say an all-day event's default notifications.
-      const minutes = event.reminders ?? (event.allDay ? [] : (calendar.reminders ?? []));
-      const times = minutes.map((m) => ({
-        key: `${startMs}:${m}:${event.title}`,
-        at: startMs - m * 60_000,
-      }));
-      for (const { key, at } of times) {
-        if (at <= now - LATE_MS || at > now + CHECK_MS + 60_000) continue;
-        if (reminded.has(key) || timers.has(key)) continue;
-        const fire = () => {
-          if (timers.get(key) !== timer) return;
-          timers.delete(key);
-          if (!target.current() || reminded.has(key)) return;
-          reminded.set(key, at);
-          const firedAt = Date.now();
-          // Too late (the computer slept), or a later one of the event is due too: that one shows.
-          if (firedAt - at > LATE_MS || times.some((o) => o.at > at && o.at <= firedAt)) return;
-          remind(account, calendar.id, event, startMs);
-        };
-        const timer: Fiber.Fiber<void> = Effect.runFork(
-          Effect.sync(fire).pipe(Effect.delay(Math.max(0, at - Date.now()))),
-        );
-        timers.set(key, timer);
-      }
+      addUpcoming(upcoming, accountId, calendar.id, event, now);
+      if (reminding) scheduleReminders(target, calendar, event, now);
     }
+  }
+}
+
+function addUpcoming(
+  upcoming: Map<string, UpcomingEvent>,
+  accountId: string,
+  calendarId: string,
+  event: CalendarEvent,
+  now: number,
+) {
+  const { startMs, endMs } = calendarStore.timesOf(event);
+  const dayAfterTomorrow = new Date(now).setHours(48, 0, 0, 0);
+  if (event.allDay || endMs <= now || startMs >= dayAfterTomorrow) return;
+  upcoming.set(`${startMs}:${event.title}`, {
+    title: event.title || "Untitled event",
+    startMs,
+    endMs,
+    meetingLink: event.meetingLink,
+    ref: { accountId, calendarId, id: event.id, startMs },
+  });
+}
+
+function reminderMinutes(event: CalendarEvent, calendar: SyncedCalendar): number[] {
+  const calendarDefault = event.allDay ? null : calendar.reminders;
+  return event.reminders ?? calendarDefault ?? [];
+}
+
+function scheduleReminders(
+  target: Target,
+  calendar: SyncedCalendar,
+  event: CalendarEvent,
+  now: number,
+) {
+  const timers = target.session.reminders;
+  const { fired } = calendarRuntime().reminders;
+  const { startMs } = calendarStore.timesOf(event);
+  const times = reminderMinutes(event, calendar).map((minutes) => ({
+    key: `${startMs}:${minutes}:${event.title}`,
+    at: startMs - minutes * 60_000,
+  }));
+  for (const { key, at } of times) {
+    const dueBeforeNextCheck = at > now - LATE_MS && at <= now + CHECK_MS + 60_000;
+    if (!dueBeforeNextCheck || fired.has(key) || timers.has(key)) continue;
+    const fire = () => {
+      if (timers.get(key) !== timer) return;
+      timers.delete(key);
+      if (!target.current() || fired.has(key)) return;
+      fired.set(key, at);
+      const firedAt = Date.now();
+      const tooLate = firedAt - at > LATE_MS;
+      const laterOneIsDue = times.some((other) => other.at > at && other.at <= firedAt);
+      if (!tooLate && !laterOneIsDue) remind(target.account, calendar.id, event, startMs);
+    };
+    const timer: Fiber.Fiber<void> = Effect.runFork(
+      Effect.sync(fire).pipe(Effect.delay(Math.max(0, at - Date.now()))),
+    );
+    timers.set(key, timer);
   }
 }
 

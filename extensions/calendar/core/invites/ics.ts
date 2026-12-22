@@ -166,34 +166,51 @@ type ParsedIcs = {
   zones: Zones;
 };
 
-function parseIcs(ics: string): ParsedIcs | null {
-  let method = "";
-  let prodId = "";
+const isEdge = (prop: Prop, edge: "BEGIN" | "END", ...blocks: string[]) =>
+  prop.name === edge && blocks.includes(prop.value.toUpperCase());
+
+function splitFirstEvent(ics: string): { calendar: Prop[]; event: Prop[] } {
+  const calendar: Prop[] = [];
   const event: Prop[] = [];
-  const zones: Zones = new Map();
-  let zone: string | null = null;
-  let props: Prop[] | null = null;
   let inEvent = false;
   for (const line of unfold(ics)) {
     const prop = parseLine(line);
     if (!prop) continue;
-    const value = prop.value.toUpperCase();
-    if (prop.name === "METHOD" && !inEvent) method = value;
-    else if (prop.name === "PRODID" && !inEvent) prodId = prop.value;
-    else if (prop.name === "BEGIN" && value === "VEVENT") {
+    if (isEdge(prop, "BEGIN", "VEVENT")) {
       if (event.length > 0) break;
       inEvent = true;
-    } else if (prop.name === "END" && value === "VEVENT") inEvent = false;
-    else if (inEvent) event.push(prop);
-    else if (prop.name === "TZID" && !props) zone = prop.value;
-    else if (prop.name === "BEGIN" && (value === "STANDARD" || value === "DAYLIGHT")) props = [];
-    else if (prop.name === "END" && (value === "STANDARD" || value === "DAYLIGHT")) {
-      const o = zone && props ? observance(props) : null;
-      if (o && zone) zones.set(zone, [...(zones.get(zone) ?? []), o]);
-      props = null;
-    } else if (props) props.push(prop);
+    } else if (isEdge(prop, "END", "VEVENT")) inEvent = false;
+    else (inEvent ? event : calendar).push(prop);
   }
-  return event.length > 0 ? { method, prodId, event, zones } : null;
+  return { calendar, event };
+}
+
+function zonesOf(calendar: Prop[]): Zones {
+  const zones: Zones = new Map();
+  let zone = "";
+  let observed: Prop[] | null = null;
+  for (const prop of calendar) {
+    if (isEdge(prop, "BEGIN", "STANDARD", "DAYLIGHT")) observed = [];
+    else if (isEdge(prop, "END", "STANDARD", "DAYLIGHT")) {
+      const found = zone && observed ? observance(observed) : null;
+      if (found) zones.set(zone, [...(zones.get(zone) ?? []), found]);
+      observed = null;
+    } else if (observed) observed.push(prop);
+    else if (prop.name === "TZID") zone = prop.value;
+  }
+  return zones;
+}
+
+function parseIcs(ics: string): ParsedIcs | null {
+  const { calendar, event } = splitFirstEvent(ics);
+  if (event.length === 0) return null;
+  const last = (name: string) => calendar.findLast((prop) => prop.name === name)?.value ?? "";
+  return {
+    method: last("METHOD").toUpperCase(),
+    prodId: last("PRODID"),
+    event,
+    zones: zonesOf(calendar),
+  };
 }
 
 const get = (event: Prop[], name: string) => event.find((p) => p.name === name);

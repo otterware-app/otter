@@ -387,4 +387,63 @@ describe("parseCoda", () => {
       "Line 3 of this CODA file has a movement without a date.",
     );
   });
+
+  it("reads foreign accounts, in the decimals their currency has", () => {
+    const balance = (structure: string, number: string, currency: string) =>
+      record(
+        [1, "1"],
+        [2, structure],
+        [6, number],
+        [40, currency],
+        [43, "0"],
+        [44, "000000001234000"],
+      );
+    const read = (old: string) => parseCoda([header, old, trailer].join("\n"))[0];
+    expect(read(balance("3", "NL91ABNA0417164300", "JPY"))).toMatchObject({
+      iban: "NL91ABNA0417164300",
+      currency: "JPY",
+      openingMinor: 1234,
+      closingMinor: null,
+    });
+    expect(read(balance("1", "123456", "eur"))).toMatchObject({
+      iban: null,
+      currency: null,
+      openingMinor: 123400,
+    });
+  });
+
+  it("adds free information to the movement it follows", () => {
+    const [read] = parseCoda(
+      statement(
+        0,
+        300,
+        movement({ sequence: "0001", cents: 100 }),
+        movement({ sequence: "0002", cents: 200 }),
+        record([1, "31"], [3, "0002"], [40, "0"], [41, "FREE"]),
+        record([1, "33"], [3, "0002"], [11, "WORDS"]),
+      ),
+    );
+    expect(read!.lines.map((line) => line.description)).toEqual(["", expect.any(String)]);
+    expect(read!.lines[1]!.raw).toMatchObject({ Information: "FREE WORDS" });
+  });
+
+  it("knows a missing movement from a record that doesn't exist", () => {
+    const third = (kind: string, ...before: string[]) =>
+      parseCoda([header, oldBalance(0), ...before, record([1, kind])].join("\n"));
+    expect(() => third("34")).toThrow("continues a movement that isn't there");
+    expect(() => third("24")).toThrow("isn't a record CODA has");
+    expect(() => third("34", movement({ sequence: "0001", cents: 1 }))).toThrow(
+      "isn't a record CODA has",
+    );
+  });
+
+  it("starts each statement in the decimals and movements of its own", () => {
+    const moved = movement({ sequence: "0001", cents: 100 });
+    const yen = oldBalance(0).replace("EUR", "JPY");
+    const read = parseCoda([header, yen, moved, trailer, header, moved, trailer].join("\n"));
+    expect(read.map((each) => each.lines.map((line) => line.amountMinor))).toEqual([[1], [100]]);
+    expect(() => parseCoda([header, moved, trailer, header, record([1, "22"])].join("\n"))).toThrow(
+      "Line 5 of this CODA file continues a movement that isn't there.",
+    );
+  });
 });

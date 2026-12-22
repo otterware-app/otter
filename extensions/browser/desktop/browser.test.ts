@@ -107,7 +107,7 @@ it("leaves the page its other keys", async () => {
 });
 
 it.each([
-  { key: "I", control: true, shift: false },
+  { key: "E", control: true, shift: false },
   { key: "B", control: true, shift: true },
   { key: "F", control: true, shift: true },
 ])("hands the app its shortcut %o pressed in a page", async (input) => {

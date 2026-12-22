@@ -42,6 +42,105 @@ const statement = [
 const list = (ledger: ReturnType<typeof setup>["ledger"], query = {}) =>
   ledger.entries(entryQuerySchema.parse(query));
 
+describe("deciding about entries", () => {
+  const ready = () => {
+    const made = setup();
+    const { ledger, account } = made;
+    ledger.importLines(robin, {
+      accountId: account.id,
+      name: "s.csv",
+      format: "csv",
+      lines: statement,
+      key: "import-one",
+    });
+    const ids = list(ledger).data.map((entry) => entry.id);
+    const summary = () => ledger.history(1)[0]!.summary;
+    return { ...made, ids, summary };
+  };
+
+  it("says in the history what was decided", () => {
+    const { ledger, ids, category, summary } = ready();
+    const [one, two] = ids as [string, string];
+    const food = category("Groceries");
+    const amount = ledger.entry(one).amountMinor;
+    ledger.annotate(robin, { ids: [one], set: { note: "Mine" } });
+    expect(summary()).toBe("Edited an entry");
+    ledger.annotate(robin, { ids: [one, two], set: { categoryId: food, note: "Ours" } });
+    expect(summary()).toBe("Edited 2 entries");
+    ledger.annotate(robin, { ids: [one, two], set: { categoryId: food } });
+    expect(summary()).toBe("Edited 2 entries");
+    ledger.annotate(robin, { ids: [one], set: { categoryId: null } });
+    expect(summary()).toBe("Categorized an entry");
+    ledger.annotate(robin, {
+      ids: [one],
+      set: {
+        splits: [
+          { categoryId: food, amountMinor: amount - 1, note: "" },
+          { categoryId: null, amountMinor: 1, note: "" },
+        ],
+      },
+    });
+    expect(summary()).toBe("Split an entry");
+    ledger.annotate(robin, { ids: [one], set: { splits: [] } });
+    expect(summary()).toBe("Categorized an entry");
+  });
+
+  it("refuses what isn't there, and parts across several entries", () => {
+    const { ledger, ids } = ready();
+    const set = (patch: object) => () => ledger.annotate(robin, { ids, set: patch });
+    expect(set({ tabId: "nope" })).toThrow("That tab");
+    expect(set({ proofIds: ["nope"] })).toThrow("The proof");
+    expect(set({ categoryId: "nope" })).toThrow();
+    const parts = [{ categoryId: null, amountMinor: 1, note: "" }];
+    expect(set({ splits: parts })).toThrow("Split one entry at a time.");
+    expect(() => ledger.annotate(robin, { ids: [ids[0]!], set: { splits: parts } })).toThrow(
+      "don't add up",
+    );
+  });
+
+  it("keeps each tag once", () => {
+    const { ledger, ids } = ready();
+    ledger.annotate(robin, { ids: [ids[0]!], set: { tags: ["a", "b", "a"] } });
+    expect(ledger.entry(ids[0]!).tags).toEqual(["a", "b"]);
+    expect(list(ledger, { tag: "b" }).data).toHaveLength(1);
+  });
+
+  it("filters by every decision and fact at once", () => {
+    const { ledger, account, ids, category } = ready();
+    const found = (query: object) => list(ledger, query).data.length;
+    const food = category("Groceries");
+    ledger.annotate(robin, { ids: [ids[0]!], set: { categoryId: food, proofMark: "missing" } });
+    expect(found({ category: food })).toBe(1);
+    expect(found({ category: "none" })).toBe(3);
+    expect(found({ proof: "missing" })).toBe(1);
+    expect(found({ proof: "none" })).toBe(3);
+    expect(found({ proof: "attached" })).toBe(0);
+    expect(found({ transfers: "hide" })).toBe(4);
+    expect(found({ transfers: "only" })).toBe(0);
+    expect(found({ min: 0 })).toBe(1);
+    expect(found({ max: 0 })).toBe(3);
+    expect(found({ direction: "out" })).toBe(3);
+    expect(found({ q: "62,10" })).toBe(1);
+    expect(found({ q: "coffee 4.5" })).toBe(2);
+    expect(found({ q: "100%" })).toBe(0);
+    const entry = ledger.entry(ids[0]!);
+    expect(
+      found({
+        category: food,
+        account: account.id,
+        from: entry.bookedOn,
+        to: entry.bookedOn,
+        min: entry.amountMinor,
+        max: entry.amountMinor,
+        source: "import",
+        proof: "missing",
+        transfers: "hide",
+        q: String(Math.abs(entry.amountMinor) / 100),
+      }),
+    ).toBe(1);
+  });
+});
+
 describe("importing a statement", () => {
   it("adds its lines and counts them into the balance", () => {
     const { ledger, account } = setup();

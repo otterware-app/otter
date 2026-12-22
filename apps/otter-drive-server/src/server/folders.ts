@@ -199,6 +199,44 @@ export async function createFolder(request: Request, env: Env, actor: Authentica
     { status: 201 },
   );
 }
+function assertMayUpdate(
+  actor: AuthenticatedActor,
+  role: string,
+  row: FolderRow,
+  input: { name?: string | undefined; parentId?: string | undefined },
+) {
+  const reorganizes = row.kind !== "folder" || input.parentId !== undefined;
+  const mayUpdate =
+    actor.type === "user" && (role === "owner" || (role === "editor" && !reorganizes));
+  if (!mayUpdate)
+    throw new HttpError(403, "forbidden", "Only the drive owner can reorganize folders.");
+  if (row.kind === "personal" && input.name && input.name !== row.name)
+    throw new HttpError(400, "personal_drive", "Your personal drive is always called My Drive.");
+}
+
+async function assertCanMove(
+  env: Env,
+  actor: AuthenticatedActor,
+  { row, driveId }: { row: FolderRow; driveId: string },
+  parentId: string,
+) {
+  if (row.kind !== "folder")
+    throw new HttpError(400, "drive_root", "A drive cannot be moved inside a folder.");
+  const destination = await folderAccess(env, actor.userId!, parentId);
+  if (destination.driveId !== driveId)
+    throw new HttpError(
+      400,
+      "different_drive",
+      "Move folders within the same drive. Move documents individually between drives.",
+    );
+  const cycle = await env.DB.prepare(
+    `WITH RECURSIVE subtree(id) AS (SELECT id FROM folder WHERE id=? UNION ALL SELECT f.id FROM folder f JOIN subtree s ON f.parent_id=s.id) SELECT id FROM subtree WHERE id=?`,
+  )
+    .bind(row.id, parentId)
+    .first();
+  if (cycle) throw new HttpError(400, "folder_cycle", "A folder cannot contain itself.");
+}
+
 export async function updateFolder(
   request: Request,
   env: Env,
@@ -209,33 +247,11 @@ export async function updateFolder(
   const input = updateFolderInputSchema.parse(await parseJson(request));
   const row = await env.DB.prepare("SELECT * FROM folder WHERE id=?").bind(id).first<FolderRow>();
   if (!row) throw new HttpError(404, "not_found", "Folder not found.");
-  // Editors rename folders, as in Google Drive; drives and moves stay with
-  // the owner.
-  const renamesFolderOnly = row.kind === "folder" && input.parentId === undefined;
-  if (
-    actor.type !== "user" ||
-    (access.role !== "owner" && !(renamesFolderOnly && access.role === "editor"))
-  )
-    throw new HttpError(403, "forbidden", "Only the drive owner can reorganize folders.");
-  if (row.kind === "personal" && input.name && input.name !== row.name)
-    throw new HttpError(400, "personal_drive", "Your personal drive is always called My Drive.");
-  if (input.parentId !== undefined) {
-    if (row.kind !== "folder")
-      throw new HttpError(400, "drive_root", "A drive cannot be moved inside a folder.");
-    const destination = await folderAccess(env, actor.userId!, input.parentId);
-    if (destination.driveId !== access.driveId)
-      throw new HttpError(
-        400,
-        "different_drive",
-        "Move folders within the same drive. Move documents individually between drives.",
-      );
-    const cycle = await env.DB.prepare(
-      `WITH RECURSIVE subtree(id) AS (SELECT id FROM folder WHERE id=? UNION ALL SELECT f.id FROM folder f JOIN subtree s ON f.parent_id=s.id) SELECT id FROM subtree WHERE id=?`,
-    )
-      .bind(id, input.parentId)
-      .first();
-    if (cycle) throw new HttpError(400, "folder_cycle", "A folder cannot contain itself.");
-  }
+  assertMayUpdate(actor, access.role, row, input);
+  if (input.parentId !== undefined)
+    await assertCanMove(env, actor, { row, driveId: access.driveId }, input.parentId);
+  const name = input.name ?? row.name;
+  const parentId = input.parentId ?? row.parent_id;
   // Test the subtree in the same statement as the move, so concurrent moves
   // cannot create a cycle between the earlier validation and this write.
   const updated = await env.DB.prepare(
@@ -244,15 +260,7 @@ export async function updateFolder(
   ) UPDATE folder SET name=?,parent_id=?,updated_at=? WHERE id=?
     AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM descendants WHERE id=?))`,
   )
-    .bind(
-      id,
-      input.name ?? row.name,
-      input.parentId ?? row.parent_id,
-      new Date().toISOString(),
-      id,
-      input.parentId ?? row.parent_id,
-      input.parentId ?? row.parent_id,
-    )
+    .bind(id, name, parentId, new Date().toISOString(), id, parentId, parentId)
     .run();
   if (!updated.meta.changes)
     throw new HttpError(
@@ -261,14 +269,7 @@ export async function updateFolder(
       "The destination changed. A folder cannot contain itself.",
     );
   return json({
-    data: mapFolder(
-      {
-        ...row,
-        name: input.name ?? row.name,
-        parent_id: input.parentId ?? row.parent_id,
-      },
-      access.role,
-    ),
+    data: mapFolder({ ...row, name, parent_id: parentId }, access.role),
   });
 }
 export async function deleteFolder(env: Env, actor: AuthenticatedActor, id: string) {
