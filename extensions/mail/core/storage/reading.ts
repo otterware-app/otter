@@ -142,6 +142,14 @@ export function getMessageSubject(accountId: string, messageId: string): string 
   return typeof row?.subject === "string" ? row.subject : undefined;
 }
 
+export function getMessageSender(accountId: string, messageId: string): string | undefined {
+  const row = stmt(getDb(), "SELECT fromEmail FROM messages WHERE accountId = ? AND id = ?").get(
+    accountId,
+    messageId,
+  );
+  return typeof row?.fromEmail === "string" ? row.fromEmail : undefined;
+}
+
 export function getMessageDetail(accountId: string, messageId: string): MessageDetail | null {
   const d = getDb();
   const row = stmt(d, "SELECT * FROM messages WHERE accountId = ? AND id = ?").get(

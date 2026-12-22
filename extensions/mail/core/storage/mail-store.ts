@@ -78,6 +78,7 @@ export {
   getThreadSummaries,
   getThreadMessages,
   getMessageDetail,
+  getMessageSender,
   getStoredDraftRevision,
   getStoredReplyHeaders,
   getDraftId,

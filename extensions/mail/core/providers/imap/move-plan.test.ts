@@ -5,10 +5,14 @@ import { ensureFolder, Folders } from "./folders.ts";
 import { planMoves } from "./move-plan.ts";
 
 vi.mock("@otter/runtime/connections/account-store", () => ({
-  getAccount: async () => ({ email: "Ann@example.test" }),
+  getAccount: async () => ({ email: "Ann@example.test", sendAs: ["sales@example.test"] }),
 }));
 let origins: Record<string, string> = {};
-vi.mock("../../storage/mail-store.ts", () => ({ getKv: () => JSON.stringify(origins) }));
+let sender = "bob@example.test";
+vi.mock("../../storage/mail-store.ts", () => ({
+  getKv: () => JSON.stringify(origins),
+  getMessageSender: () => sender,
+}));
 vi.mock("./folders.ts", async (original) => ({
   ...(await original<typeof import("./folders.ts")>()),
   ensureFolder: vi.fn(),
@@ -43,16 +47,11 @@ const created = (path: string) => ({
 async function plan(
   paths: string[],
   change: LabelChange,
-  {
-    thread = true,
-    list = all,
-    from,
-  }: { thread?: boolean; list?: ImapFolder[]; from?: string } = {},
+  { thread = true, list = all }: { thread?: boolean; list?: ImapFolder[] } = {},
 ) {
   const rows = paths.map((path, i) => ({
     id: `7:${i + 1}:${path}`,
     labelIds: [],
-    fromEmail: from,
   }));
   const moves = await planMoves({
     accountId: "ann",
@@ -67,6 +66,7 @@ async function plan(
 
 beforeEach(() => {
   origins = {};
+  sender = "bob@example.test";
   vi.mocked(ensureFolder)
     .mockReset()
     .mockImplementation(async (_account, _client, role, name) => {
@@ -158,10 +158,8 @@ describe("Choosing which messages move, and where", () => {
       "1:Trash > Work",
       "2:Trash > INBOX",
     ]);
-    expect(await plan(["Trash", "Trash"], change, { from: "ann@EXAMPLE.test" })).toEqual([
-      "1:Trash > Work",
-      "2:Trash > Sent",
-    ]);
+    for (sender of ["ann@EXAMPLE.test", "sales@example.test"])
+      expect(await plan(["Trash", "Trash"], change)).toEqual(["1:Trash > Work", "2:Trash > Sent"]);
   });
 
   it("ignores where mail was trashed from when it leaves Junk or Archive", async () => {

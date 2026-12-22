@@ -1,12 +1,13 @@
 import { ARCHIVE_LABEL_ID } from "@otter/contracts";
 
 import { getAccount } from "@otter/runtime/connections/account-store";
+import { ownAddress } from "@otter/shared/mail-address";
 import type { ImapClient } from "../../protocols/index.ts";
 import type { LabelChange } from "../provider.ts";
 import { ensureFolder, parseMessageId, type Folder, type Folders, type Role } from "./folders.ts";
 import * as store from "../../storage/mail-store.ts";
 
-export type Row = { id: string; labelIds: string[]; fromEmail?: string };
+export type Row = { id: string; labelIds: string[] };
 
 type MoveRequest = {
   accountId: string;
@@ -100,12 +101,13 @@ async function fileInto(request: MoveRequest, target: string): Promise<Moves> {
 
 async function putBack(request: MoveRequest, roles: Role[]): Promise<Moves> {
   const { accountId, folders, rows } = request;
-  const ownAddress = (await getAccount(accountId))?.email.toLowerCase();
+  const account = await getAccount(accountId);
   const origins = trashedFrom(accountId);
   const home = (row: Row, role: Role): Folder | undefined => {
     const origin = role === "TRASH" ? folders.get(origins[row.id] ?? "") : undefined;
     if (origin) return origin;
-    const own = row.fromEmail && row.fromEmail.toLowerCase() === ownAddress;
+    const sender = store.getMessageSender(accountId, row.id);
+    const own = account && ownAddress(account, sender);
     return (own ? folders.withRole("SENT") : undefined) ?? folders.withRole("INBOX");
   };
   const moves: Moves = new Map();
