@@ -99,6 +99,7 @@ it("binds prepared mail reads and schema setup to each instance behind a reused 
 it("keeps individual database handles separate while the same host is running", () => {
   const first = { database: current, bridge };
   setState("user", "first");
+  const opened = first.bridge.exec.mock.calls.length;
   current = new DatabaseSync(":memory:");
   databases.push(current);
   bridge = makeBridge();
@@ -108,7 +109,7 @@ it("keeps individual database handles separate while the same host is running", 
   current = first.database;
   bridge = first.bridge;
   expect(state("user")).toBe("first");
-  expect(bridge.exec).toHaveBeenCalledOnce();
+  expect(bridge.exec).toHaveBeenCalledTimes(opened);
 });
 
 it("reuses active statements without retaining every search query shape", () => {

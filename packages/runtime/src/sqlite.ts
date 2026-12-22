@@ -1,14 +1,15 @@
 import { backendCache } from "./cache.ts";
+import { migrate, type Migrations } from "./migrations.ts";
 import { platform, type SqlDatabase, type SqlStatement } from "./platform.ts";
 
 // A host may reuse its bridge object after opening a different database.
-export function databaseFor(initialize: (db: SqlDatabase) => void) {
+export function databaseFor(owner: string, migrations: Migrations) {
   const ready = backendCache(() => new WeakSet<SqlDatabase>());
   return () => {
     const db = platform().database();
     const opened = ready();
     if (!opened.has(db)) {
-      initialize(db);
+      migrate(db, owner, migrations);
       opened.add(db);
     }
     return db;

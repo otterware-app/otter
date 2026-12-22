@@ -185,7 +185,10 @@ lifetimes. Choose the narrowest owner that can change the result.
   [useMailboxSelection](../extensions/mail/client/selection.ts) for selections. A mailbox ID
   can outlive a login or a change of IMAP server. Capture a mailbox session before a request
   that might outlive the connection. Bind SQLite statements to their backend with
-  [databaseFor](../packages/runtime/src/sqlite.ts).
+  [databaseFor](../packages/runtime/src/sqlite.ts). Each store lists its
+  [migrations](../packages/runtime/src/migrations.ts) by number, and its database records which
+  ran. Never edit one that shipped. Only add to a table: Stable opens a database Nightly
+  changed.
 - An open draft also has a revision. Carry it through saving, sending and discarding. Preserve
   conflicting edits until the user chooses a version. Check the draft and the outgoing
   submission when reconciling an uncertain send.
