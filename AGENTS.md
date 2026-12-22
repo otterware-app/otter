@@ -263,8 +263,11 @@ Desktop can run without one. Web needs one to keep its sign-ins alive.
 - Core and client share contracts and shared code. Keep them independent of one another.
   Never import Electron, Node or backend internals in a screen. Go through the appropriate
   app host for platform capabilities.
-- Use Effect where interruption, scoped resources, concurrency or recovery matter. Keep
-  pure logic in plain functions. Each `startCore` owns one managed runtime. Scope work and
+- Write backend work in Effect from end to end, with named failures in its types, and move
+  existing flows over when changing them. Keep pure logic in plain functions and screens in plain
+  React. Read data from outside with a schema, never a cast. See
+  [Effect and types](docs/architecture.md#effect-and-types).
+- Each `startCore` owns one managed runtime. Scope work and
   cleanup to the backend, account, mailbox or view that started it. Keep mutable caches
   backend-local. Await shutdown before replacing the host.
 - A Promise may keep running after interruption. Pass an abort signal when supported and

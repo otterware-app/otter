@@ -1,6 +1,6 @@
 ---
 name: maintain
-description: Otter's weekly maintenance run - find the one thing most worth fixing (a real error, an untested risky path, or a hotspot) and open at most one small pull request for it. Use for the scheduled maintenance run, or when asked to do maintenance or look after the codebase's health.
+description: Otter's weekly maintenance run - find the one thing most worth fixing (a real error, an untested risky path, unchecked data or a half-Effect flow, or a hotspot) and open at most one small pull request for it. Use for the scheduled maintenance run, or when asked to do maintenance or look after the codebase's health.
 ---
 
 # Maintain Otter
@@ -31,7 +31,13 @@ and a bug is better found here than by them.
    one behavior whose failure loses or repeats someone's mail, work or money. Break the code on
    purpose: if no test fails, write the one that does, then restore the code. A bug it uncovers is
    the pull request.
-3. **A hotspot.** `pnpm hotspots` ranks files by branches times recent changes. Go through the top
+3. **Outside data nobody checks, or a flow half in Effect.** See
+   [Effect and types](../../../docs/architecture.md#effect-and-types). Take one boundary where a
+   provider's or gateway's answer is cast rather than read by a schema, or one backend flow that
+   leaves Effect midway or hides a failure its caller should tell apart. Start where a mistake costs
+   the most: sending, sync, sign-in. Convert the whole flow or none of it, and show what the types
+   or the schema now catch. Alternate with hotspots: if the last run did this, look there first.
+4. **A hotspot.** `pnpm hotspots` ranks files by branches times recent changes. Go through the top
    five, skipping any a run handled in the last month. Read the recent commits to learn why each
    keeps changing. Unrelated features meeting in one file is worth fixing; one feature under way
    usually isn't. Name one specific problem, like "every new mail action edits three places here",

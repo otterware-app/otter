@@ -17,7 +17,10 @@ Read and propose. Change no code, open no pull request or issue, start no subage
 4. Look for rules `AGENTS.md` states that the code no longer follows, packages that always change
    together, two ways of doing one thing, layers that only pass calls along, and code scattered over
    files too small to mean anything alone.
-5. Read what the last reviews proposed, if this thread has them, and what became of it.
+5. See how far [Effect and types](../../../docs/architecture.md#effect-and-types) holds: flows that
+   leave Effect midway, failures callers can't tell apart, outside data read with a cast. Say which
+   flow would gain the most from moving next.
+6. Read what the last reviews proposed, if this thread has them, and what became of it.
 
 ## Propose
 
