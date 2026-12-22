@@ -1,11 +1,11 @@
 import type { SqlError } from "effect/sql/SqlError";
 import { D1Client } from "@effect/sql-d1/D1Client";
 import * as S from "effect/Schema";
-import { attempt } from "@otter/shared/effects";
+import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import * as Cache from "effect/Cache";
 import { storageLocationSchema, type StorageLocation } from "@otter/contracts/drive";
-import { decodeFirst } from "../database";
+import { decodeFirst, storedJson } from "../database";
 import { HttpError } from "../http";
 import type { Env } from "../types";
 import { azureDriver } from "./azure";
@@ -24,13 +24,19 @@ export const StorageBackendRow = S.Struct({
   drive_id: S.String,
   name: S.String,
   provider: S.Literals(["s3", "gcs", "azure"]),
-  location_json: S.fromJsonString(storageLocationSchema),
+  location_json: storedJson,
   credentials_ciphertext: S.String,
   created_by_user_id: S.String,
   created_at: S.String,
   verified_at: S.NullOr(S.String),
 });
 export type StorageBackendRow = typeof StorageBackendRow.Type;
+const readLocation = S.decodeUnknownSync(storageLocationSchema, { errors: "all" });
+
+export function storageLocation(row: StorageBackendRow) {
+  if (row.location_json === undefined) throw new Error("Invalid storage location");
+  return readLocation(row.location_json);
+}
 
 /** Otterware's own R2 bucket, through the binding. */
 export function otterwareStorage(env: Env): StorageDriver {
@@ -92,7 +98,7 @@ export const backendDriver = Effect.fnUntraced(function* (
   row: StorageBackendRow,
 ): Effect.fn.Return<StorageDriver, Error | HttpError> {
   return driverFor(
-    row.location_json,
+    yield* evaluate(() => storageLocation(row)),
     yield* openCredentials(env, row.id, row.credentials_ciphertext),
   );
 });

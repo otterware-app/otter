@@ -1,4 +1,3 @@
-import * as Option from "effect/Option";
 import type { SqlError } from "effect/sql/SqlError";
 import { D1Client } from "@effect/sql-d1/D1Client";
 import { recordKey } from "@otter/contracts/formats";
@@ -15,7 +14,7 @@ import {
   completeMultipartInputSchema,
 } from "@otter/contracts/drive";
 import { waitUntil } from "cloudflare:workers";
-import { decodeFirst, decodeRows } from "../database";
+import { decodeFirst, decodeRows, storedJson } from "../database";
 import { assertCanWrite } from "../actor";
 import { HttpError, json, parseJson, requestBody } from "../http";
 import { storageFor, storageResolver, uploadStorageId } from "../storage";
@@ -71,9 +70,7 @@ const UploadRow = S.Struct({
   expected_current_version: S.NullOr(S.Number),
   label: S.String,
   entry_path: S.String,
-  manifest_json: S.NullOr(S.fromJsonString(S.mutable(S.Array(storedFile)))).pipe(
-    S.catchDecoding(() => Effect.succeed(Option.some(null))),
-  ),
+  manifest_json: storedJson,
   state: S.Literals(["pending", "complete", "aborted"]),
   created_at: S.String,
   expires_at: S.String,
@@ -120,10 +117,11 @@ const loadUpload = Effect.fnUntraced(function* (
 });
 
 // Only surface an unreadable manifest after checking ownership, expiry and access.
+const readManifest = S.decodeUnknownEffect(S.mutable(S.Array(storedFile)));
 const uploadManifest = (upload: UploadRow) =>
-  upload.manifest_json === null
+  upload.manifest_json === undefined
     ? Effect.fail(new Error("Invalid upload manifest"))
-    : Effect.succeed(upload.manifest_json);
+    : readManifest(upload.manifest_json);
 
 const uploadedFile = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,

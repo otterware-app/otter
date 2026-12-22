@@ -14,7 +14,7 @@ import {
 import { decodeFirst, decodeRows } from "./database";
 import { folderAccess } from "./folders";
 import { HttpError, json, requestBody } from "./http";
-import { driverFor, probeStorage, storageFor, StorageBackendRow } from "./storage";
+import { driverFor, probeStorage, storageFor, storageLocation, StorageBackendRow } from "./storage";
 import { openCredentials, sealCredentials } from "./storage/credentials";
 import type { AuthenticatedActor, Env } from "./types";
 
@@ -140,7 +140,7 @@ function mapBackend(row: BackendListRow): StorageBackend {
   return {
     id: row.id,
     name: row.name,
-    location: row.location_json,
+    location: storageLocation(row),
     isDefault: Boolean(row.is_default),
     fileCount: row.file_count,
     byteSize: row.byte_size,
@@ -316,7 +316,7 @@ const updateStorage = Effect.fnUntraced(function* (
 
   const row = yield* backendRow(driveId, backendId);
   const input = yield* readRotateCredentials(request);
-  const location = row.location_json;
+  const location = yield* evaluate(() => storageLocation(row));
   const current = yield* openCredentials(env, row.id, row.credentials_ciphertext);
   let next: Record<string, string> | null = null;
   if (location.provider === "azure") {

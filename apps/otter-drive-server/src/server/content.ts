@@ -3,21 +3,18 @@ import { D1Client } from "@effect/sql-d1/D1Client";
 import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
-import { decodeFirst } from "./database";
+import { decodeFirst, storedJson } from "./database";
 import { HttpError } from "./http";
 import { artifactAccess, linkOpensDocument } from "./access";
 import type { Env } from "./types";
 import { storageFor } from "./storage";
 
 const FolderIdRow = S.Struct({ folder_id: S.String });
-const ApiKeyRow = S.Struct({
-  metadata: S.Union([
-    S.Null,
-    S.Literal(""),
-    S.fromJsonString(S.Struct({ folderId: S.optional(S.NullOr(S.String)) })),
-  ]),
-  permissions: S.fromJsonString(S.Struct({ artifact: S.optional(S.NullOr(S.Array(S.String))) })),
-});
+const ApiKeyRow = S.Struct({ metadata: storedJson, permissions: storedJson });
+const readPermissions = S.decodeUnknownEffect(
+  S.Struct({ artifact: S.optional(S.NullOr(S.Array(S.String))) }),
+);
+const readMetadata = S.decodeUnknownEffect(S.Struct({ folderId: S.optional(S.NullOr(S.String)) }));
 const PreviewStorageBackendIdRow = S.Struct({ preview_storage_backend_id: S.NullOr(S.String) });
 
 const grantSchema = S.Struct({
@@ -173,15 +170,19 @@ const assertGrantAccess = Effect.fnUntraced(function* (grant: GrantPayload) {
     return yield* Effect.fail(new HttpError(403, "access_revoked", "Document access was removed."));
   let keyScope: string | null = null;
   if (keyId) {
-    const key =
-      yield* sql`SELECT metadata,permissions FROM apikey WHERE id=${keyId} AND referenceId=${userId} AND enabled=1 AND (expiresAt IS NULL OR expiresAt>${new Date().toISOString()})`.pipe(
-        decodeFirst(ApiKeyRow),
-      );
-    if (!key || !key.permissions.artifact?.includes("read"))
+    const key = yield* sql`SELECT coalesce(nullif(metadata, ''), '{}') AS metadata, permissions
+        FROM apikey WHERE id=${keyId} AND referenceId=${userId} AND enabled=1 AND (expiresAt IS NULL OR expiresAt>${new Date().toISOString()})`.pipe(
+      decodeFirst(ApiKeyRow),
+    );
+    if (key && key.permissions === undefined)
+      return yield* Effect.fail(new Error("Invalid API key permissions"));
+    if (!key || !(yield* readPermissions(key.permissions)).artifact?.includes("read"))
       return yield* Effect.fail(
         new HttpError(403, "access_revoked", "API key access was removed."),
       );
-    keyScope = key.metadata ? (key.metadata.folderId ?? null) : null;
+    if (key.metadata === undefined)
+      return yield* Effect.fail(new Error("Invalid API key metadata"));
+    keyScope = (yield* readMetadata(key.metadata)).folderId ?? null;
   }
   const role = yield* artifactAccess(
     { userId, keyScopeId: keyScope },

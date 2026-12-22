@@ -26,7 +26,9 @@ import {
   createUpload,
   uploadFile,
 } from "./artifacts/uploads";
-import { serveRawContent, startContentSession } from "./content";
+import { respond } from "./http";
+import { driveStorage } from "./storage-backends";
+import { signContentGrant, serveRawContent, startContentSession } from "./content";
 import type { AuthenticatedActor, Env } from "./types";
 
 const readArtifactListResponse = S.decodeUnknownSync(artifactListResponseSchema);
@@ -332,23 +334,30 @@ describe("discarding unpublished versions", () => {
     }
   });
 
-  it("keeps an unreadable upload private and never publishes a partial version", async () => {
-    const { env, db, draft } = await fixture();
-    const session = await draft();
-    db.prepare("UPDATE artifact_upload SET manifest_json = ? WHERE id = ?").run("[{}]", session.id);
-    await expect(
-      runDrive(env, completeUpload(env, { ...actor, id: "someone-else" }, session.id)),
-    ).rejects.toMatchObject({
-      status: 404,
-      code: "upload_not_found",
-    });
-    await expect(runDrive(env, completeUpload(env, actor, session.id))).rejects.toThrow(
-      "Invalid upload manifest",
-    );
-    expect(
-      db.prepare("SELECT state FROM artifact WHERE id = ?").get(session.artifactId)?.state,
-    ).toBe("draft");
-  });
+  it.each([
+    ["{", "Invalid upload manifest"],
+    ["[{}]", "Missing key"],
+  ])(
+    "keeps an unreadable upload private and never publishes a partial version (%s)",
+    async (manifest, reason) => {
+      const { env, db, draft } = await fixture();
+      const session = await draft();
+      db.prepare("UPDATE artifact_upload SET manifest_json = ? WHERE id = ?").run(
+        manifest,
+        session.id,
+      );
+      await expect(
+        runDrive(env, completeUpload(env, { ...actor, id: "someone-else" }, session.id)),
+      ).rejects.toMatchObject({
+        status: 404,
+        code: "upload_not_found",
+      });
+      await expect(runDrive(env, completeUpload(env, actor, session.id))).rejects.toThrow(reason);
+      expect(
+        db.prepare("SELECT state FROM artifact WHERE id = ?").get(session.artifactId)?.state,
+      ).toBe("draft");
+    },
+  );
 
   it("publishes only one immutable version when two completions race", async () => {
     const { env, db, database, draft } = await fixture();
@@ -817,5 +826,96 @@ describe("an app reading documents in place", () => {
     expect(session.headers.get("location")).toBe(
       "https://usercontent.otterware.app/raw/a/artifact-1/version-2/docs/README.md",
     );
+  });
+});
+
+describe("damaged stored JSON", () => {
+  async function storageFixture() {
+    const { db, env } = await fixture();
+    db.exec(`INSERT INTO storage_backend
+      (id, drive_id, name, provider, location_json, credentials_ciphertext, created_by_user_id, created_at)
+      VALUES ('bad','org-1','Damaged','s3','{}','sealed','user-1','2026-01-01'),
+      ('good','org-1','Working','gcs','{"provider":"gcs","bucket":"files","prefix":""}','sealed','user-1','2026-01-01')`);
+    return (method: string, ...rest: string[]) =>
+      runDrive(
+        env,
+        respond(
+          driveStorage(
+            new Request(env.APP_URL, {
+              method,
+              ...(method === "PATCH" ? { body: JSON.stringify({ name: "New name" }) } : {}),
+            }),
+            env,
+            actor,
+            actor.folderId,
+            rest,
+          ),
+        ),
+      );
+  }
+
+  it("omits only the storage connection with an unreadable location", async () => {
+    const storage = await storageFixture();
+    const response = await storage("GET");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ data: { backends: [{ id: "good" }] } });
+  });
+
+  it("disconnects unused storage without reading its location", async () => {
+    const storage = await storageFixture();
+    expect((await storage("DELETE", "bad")).status).toBe(204);
+  });
+
+  it("reports an invalid location when rotating storage credentials", async () => {
+    const storage = await storageFixture();
+    const response = await storage("PATCH", "bad");
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "validation_error" } });
+  });
+
+  it.each([
+    [null, null, 400, "validation_error"],
+    ['{"artifact":["read"]}', '{"folderId":5}', 400, "validation_error"],
+    ["{}", "{", 403, "access_revoked"],
+  ] as const)(
+    "checks key permissions %s before metadata %s",
+    async (permissions, metadata, status, code) => {
+      const { db, env } = await fixture();
+      db.prepare(`INSERT INTO apikey(id,configId,referenceId,key,enabled,createdAt,updatedAt,permissions,metadata)
+      VALUES('key','user','user-1','test',1,'2026-01-01','2026-01-01',?,?)`).run(
+        permissions,
+        metadata,
+      );
+      const token = await runDrive(
+        env,
+        signContentGrant(env, {
+          principal: { userId: "user-1", keyId: "key" },
+          artifactId: "artifact-1",
+          versionId: "version-2",
+          entryPath: "docs/README.md",
+        }),
+      );
+      const response = await runDrive(
+        env,
+        respond(startContentSession(new Request(env.CONTENT_URL), env, token)),
+      );
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ error: { code } });
+    },
+  );
+
+  it("reports the manifest field for a pending upload owned by the caller", async () => {
+    const { db, env, create, requestForFile } = await fixture();
+    const session = await create();
+    db.prepare("UPDATE artifact_upload SET manifest_json = ? WHERE id = ?").run("[{}]", session.id);
+    const upload = requestForFile();
+    const response = await runDrive(
+      env,
+      respond(uploadFile(upload.request, env, actor, session.id, upload.encodedPath)),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: { code: "validation_error", details: [{ path: [0, "path"] }] },
+    });
   });
 });

@@ -1,6 +1,7 @@
 import * as D1 from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import type { Statement } from "effect/sql/Statement";
 import type { Env } from "./types";
 
@@ -25,3 +26,9 @@ export function decodeFirst<A>(schema: S.ConstraintDecoder<A>) {
       ),
     );
 }
+
+// Some operations can still use the row without reading this column.
+// Keep malformed JSON distinct from a well-formed value with an invalid shape.
+export const storedJson = S.UndefinedOr(S.NullOr(S.fromJsonString(S.Json))).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
