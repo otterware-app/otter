@@ -114,7 +114,3 @@ export function getWindowUrl(htmlFileName: string): string {
   if (devServerUrl) return `${devServerUrl}/${htmlFileName}`;
   return `${RENDERER_SCHEME}://${RENDERER_HOST}/${htmlFileName}`;
 }
-
-export function isDevServer(): boolean {
-  return devServerUrl != null;
-}

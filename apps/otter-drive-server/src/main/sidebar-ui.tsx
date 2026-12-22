@@ -1,5 +1,4 @@
-import { useState, type ComponentProps, type ReactNode } from "react";
-import { ChevronDownIcon } from "lucide-react";
+import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -71,43 +70,6 @@ export function SidebarRow({
       <span className="min-w-0 flex-1 truncate">{title}</span>
       {trailing ?? (count !== undefined ? <RowCount count={count} selected={selected} /> : null)}
     </button>
-  );
-}
-
-/** A collapsible group of rows under a plain muted heading (Codex's "Projects"). */
-export function SidebarSection({
-  title,
-  action,
-  children,
-}: {
-  title: string;
-  action?: ReactNode;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(true);
-  return (
-    <div className="mt-4">
-      <div className="group flex h-8 items-center gap-1 rounded-lg pr-1">
-        <button
-          type="button"
-          onClick={() => setOpen((current) => !current)}
-          aria-expanded={open}
-          className="flex h-8 items-center gap-1 rounded-lg px-(--sidebar-row-content-inset) text-[13px] font-normal text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-focus-ring"
-        >
-          {title}
-          <ChevronDownIcon
-            className={cn("size-3.5", open ? "opacity-0 group-hover:opacity-100" : "-rotate-90")}
-          />
-        </button>
-        <span className="flex-1" />
-        {action ? (
-          <span className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
-            {action}
-          </span>
-        ) : null}
-      </div>
-      {open ? <div className="flex flex-col gap-0.5">{children}</div> : null}
-    </div>
   );
 }
 

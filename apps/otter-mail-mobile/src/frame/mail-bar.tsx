@@ -3,14 +3,8 @@ import { capabilitiesOf } from "@otter/extension-mail/client/capabilities";
 import {
   CUSTOM_MAILBOX_FOLDERS,
   customFolderRules,
-  memberName,
 } from "@otter/extension-mail/client/custom-mailboxes";
-import {
-  syncLabel,
-  useCombinedCounts,
-  useLabels,
-  useSyncStatus,
-} from "@otter/extension-mail/client/hooks";
+import { syncLabel, useCombinedCounts, useSyncStatus } from "@otter/extension-mail/client/hooks";
 import { ALL_MAIL_LABEL_ID, folderName } from "@otter/extension-mail/client/label-names";
 import type { MailAccount, MailLabel, MessageSummary } from "@otter/extension-mail/client/types";
 import {
@@ -431,9 +425,6 @@ export function RecentsCard({
     </GlassCard>
   );
 }
-
-// Keep unused imports out of bundle — helper re-exported if needed elsewhere.
-export { memberName, useLabels };
 
 const styles = StyleSheet.create({
   splitRow: {

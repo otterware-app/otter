@@ -2,21 +2,17 @@
  * Ported from T3 Code (github.com/pingdotgg/t3code at a107f8a07; MIT, see
  * THIRD_PARTY_NOTICES.md):
  * apps/web/src/components/settings/themeInspector.ts. Mail uses its spotlight
- * (a color picked in the editor dims everything that doesn't paint with it);
- * the element picking (Inspect) is here but unused. Mail: a role's probe
+ * (a color picked in the editor dims everything that doesn't paint with it),
+ * not its element picking (Inspect). Mail: a role's probe
  * covers every CSS variable it paints (apply-theme.ts), on the root and on
  * the sidebar, which sets its own.
  */
-import { THEME_COLOR_ROLES, type ThemeColorRole } from "@otter/shared/themes";
+import type { ThemeColorRole } from "@otter/shared/themes";
 import { themeRoleVariables } from "../../theme/apply-theme";
 
 export type ThemePaintKind = "background" | "border" | "foreground";
 
 export type ThemePaintSnapshot = Readonly<Record<ThemePaintKind, string>>;
-export type ThemeElementInspection = Readonly<{
-  element: Element;
-  role: ThemeColorRole;
-}>;
 
 const THEME_PAINT_KIND_ORDER: ReadonlyArray<ThemePaintKind> = [
   "background",
@@ -32,63 +28,7 @@ const THEME_TOKEN_ALTERNATE_PROBE_COLOR = "#fe01a7";
 const THEME_SPOTLIGHT_ID = "theme-inspector-spotlight";
 const THEME_SPOTLIGHT_MASK_ID = "theme-inspector-spotlight-mask";
 const THEME_SPOTLIGHT_GLOW_ID = "theme-inspector-spotlight-glow";
-const THEME_HOVER_ID = "theme-inspector-hover";
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
-
-const THEME_UTILITY_ROLES: Readonly<Partial<Record<string, ThemeColorRole>>> = {
-  background: "canvas",
-  foreground: "text",
-  card: "surface",
-  "card-foreground": "text",
-  popover: "surfaceOverlay",
-  "popover-foreground": "text",
-  "surface-raised": "surfaceRaised",
-  primary: "messageAction",
-  "primary-foreground": "messageActionForeground",
-  secondary: "secondary",
-  "secondary-foreground": "secondaryForeground",
-  muted: "muted",
-  "muted-foreground": "mutedForeground",
-  placeholder: "placeholder",
-  "secondary-label": "secondaryLabel",
-  "icon-muted": "iconMuted",
-  accent: "accentSurface",
-  "accent-foreground": "accentSurfaceForeground",
-  destructive: "error",
-  "destructive-foreground": "errorForeground",
-  error: "error",
-  "error-foreground": "errorForeground",
-  "error-surface": "errorSurface",
-  warning: "warning",
-  "warning-foreground": "warningForeground",
-  "warning-surface": "warningSurface",
-  update: "update",
-  "update-foreground": "updateForeground",
-  "update-surface": "updateSurface",
-  message: "messageSurface",
-  "message-foreground": "messageForeground",
-  "message-action": "messageAction",
-  "message-action-foreground": "messageActionForeground",
-  "message-action-hover": "messageActionHover",
-  sidebar: "sidebar",
-  "sidebar-foreground": "sidebarForeground",
-  "sidebar-muted-foreground": "sidebarMutedForeground",
-  "sidebar-control-surface": "sidebarControlSurface",
-  "sidebar-row-hover": "sidebarRowHover",
-  "sidebar-row-active": "sidebarRowActive",
-  "sidebar-row-selected": "sidebarRowSelected",
-  "sidebar-border": "sidebarBorder",
-  border: "border",
-  input: "input",
-  ring: "focus",
-  "focus-ring": "focus",
-};
-
-const THEME_UTILITY_PREFIXES: Readonly<Record<ThemePaintKind, ReadonlyArray<string>>> = {
-  background: ["bg-"],
-  border: ["border-", "outline-", "ring-"],
-  foreground: ["text-", "caret-", "fill-", "stroke-"],
-};
 
 function clearThemeInspectorAttribute(attribute: string): void {
   document
@@ -99,10 +39,6 @@ function clearThemeInspectorAttribute(attribute: string): void {
 export function clearThemeInspectorHighlights(): void {
   clearThemeInspectorAttribute(THEME_INSPECTOR_MATCH_ATTRIBUTE);
   document.getElementById(THEME_SPOTLIGHT_ID)?.remove();
-}
-
-export function clearThemeInspectorHover(): void {
-  document.getElementById(THEME_HOVER_ID)?.remove();
 }
 
 function svgElement<Name extends keyof SVGElementTagNameMap>(
@@ -144,34 +80,6 @@ function spotlightRect(element: Element): {
     height: bounds.height + padding * 2,
     radius: Math.min(18, Math.max(7, elementRadius + padding)),
   };
-}
-
-export function showThemeInspectorHover(inspection: ThemeElementInspection, label: string): void {
-  const rectangle = spotlightRect(inspection.element);
-  if (!rectangle) {
-    clearThemeInspectorHover();
-    return;
-  }
-
-  let hover = document.getElementById(THEME_HOVER_ID);
-  if (!hover) {
-    hover = document.createElement("div");
-    hover.id = THEME_HOVER_ID;
-    hover.setAttribute("aria-hidden", "true");
-    const tokenLabel = document.createElement("span");
-    tokenLabel.dataset.themeInspectorHoverLabel = "";
-    hover.append(tokenLabel);
-    document.body.append(hover);
-  }
-
-  hover.style.left = `${rectangle.x}px`;
-  hover.style.top = `${rectangle.y}px`;
-  hover.style.width = `${rectangle.width}px`;
-  hover.style.height = `${rectangle.height}px`;
-  hover.style.borderRadius = `${rectangle.radius}px`;
-  hover.dataset.placement = rectangle.y < 32 ? "below" : "above";
-  const tokenLabel = hover.querySelector<HTMLElement>("[data-theme-inspector-hover-label]");
-  if (tokenLabel) tokenLabel.textContent = label;
 }
 
 function renderThemeInspectorSpotlight(elements: ReadonlyArray<Element>): void {
@@ -267,10 +175,7 @@ function elementHasVisibleText(element: Element): boolean {
   );
 }
 
-function getThemePaintSnapshot(
-  element: Element,
-  { forHitTest = false }: { forHitTest?: boolean } = {},
-): ThemePaintSnapshot | null {
+function getThemePaintSnapshot(element: Element): ThemePaintSnapshot | null {
   const style = window.getComputedStyle(element);
   if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
     return null;
@@ -292,7 +197,7 @@ function getThemePaintSnapshot(
   if (style.boxShadow !== "none") borderPaints.push(style.boxShadow);
 
   const foregroundPaints: Array<string> = [];
-  if (forHitTest || elementHasVisibleText(element)) foregroundPaints.push(style.color);
+  if (elementHasVisibleText(element)) foregroundPaints.push(style.color);
   if (element instanceof SVGElement) foregroundPaints.push(style.fill, style.stroke);
   if (element.matches("input, textarea")) foregroundPaints.push(style.caretColor);
   if (style.textDecorationLine !== "none") foregroundPaints.push(style.textDecorationColor);
@@ -368,55 +273,8 @@ function applyThemeTokenProbes(roles: ReadonlyArray<ThemeColorRole>): () => void
 function themeInspectorCandidates(): ReadonlyArray<Element> {
   return [document.body, ...document.body.querySelectorAll("*")].filter(
     (element) =>
-      !element.closest("[data-theme-editor-panel]") &&
-      !element.closest(`#${THEME_SPOTLIGHT_ID}, #${THEME_HOVER_ID}`),
+      !element.closest("[data-theme-editor-panel]") && !element.closest(`#${THEME_SPOTLIGHT_ID}`),
   );
-}
-
-export function themeRoleFromUtilityClass(
-  className: string,
-  kind: ThemePaintKind,
-): ThemeColorRole | null {
-  // Stateful variants such as hover: and disabled: may not be contributing to
-  // the current paint. The computed-style probe below handles those exactly.
-  if (className.includes(":")) return null;
-  for (const prefix of THEME_UTILITY_PREFIXES[kind]) {
-    if (!className.startsWith(prefix)) continue;
-    const colorName = className.slice(prefix.length).split("/", 1)[0] ?? "";
-    return THEME_UTILITY_ROLES[colorName] ?? null;
-  }
-  return null;
-}
-
-function themeRoleFromUtilities(element: Element): ThemeColorRole | null {
-  for (const kind of THEME_PAINT_KIND_ORDER) {
-    for (const className of element.classList) {
-      const role = themeRoleFromUtilityClass(className, kind);
-      if (role) return role;
-    }
-  }
-  return null;
-}
-
-function themeInspectionCandidates(initialElement: Element): ReadonlyArray<Element> {
-  const candidates: Array<Element> = [];
-  let element: Element | null = initialElement;
-  while (element && element !== document.documentElement) {
-    if (!element.closest("[data-theme-editor-panel]")) candidates.push(element);
-    element = element.parentElement;
-  }
-  return candidates;
-}
-
-export function inspectThemeRoleFromUtilitiesAtElement(
-  initialElement: Element,
-): ThemeElementInspection | null {
-  if (initialElement.closest("[data-theme-editor-panel]")) return null;
-  for (const candidate of themeInspectionCandidates(initialElement)) {
-    const role = themeRoleFromUtilities(candidate);
-    if (role) return { element: candidate, role };
-  }
-  return null;
 }
 
 /**
@@ -469,54 +327,4 @@ export function highlightThemeRoleUsage(roles: ReadonlyArray<ThemeColorRole>): n
     }
   }
   return highlightedElements.size;
-}
-
-export function inspectThemeRoleAtElement(initialElement: Element): ThemeElementInspection | null {
-  if (initialElement.closest("[data-theme-editor-panel]")) return null;
-
-  const candidates = themeInspectionCandidates(initialElement);
-
-  // Most app paint comes from Tailwind's semantic color utilities. Those class
-  // names express the token dependency directly and avoid dozens of forced
-  // style recalculations on every pointer-down. Custom CSS still falls through
-  // to the exact computed-style probe.
-  const utilityInspection = inspectThemeRoleFromUtilitiesAtElement(initialElement);
-  if (utilityInspection) return utilityInspection;
-
-  const rolesByElement = withThemeTokenProbeSession(() => {
-    const baseline = new Map<Element, ThemePaintSnapshot>();
-    const roles = new Map<Element, Partial<Record<ThemePaintKind, ThemeColorRole>>>();
-    for (const candidate of candidates) {
-      const snapshot = getThemePaintSnapshot(candidate, { forHitTest: true });
-      if (snapshot) baseline.set(candidate, snapshot);
-    }
-
-    for (const role of THEME_COLOR_ROLES) {
-      const restore = applyThemeTokenProbe(role);
-      try {
-        for (const [candidate, before] of baseline) {
-          const after = getThemePaintSnapshot(candidate, { forHitTest: true });
-          if (!after) continue;
-          const candidateRoles = roles.get(candidate) ?? {};
-          for (const kind of changedThemePaintKinds(before, after)) {
-            candidateRoles[kind] ??= role;
-          }
-          roles.set(candidate, candidateRoles);
-        }
-      } finally {
-        restore();
-      }
-    }
-    return roles;
-  });
-
-  for (const candidate of candidates) {
-    const roles = rolesByElement.get(candidate);
-    if (!roles) continue;
-    for (const kind of THEME_PAINT_KIND_ORDER) {
-      const role = roles[kind];
-      if (role) return { element: candidate, role };
-    }
-  }
-  return null;
 }
