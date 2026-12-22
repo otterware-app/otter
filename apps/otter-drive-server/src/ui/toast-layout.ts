@@ -1,6 +1,4 @@
-/**
- * Stack layout for the toast viewport, from Otter Code's toast.logic.ts.
- */
+/** Adapted from T3 Code (github.com/pingdotgg/t3code, apps/web/src/components/ui/toast.logic.ts; MIT, see THIRD_PARTY_NOTICES.md). */
 
 /**
  * Base UI toast updates omit `undefined` fields, so callers that need to remove
