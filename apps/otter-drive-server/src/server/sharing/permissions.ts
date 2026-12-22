@@ -1,7 +1,7 @@
-import { attempt } from "@otter/shared/effects";
+import { D1Client } from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
 import { roleRank } from "../access";
-import type { FolderRow } from "../folders";
+import { FolderRow } from "../folders";
 import { HttpError } from "../http";
 import type { AuthenticatedActor, Env } from "../types";
 import type { Target } from "./target";
@@ -37,28 +37,13 @@ export function assertCanShare({ actor, target, drive }: SharingChange) {
 }
 
 export const audit = Effect.fnUntraced(function* (
-  { env, actor, target, drive }: SharingChange,
+  { actor, target, drive }: SharingChange,
   action: string,
   metadata: object,
 ) {
-  yield* attempt(() =>
-    env.DB.prepare(
-      `INSERT INTO audit_event
+  const sql = yield* D1Client;
+
+  yield* sql`INSERT INTO audit_event
       (id, folder_id, actor_type, actor_id, actor_name, action, resource_type, resource_id, metadata_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
-        crypto.randomUUID(),
-        target.folderId,
-        actor.type,
-        actor.id,
-        actor.name,
-        action,
-        target.type,
-        target.id,
-        JSON.stringify({ driveId: drive.id, ...metadata }),
-        new Date().toISOString(),
-      )
-      .run(),
-  );
+     VALUES (${crypto.randomUUID()}, ${target.folderId}, ${actor.type}, ${actor.id}, ${actor.name}, ${action}, ${target.type}, ${target.id}, ${JSON.stringify({ driveId: drive.id, ...metadata })}, ${new Date().toISOString()})`;
 });

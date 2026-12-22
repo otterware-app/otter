@@ -1,3 +1,4 @@
+import { D1Client } from "@effect/sql-d1/D1Client";
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
@@ -16,9 +17,13 @@ import {
 } from "better-auth/plugins";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 import type { DriveSessionResponse } from "@otter/contracts/relay";
+import { decodeFirst } from "./database";
 import { authorizeNewUser, normalizeEmail } from "./auth-policy";
 import { isPreviewHost } from "./host-policy";
 import type { Env } from "./types";
+
+const SubjectRow = S.Struct({ subject: S.String });
+const SuiteSessionRow = S.Struct({ accounts_token: S.String, expires_at: S.Number });
 
 const readDeviceSession = S.decodeUnknownSync(
   S.StructWithRest(S.Struct({ id: S.String, token: S.String, userId: S.String }), [
@@ -32,7 +37,7 @@ function readSession(env: Env, authorization: string) {
   );
 }
 
-export function createAuth(env: Env) {
+export function createAuth(env: Env, sql: D1Client) {
   // Bind each callback to its verified token, even when a user signs in on
   // two browsers concurrently and the stored provider token gets replaced.
   const otterSessions = new WeakMap<object, { sid: string; sub: string }>();
@@ -80,11 +85,10 @@ export function createAuth(env: Env) {
                 error: "invalid_identity",
                 errorDescription: "Sign in with your Otter account.",
               };
-            const deleted = yield* attempt(() =>
-              env.DB.prepare("SELECT subject FROM otter_identity_deleted WHERE subject = ?")
-                .bind(subject)
-                .first(),
-            );
+            const deleted =
+              yield* sql`SELECT subject FROM otter_identity_deleted WHERE subject = ${subject}`.pipe(
+                decodeFirst(SubjectRow),
+              );
             if (deleted)
               return {
                 error: "account_deleted",
@@ -101,13 +105,10 @@ export function createAuth(env: Env) {
             Effect.runPromise(
               Effect.gen(function* () {
                 // Memberships and shares name an email until its owner signs in.
-                yield* attempt(() =>
-                  env.DB.batch(
-                    ["drive_member", "share"].map((table) =>
-                      env.DB.prepare(
-                        `UPDATE ${table} SET user_id = ? WHERE user_id IS NULL AND email = (SELECT lower(email) FROM user WHERE id = ? AND emailVerified = 1)`,
-                      ).bind(session.userId, session.userId),
-                    ),
+                yield* sql.batch(
+                  ["drive_member", "share"].map(
+                    (table) =>
+                      sql`UPDATE ${sql(table)} SET user_id = ${session.userId} WHERE user_id IS NULL AND email = (SELECT lower(email) FROM user WHERE id = ${session.userId} AND emailVerified = 1)`,
                   ),
                 );
               }),
@@ -176,13 +177,10 @@ export function createAuth(env: Env) {
                       return;
                     if (!returned.session) return;
                     const device = yield* evaluate(() => readDeviceSession(returned.session));
-                    const linked = yield* attempt(() =>
-                      env.DB.prepare(
-                        "SELECT accounts_token, expires_at FROM otter_suite_session WHERE session_id = ?",
-                      )
-                        .bind(device.id)
-                        .first<{ accounts_token: string; expires_at: number }>(),
-                    );
+                    const linked =
+                      yield* sql`SELECT accounts_token, expires_at FROM otter_suite_session WHERE session_id = ${device.id}`.pipe(
+                        decodeFirst(SuiteSessionRow),
+                      );
                     if (!linked) return;
                     if (linked.expires_at <= Date.now()) {
                       yield* attempt(() => ctx.context.internalAdapter.deleteSession(device.token));
@@ -192,11 +190,7 @@ export function createAuth(env: Env) {
                     const parent = yield* readSession(env, `Bearer ${linked.accounts_token}`);
                     if (parent?.user.id === device.userId) {
                       // Prevent the default sliding session lifetime from extending this grant.
-                      yield* attempt(() =>
-                        env.DB.prepare("UPDATE session SET expiresAt = ? WHERE id = ?")
-                          .bind(new Date(linked.expires_at).toISOString(), device.id)
-                          .run(),
-                      );
+                      yield* sql`UPDATE session SET expiresAt = ${new Date(linked.expires_at).toISOString()} WHERE id = ${device.id}`;
                       return ctx.json({
                         ...returned,
                         session: {
@@ -224,11 +218,10 @@ export function createAuth(env: Env) {
                 if (!identity?.session.id) return yield* Effect.fail(new APIError("UNAUTHORIZED"));
                 const { expiresAt } = identity.session;
                 const subject = identity.user.id;
-                const deleted = yield* attempt(() =>
-                  env.DB.prepare("SELECT subject FROM otter_identity_deleted WHERE subject = ?")
-                    .bind(subject)
-                    .first(),
-                );
+                const deleted =
+                  yield* sql`SELECT subject FROM otter_identity_deleted WHERE subject = ${subject}`.pipe(
+                    decodeFirst(SubjectRow),
+                  );
                 if (deleted) return yield* Effect.fail(new APIError("UNAUTHORIZED"));
                 otterSessions.set(ctx.context, {
                   sid: identity.session.id,
@@ -274,20 +267,8 @@ export function createAuth(env: Env) {
                   ),
                 );
                 if (!device) return yield* Effect.fail(new APIError("INTERNAL_SERVER_ERROR"));
-                yield* attempt(() =>
-                  env.DB.prepare(
-                    "INSERT INTO otter_suite_session (session_id, accounts_token, expires_at) VALUES (?, ?, ?)",
-                  )
-                    .bind(device.id, authorization.slice(7), device.expiresAt.getTime())
-                    .run(),
-                );
-                yield* attempt(() =>
-                  env.DB.prepare(
-                    "DELETE FROM session WHERE id IN (SELECT session_id FROM otter_suite_session WHERE expires_at < ?)",
-                  )
-                    .bind(Date.now())
-                    .run(),
-                );
+                yield* sql`INSERT INTO otter_suite_session (session_id, accounts_token, expires_at) VALUES (${device.id}, ${authorization.slice(7)}, ${device.expiresAt.getTime()})`;
+                yield* sql`DELETE FROM session WHERE id IN (SELECT session_id FROM otter_suite_session WHERE expires_at < ${Date.now()})`;
                 yield* attempt(() => setSessionCookie(ctx, { session: device, user }));
                 return ctx.json({
                   token: device.token,

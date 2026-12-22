@@ -1,4 +1,4 @@
-import * as Effect from "effect/Effect";
+import { runDrive } from "./database";
 import { describe, expect, it } from "vite-plus/test";
 import {
   requestedRange,
@@ -31,7 +31,8 @@ function testEnv(): Env {
 describe("content grants", () => {
   it("creates a scoped content session with a host-only cookie", async () => {
     const env = testEnv();
-    const token = await Effect.runPromise(
+    const token = await runDrive(
+      env,
       signContentGrant(env, {
         principal: { service: true },
         artifactId: "artifact-1",
@@ -39,7 +40,8 @@ describe("content grants", () => {
         entryPath: "index.html",
       }),
     );
-    const response = await Effect.runPromise(
+    const response = await runDrive(
+      env,
       startContentSession(new Request(`http://localhost:3000/raw/session/${token}`), env, token),
     );
 
@@ -53,7 +55,8 @@ describe("content grants", () => {
 
   it("limits internal thumbnail renderer sessions to five minutes", async () => {
     const env = testEnv();
-    const token = await Effect.runPromise(
+    const token = await runDrive(
+      env,
       signContentGrant(env, {
         principal: { service: true },
         artifactId: "artifact-1",
@@ -61,7 +64,8 @@ describe("content grants", () => {
         entryPath: "demo.webm",
       }),
     );
-    const response = await Effect.runPromise(
+    const response = await runDrive(
+      env,
       startContentSession(new Request(`http://localhost:3000/raw/session/${token}`), env, token),
     );
     const cookie = response.headers.get("set-cookie") ?? "";
@@ -72,8 +76,8 @@ describe("content grants", () => {
 
   it("reuses thumbnail grants within a cache window", async () => {
     const env = testEnv();
-    expect(await Effect.runPromise(signThumbnailGrant(env, "previews/artifact/version.jpg"))).toBe(
-      await Effect.runPromise(signThumbnailGrant(env, "previews/artifact/version.jpg")),
+    expect(await runDrive(env, signThumbnailGrant(env, "previews/artifact/version.jpg"))).toBe(
+      await runDrive(env, signThumbnailGrant(env, "previews/artifact/version.jpg")),
     );
   });
 });
@@ -118,16 +122,20 @@ describe("content ranges", () => {
       prepare: (sql: string) => ({
         bind: () => ({
           // A user whose access to the document was removed: the access check finds nothing.
-          first: async () =>
-            sql.includes("JOIN user")
-              ? null
-              : {
-                  path: "demo.webm",
-                  content_type: "video/webm",
-                  size: bytes.length,
-                  r2_key: "artifacts/demo.webm",
-                  sha256: "abc123",
-                },
+          all: async () => ({
+            results: sql.includes("JOIN user")
+              ? []
+              : [
+                  {
+                    path: "demo.webm",
+                    content_type: "video/webm",
+                    size: bytes.length,
+                    r2_key: "artifacts/demo.webm",
+                    sha256: "abc123",
+                    storage_backend_id: null,
+                  },
+                ],
+          }),
         }),
       }),
     } as unknown as D1Database;
@@ -138,7 +146,8 @@ describe("content ranges", () => {
         return { body: bytes.slice(offset, offset + length) };
       },
     } as unknown as R2Bucket;
-    const token = await Effect.runPromise(
+    const token = await runDrive(
+      env,
       signContentGrant(env, {
         principal: revoked ? { userId: "user-1" } : { service: true },
         artifactId: "artifact-1",
@@ -146,7 +155,8 @@ describe("content ranges", () => {
         entryPath: "demo.webm",
       }),
     );
-    const response = await Effect.runPromise(
+    const response = await runDrive(
+      env,
       serveRawContent(
         new Request("http://localhost:3000/raw/a/artifact-1/version-1/demo.webm", {
           headers: {

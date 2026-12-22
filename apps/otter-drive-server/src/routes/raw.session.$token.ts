@@ -1,4 +1,4 @@
-import * as Effect from "effect/Effect";
+import { runDrive } from "../server/database";
 import { env } from "cloudflare:workers";
 import { createFileRoute } from "@tanstack/react-router";
 import { startContentSession } from "#/server/content";
@@ -8,7 +8,7 @@ export const Route = createFileRoute("/raw/session/$token")({
   server: {
     handlers: {
       GET: ({ request, params }) =>
-        Effect.runPromise(respond(startContentSession(request, env, params.token))),
+        runDrive(env, respond(startContentSession(request, env, params.token))),
     },
   },
 });

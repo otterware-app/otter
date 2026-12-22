@@ -1,3 +1,5 @@
+import { D1Client } from "@effect/sql-d1/D1Client";
+import { runDrive } from "./database";
 import * as Effect from "effect/Effect";
 import { createLocalJWKSet, decodeJwt, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -93,7 +95,7 @@ const run = (sql: string) => db.sqlite.exec(sql);
 
 /** What the write tells the relay, once it's done. */
 async function told(segments: string[], write: () => void, method = "PATCH") {
-  const auth = createAuth(env);
+  const auth = createAuth(env, await runDrive(env, D1Client));
   const users: string[] = [];
   vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -104,7 +106,8 @@ async function told(segments: string[], write: () => void, method = "PATCH") {
     return new Response(null, { status: 204 });
   });
   vi.mocked(waitUntil).mockClear();
-  await Effect.runPromise(
+  await runDrive(
+    env,
     notifying(env, auth, actor, method, segments, () =>
       Effect.sync(() => {
         write();
@@ -144,9 +147,9 @@ describe("who hears of a change", () => {
   });
 
   it("a folder made, by the answer that names it; nothing for a read", async () => {
-    const touched = await Effect.runPromise(touchedBy(env, actor, ["folders"]));
-    await Effect.runPromise(touchedByAnswer(Response.json({ data: { id: "other" } }), touched));
-    expect(await Effect.runPromise(audience(env, touched))).toEqual(["otter-owner"]);
+    const touched = await runDrive(env, touchedBy(actor, ["folders"]));
+    await runDrive(env, touchedByAnswer(Response.json({ data: { id: "other" } }), touched));
+    expect(await runDrive(env, audience(touched))).toEqual(["otter-owner"]);
     expect(await told(["artifacts", "roadmap"], () => {}, "GET")).toEqual([]);
   });
 
@@ -156,7 +159,7 @@ describe("who hears of a change", () => {
        VALUES('roadmap','other','owner','user','owner','elsewhere','Other','published',0,'x','x')`,
     );
     expect([
-      ...(await Effect.runPromise(touchedBy(env, actor, ["artifacts", "roadmap"]))).artifacts,
+      ...(await runDrive(env, touchedBy(actor, ["artifacts", "roadmap"]))).artifacts,
     ]).toEqual(["doc"]);
   });
 
@@ -165,9 +168,7 @@ describe("who hears of a change", () => {
       "INSERT INTO share_link(id,folder_id,token,role,created_at) VALUES('l1','plans','link-token','viewer','x')",
     );
     expect(
-      sorted([
-        ...(await Effect.runPromise(touchedBy(env, actor, ["links", "link-token"]))).folders,
-      ]),
+      sorted([...(await runDrive(env, touchedBy(actor, ["links", "link-token"]))).folders]),
     ).toEqual(["plans"]);
   });
 
@@ -185,13 +186,13 @@ describe("who hears of a change", () => {
 
 describe("telling Otter", () => {
   it("signs who to tell with Drive's own key, which the relay checks at /api/auth/jwks", async () => {
-    const auth = createAuth(env);
+    const auth = createAuth(env, await runDrive(env, D1Client));
     const sent: Request[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
       sent.push(new Request(input, init));
       return new Response(null, { status: 204 });
     });
-    await Effect.runPromise(tellOtter(env, auth, ["otter-owner", "otter-member"]));
+    await runDrive(env, tellOtter(env, auth, ["otter-owner", "otter-member"]));
     // Drive's auth also reads Otter's sign-in discovery as it starts; only the relay matters here.
     const told = sent.filter((r) => r.url.startsWith("http://relay.test"));
     expect(told.map((r) => `${r.method} ${r.url}`)).toEqual(["POST http://relay.test/push/drive"]);
@@ -210,7 +211,7 @@ describe("telling Otter", () => {
   });
 
   it("tries every batch, then says which failed", async () => {
-    const auth = createAuth(env);
+    const auth = createAuth(env, await runDrive(env, D1Client));
     let posts = 0;
     vi.stubGlobal("fetch", async (input: RequestInfo) => {
       if (!String(input instanceof Request ? input.url : input).startsWith("http://relay.test"))
@@ -219,12 +220,12 @@ describe("telling Otter", () => {
       return new Response(null, { status: posts === 1 ? 503 : 204 });
     });
     const many = Array.from({ length: 501 }, (_, i) => `otter-${i}`);
-    await expect(Effect.runPromise(tellOtter(env, auth, many))).rejects.toThrow("answered 503");
+    await expect(runDrive(env, tellOtter(env, auth, many))).rejects.toThrow("answered 503");
     expect(posts).toBe(2);
   });
 
   it("has no token to give a signed-in session", async () => {
-    const auth = createAuth(env);
+    const auth = createAuth(env, await runDrive(env, D1Client));
     const response = await auth.handler(new Request("http://drive.test/api/auth/token"));
     expect(response.status).toBe(404);
   });

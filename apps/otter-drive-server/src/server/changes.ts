@@ -1,10 +1,18 @@
+import type { SqlError } from "effect/sql/SqlError";
+import { D1Client } from "@effect/sql-d1/D1Client";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { waitUntil } from "cloudflare:workers";
+import { decodeFirst, decodeRows } from "./database";
 import type { OtterDriveAuth } from "./auth";
 import type { AuthenticatedActor, Env } from "./types";
+
+const IdRow = S.Struct({ id: S.String });
+const LinkTargetRow = S.Struct({ folder_id: S.NullOr(S.String), artifact_id: S.NullOr(S.String) });
+const FolderIdRow = S.Struct({ folder_id: S.String });
+const AccountIdRow = S.Struct({ accountId: S.String });
 
 const id = S.optional(S.String).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined))));
 const readChange = S.decodeUnknownOption(
@@ -33,13 +41,13 @@ export const notifying = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
   method: string,
   segments: string[],
-  write: () => Effect.Effect<Response, Error>,
-): Effect.fn.Return<Response, Error> {
+  write: () => Effect.Effect<Response, Error | SqlError, D1Client>,
+): Effect.fn.Return<Response, Error | SqlError, D1Client> {
   if (["GET", "HEAD", "OPTIONS"].includes(method)) return yield* write();
   // A file of an upload changes nothing anyone sees until the upload completes.
   if (segments[0] === "uploads" && segments[2] === "files") return yield* write();
-  const touched = yield* touchedBy(env, actor, segments).pipe(Effect.catch(failed(empty())));
-  const before = yield* audience(env, touched).pipe(Effect.catch(failed<string[]>([])));
+  const touched = yield* touchedBy(actor, segments).pipe(Effect.catch(failed(empty())));
+  const before = yield* audience(touched).pipe(Effect.catch(failed<string[]>([])));
   const response = yield* write();
   if (!response.ok) return response;
   const named =
@@ -48,10 +56,10 @@ export const notifying = Effect.fnUntraced(function* (
       ? response.clone()
       : null;
   waitUntil(
-    Effect.runPromise(
+    Effect.runPromiseWith(yield* Effect.context<D1Client>())(
       Effect.gen(function* () {
         if (named) yield* touchedByAnswer(named, touched);
-        const after = yield* audience(env, touched);
+        const after = yield* audience(touched);
         yield* tellOtter(env, auth, [...new Set([...before, ...after])]);
       }).pipe(Effect.catch(failed(undefined))),
     ),
@@ -74,10 +82,11 @@ const failed =
  * folder, else by id), or what a share link opens.
  */
 export const touchedBy = Effect.fnUntraced(function* (
-  env: Env,
   actor: AuthenticatedActor,
   segments: string[],
-): Effect.fn.Return<Touched, Error> {
+): Effect.fn.Return<Touched, Error | SqlError, D1Client> {
+  const sql = yield* D1Client;
+
   const touched = empty();
   const [kind, reference] = segments;
   if (!reference) return touched;
@@ -85,26 +94,16 @@ export const touchedBy = Effect.fnUntraced(function* (
   if (kind === "artifacts") {
     // The same queries as artifactRow, so the same document.
     const row =
-      (yield* attempt(() =>
-        env.DB.prepare(
-          "SELECT id FROM artifact WHERE folder_id = ? AND (id = ? OR slug = ?) LIMIT 1",
-        )
-          .bind(actor.folderId, reference, reference)
-          .first<{ id: string }>(),
-      )) ??
-      (yield* attempt(() =>
-        env.DB.prepare("SELECT id FROM artifact WHERE id = ?")
-          .bind(reference)
-          .first<{ id: string }>(),
-      ));
+      (yield* sql`SELECT id FROM artifact WHERE folder_id = ${actor.folderId} AND (id = ${reference} OR slug = ${reference}) LIMIT 1`.pipe(
+        decodeFirst(IdRow),
+      )) ?? (yield* sql`SELECT id FROM artifact WHERE id = ${reference}`.pipe(decodeFirst(IdRow)));
     if (row) touched.artifacts.add(row.id);
   }
   if (kind === "links") {
-    const link = yield* attempt(() =>
-      env.DB.prepare("SELECT folder_id, artifact_id FROM share_link WHERE token = ?")
-        .bind(reference)
-        .first<{ folder_id: string | null; artifact_id: string | null }>(),
-    );
+    const link =
+      yield* sql`SELECT folder_id, artifact_id FROM share_link WHERE token = ${reference}`.pipe(
+        decodeFirst(LinkTargetRow),
+      );
     if (link?.folder_id) touched.folders.add(link.folder_id);
     if (link?.artifact_id) touched.artifacts.add(link.artifact_id);
   }
@@ -131,34 +130,25 @@ export const touchedByAnswer = Effect.fnUntraced(function* (
  * counts in the folder it is in at the time.
  */
 export const audience = Effect.fnUntraced(function* (
-  env: Env,
   touched: Touched,
-): Effect.fn.Return<string[], Error> {
+): Effect.fn.Return<string[], Error | SqlError, D1Client> {
+  const sql = yield* D1Client;
+
   const accounts = new Set<string>();
   const add = (rows: { accountId: string }[]) => rows.forEach((row) => accounts.add(row.accountId));
   const folders = new Set(touched.folders);
   for (const id of touched.artifacts) {
-    const row = yield* attempt(() =>
-      env.DB.prepare("SELECT folder_id FROM artifact WHERE id = ?")
-        .bind(id)
-        .first<{ folder_id: string }>(),
+    const row = yield* sql`SELECT folder_id FROM artifact WHERE id = ${id}`.pipe(
+      decodeFirst(FolderIdRow),
     );
     if (row) folders.add(row.folder_id);
-    const shared = yield* attempt(() =>
-      env.DB.prepare(
-        `SELECT a.accountId FROM share s JOIN account a ON a.userId = s.user_id
-       WHERE s.artifact_id = ? AND a.providerId = 'otter'`,
-      )
-        .bind(id)
-        .all<{ accountId: string }>(),
-    );
-    add(shared.results);
+    const shared = yield* sql`SELECT a.accountId FROM share s JOIN account a ON a.userId = s.user_id
+       WHERE s.artifact_id = ${id} AND a.providerId = 'otter'`.pipe(decodeRows(AccountIdRow));
+    add(shared);
   }
   for (const id of folders) {
-    const people = yield* attempt(() =>
-      env.DB.prepare(
-        `WITH RECURSIVE up(id, parent_id, owner_user_id) AS (
-         SELECT id, parent_id, owner_user_id FROM folder WHERE id = ?
+    const people = yield* sql`WITH RECURSIVE up(id, parent_id, owner_user_id) AS (
+         SELECT id, parent_id, owner_user_id FROM folder WHERE id = ${id}
          UNION ALL SELECT f.id, f.parent_id, f.owner_user_id FROM folder f JOIN up ON f.id = up.parent_id
        ), people(user_id) AS (
          SELECT owner_user_id FROM up WHERE parent_id IS NULL
@@ -166,12 +156,8 @@ export const audience = Effect.fnUntraced(function* (
          UNION SELECT s.user_id FROM share s JOIN up ON s.folder_id = up.id
        )
        SELECT a.accountId FROM people p JOIN account a ON a.userId = p.user_id
-       WHERE a.providerId = 'otter'`,
-      )
-        .bind(id)
-        .all<{ accountId: string }>(),
-    );
-    add(people.results);
+       WHERE a.providerId = 'otter'`.pipe(decodeRows(AccountIdRow));
+    add(people);
   }
   return [...accounts];
 });
