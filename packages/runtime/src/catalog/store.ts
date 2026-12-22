@@ -10,7 +10,7 @@ import {
   type CatalogMatch,
   type CatalogRecord,
 } from "@otterware/sdk/host";
-import { databaseOf, script } from "../sql-client.ts";
+import { databaseOf, hasTable, script } from "../sql-client.ts";
 import { UserError } from "../logger.ts";
 
 const catalogDb = databaseOf("catalog", {
@@ -41,6 +41,8 @@ export const changed = () =>
   new UserError("The extensions on this device changed. Refresh and try again.");
 
 export const clearCatalog = Effect.gen(function* () {
+  // Phones have no catalog, nor its tables.
+  if (!(yield* hasTable("extension_catalog"))) return;
   const sql = yield* catalogDb;
   yield* sql`DELETE FROM extension_items`;
   yield* sql`DELETE FROM extension_catalog`;

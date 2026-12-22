@@ -32,6 +32,7 @@ vi.mock("@otter/runtime/identity/account-sync", () => ({
   entryRemoved: (key: string) => Effect.sync(() => kept.entries.get(key) === null),
   mutate: answering(kept.mutate),
   onSynced: vi.fn(),
+  undisturbed: <A>(work: A) => work,
   ownsAccountData: Effect.succeed(true),
 }));
 vi.mock("./settings.ts", () => ({

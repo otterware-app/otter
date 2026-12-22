@@ -183,7 +183,7 @@ describe("the account's preferences", () => {
       Effect.runPromise(mac.preferences.changeUiPreference("otter:theme-source", "light")),
     );
     await mac.catchUp();
-    expect(relayStore.get("pref/otter:theme")).toBe("ocean");
+    expect(Effect.runSync(relayStore.get("pref/otter:theme"))).toBe("ocean");
     const other = await device("other");
     await other.catchUp();
     expect(await Effect.runPromise(other.preferences.readUiPreferences())).toEqual({
