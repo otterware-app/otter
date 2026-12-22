@@ -520,3 +520,39 @@ it("serializes concurrent imports and undo requests in one workspace", async () 
       .entryCount,
   ).toBe(0);
 });
+
+it("returns balances and totals above the safe integer range", async () => {
+  const robin = await signIn("otter-robin");
+  const workspace = await call<{ data: Workspace }>(robin, "POST", `${api}/workspaces`, {
+    name: "Large",
+    kind: "personal",
+  });
+  const at = `${api}/workspaces/${workspace.body.data.id}`;
+  const account = await call<{ data: { id: string } }>(robin, "POST", `${at}/accounts`, {
+    name: "Main",
+    kind: "bank",
+    currency: "EUR",
+  });
+  const lines = Array.from({ length: 1000 }, (_, i) => ({
+    bookedOn: "2026-01-02",
+    amountMinor: 1e13,
+    description: `line ${i}`,
+  }));
+  const imported = await call(robin, "POST", `${at}/imports`, {
+    accountId: account.body.data.id,
+    name: "large.csv",
+    format: "csv",
+    key: "large-import",
+    lines,
+  });
+  expect(imported.status).toBe(201);
+  for (const [path, body] of [
+    ["accounts", { data: [{ balanceMinor: 1e16 }] }],
+    ["overview", { data: { balances: [{ balanceMinor: 1e16 }] } }],
+    ["entries", { totals: [{ inMinor: 1e16 }] }],
+  ] as const) {
+    const result = await call(robin, "GET", `${at}/${path}`);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject(body);
+  }
+});

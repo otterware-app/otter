@@ -141,6 +141,12 @@ const MAX_LINES = 20_000;
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
+const storageFailure = (error: unknown) =>
+  Effect.as(
+    Effect.logError(isSqlError(error) ? error.reason.cause : error),
+    new Error("The bank connection failed. Try again."),
+  );
+
 export const syncFeed = Effect.fnUntraced(function* (
   ledger: Ledger,
   provider: BankProvider,
@@ -196,12 +202,16 @@ export const syncFeed = Effect.fnUntraced(function* (
             }),
           ),
       ),
+      Effect.catchDefect((error) => Effect.flatMap(storageFailure(error), Effect.fail)),
       Effect.catchTags(
         {
           ConsentExpired: (error) => recordFailure(error, true),
           LedgerError: (error: LedgerError) => Effect.fail(error),
         },
-        (error) => (isSqlError(error) ? Effect.fail(error) : recordFailure(error, false)),
+        (error) =>
+          isSqlError(error)
+            ? Effect.flatMap(storageFailure(error), (failure) => recordFailure(failure, false))
+            : recordFailure(error, false),
       ),
     );
 });
@@ -448,8 +458,11 @@ export const handleFeedRequest = Effect.fnUntraced(function* (
     Effect.catchTag("LedgerError", (error) =>
       Effect.succeed(fail(error.status, error.code, error.message)),
     ),
+    Effect.catchDefect((error) => Effect.map(storageFailure(error), feedFailure)),
     Effect.catch((error) =>
-      isSqlError(error) ? Effect.fail(error) : Effect.succeed(feedFailure(error)),
+      isSqlError(error)
+        ? Effect.map(storageFailure(error), feedFailure)
+        : Effect.succeed(feedFailure(error)),
     ),
   );
 });

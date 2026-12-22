@@ -111,10 +111,10 @@ const APPLICATION: StoredBankApplication = {
 };
 const KEY = `-----BEGIN PRIVATE KEY-----\n${"k".repeat(300)}\n-----END PRIVATE KEY-----`;
 
-function setup(redirects = false, application = true) {
+function setup(redirects = false, application = true, sql = memorySql()) {
   let n = 0;
   let now = START;
-  const ledger = memoryLedger(memorySql(), { id: () => `id-${++n}`, now: () => now });
+  const ledger = memoryLedger(sql, { id: () => `id-${++n}`, now: () => now });
   const scripted = scriptedBank(redirects);
   const own: StoredBankApplication | null = application ? APPLICATION : null;
   const call = async <T>(
@@ -476,4 +476,23 @@ it("connects a bank account once when two consents finish together", async () =>
   expect(answers.map((a) => a.status)).toEqual([201, 201]);
   expect(ledger.run(ledger.accounts())).toHaveLength(1);
   expect(ledger.run(ledger.feeds())).toHaveLength(1);
+});
+
+it("rolls back a failed feed and still imports the next account", async () => {
+  const sql = memorySql();
+  const { call, bank, entries, later, ledger } = setup(false, true, sql);
+  bank.savingsToo = true;
+  await call("POST", ["feeds"], { bank: { name: "N26", country: "DE" } });
+  later(DAY);
+  bank.booked = [line("2026-06-01", -100, "Coffee", "c1"), line("2026-06-01", -200, "Lunch", "c2")];
+  ledger.run(sql`CREATE TRIGGER stop_main BEFORE INSERT ON ledger_lines
+ WHEN NEW.amount_minor=-200 AND NEW.account_id=(SELECT id FROM ledger_accounts WHERE name='Main account')
+ BEGIN SELECT RAISE(ABORT,'Import stopped'); END`);
+  const result = await call<Feed[]>("POST", ["feeds", "sync"], {});
+  expect(result.status).toBe(200);
+  expect(result.body.data.map((f) => f.status)).toEqual(["failed", "connected"]);
+  expect(entries().map((e) => e.accountId)).toEqual([
+    result.body.data[1]!.accountId,
+    result.body.data[1]!.accountId,
+  ]);
 });

@@ -13,6 +13,8 @@ import {
   ruleSchema,
   pendingLineSchema,
 } from "@otter/contracts/accounting";
+// Individual amounts are safe integers, but a SQLite SUM can exceed that range.
+const sum = S.Number.check(S.makeFilter(Number.isInteger));
 const nullable = S.NullOr(S.String);
 const raw = S.NullOr(S.fromJsonString(S.declare(S.is(S.Record(S.String, S.String)))));
 const snapshot = S.NullOr(S.fromJsonString(S.declare(S.is(S.Json))));
@@ -28,7 +30,7 @@ const accountRow = S.Struct({
 });
 const balanceRow = S.Struct({
   ...accountRow.fields,
-  total: S.NullOr(S.Int),
+  total: S.NullOr(sum),
   entries: S.NullOr(S.Int),
   last: nullable,
 });
@@ -37,7 +39,7 @@ const tabRow = S.Struct({ ...named, kind: tabKindSchema });
 const tabTotalRow = S.Struct({
   tab: S.String,
   currency: S.String,
-  balance: S.Int,
+  balance: sum,
   entries: S.Int,
   last: S.String,
 });
@@ -81,8 +83,8 @@ const detailRow = S.Struct({ ...entryRow.fields, raw, import_name: nullable });
 const totalsRow = S.Struct({
   currency: S.String,
   count: S.Int,
-  in_minor: S.Int,
-  out_minor: S.Int,
+  in_minor: sum,
+  out_minor: sum,
   transfers: S.Int,
 });
 const splitRow = S.Struct({
