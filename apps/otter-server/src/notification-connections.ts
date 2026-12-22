@@ -1,7 +1,11 @@
+import * as Data from "effect/Data";
+import { respond, Refused } from "./route-input.ts";
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 /** Explicit opt-in provider connections for verified alerts. Credentials are never returned to clients. */
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
-import { HTTPException } from "hono/http-exception";
+
 import { base64url, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 import type { ImapSettings, MailProviderKind } from "@otter/contracts/mail";
@@ -10,9 +14,7 @@ import type { App, Env } from "./env.ts";
 import { derivedKey } from "./keys.ts";
 import { allowed } from "./tunnel.ts";
 
-export type Credential =
-  | { provider: "gmail" | "outlook"; clientId: string; refreshToken: string }
-  | { provider: "imap"; settings: ImapSettings; password: string };
+export type Credential = z.infer<typeof credentialSchema>;
 export type Connection = {
   user_id: string;
   email: string;
@@ -33,7 +35,9 @@ type Authorization = {
   return_to: string;
   expires_at: number;
 };
-export class NotificationFailure extends Error {
+export class NotificationFailure extends Data.TaggedError("NotificationFailure")<{
+  message: string;
+}> {
   constructor(
     readonly reauthorize: boolean,
     readonly reason:
@@ -46,11 +50,11 @@ export class NotificationFailure extends Error {
     /** The failed call, its status and the provider's error code (`token 400 invalid_grant`). Never a body. */
     readonly detail?: string,
   ) {
-    super(
-      reauthorize
+    super({
+      message: reauthorize
         ? "Notification connection needs authorization."
         : "Notification service is temporarily unavailable.",
-    );
+    });
   }
 }
 const email = z
@@ -65,9 +69,20 @@ const server = z
     security: z.enum(["tls", "starttls"]),
   })
   .strict();
-const imapSettings = z
+const requestSettings = z
   .object({ username: z.string().min(1).max(320), imap: server, smtp: server })
   .strict();
+export const imapSettings = requestSettings
+  .loose()
+  .extend({ imap: server.loose(), smtp: server.loose() });
+const credentialSchema = z.discriminatedUnion("provider", [
+  z.looseObject({
+    provider: z.enum(["gmail", "outlook"]),
+    clientId: z.string(),
+    refreshToken: z.string(),
+  }),
+  z.looseObject({ provider: z.literal("imap"), settings: imapSettings, password: z.string() }),
+]);
 const microsoftScope = "https://graph.microsoft.com/Mail.ReadBasic";
 const microsoftIdentityScope = "https://graph.microsoft.com/User.Read";
 const authority = "https://login.microsoftonline.com/common/oauth2/v2.0";
@@ -81,7 +96,9 @@ const key = (env: Env) => {
     env.NOTIFICATION_CREDENTIAL_SECRET ||
     (env.DEV_DEMO === "true" ? env.BETTER_AUTH_SECRET : undefined);
   if (!secret)
-    throw new HTTPException(503, { message: "Background notifications are not configured." });
+    return Effect.fail(
+      new Refused({ status: 503, message: "Background notifications are not configured." }),
+    );
   return derivedKey(secret, "otter-mail notification credentials v1");
 };
 const stateKey = (env: Env) =>
@@ -98,67 +115,86 @@ export function configured(env: Env, provider: MailProviderKind): boolean {
   );
 }
 
-export async function isAuthorizationState(env: Env, state: string): Promise<boolean> {
-  try {
-    await jwtVerify(state, await stateKey(env), {
-      audience: "notification-authorization",
-      algorithms: ["HS256"],
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
+export const isAuthorizationState = Effect.fnUntraced(function* (
+  env: Env,
+  state: string,
+): Effect.fn.Return<boolean, Error> {
+  return yield* Effect.isSuccess(
+    Effect.gen(function* () {
+      const secretKey = yield* stateKey(env);
+      yield* attempt(() =>
+        jwtVerify(state, secretKey, {
+          audience: "notification-authorization",
+          algorithms: ["HS256"],
+        }),
+      );
+    }),
+  );
+});
 
-export async function connection(
+export const connection = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   address: string,
-): Promise<Connection | null> {
-  return env.DB.prepare(
-    "SELECT n.* FROM notification_connections n JOIN linked_accounts a ON a.user_id=n.user_id AND a.email=n.email AND a.provider=n.provider WHERE n.user_id=? AND n.email=?",
-  )
-    .bind(userId, address)
-    .first<Connection>();
-}
-export async function credential(env: Env, row: Connection): Promise<Credential> {
-  const decoded = await jwtDecrypt<Credential & { email: string }>(row.credential, await key(env), {
-    subject: row.user_id,
-    audience: "notification-credentials",
-  });
+): Effect.fn.Return<Connection | null, Error> {
+  return yield* attempt(() =>
+    env.DB.prepare(
+      "SELECT n.* FROM notification_connections n JOIN linked_accounts a ON a.user_id=n.user_id AND a.email=n.email AND a.provider=n.provider WHERE n.user_id=? AND n.email=?",
+    )
+      .bind(userId, address)
+      .first<Connection>(),
+  );
+});
+export const credential = Effect.fnUntraced(function* (
+  env: Env,
+  row: Connection,
+): Effect.fn.Return<Credential, Refused | Error | NotificationFailure> {
+  const secretKey = yield* key(env);
+  const decoded = yield* attempt(() =>
+    jwtDecrypt(row.credential, secretKey, {
+      subject: row.user_id,
+      audience: "notification-credentials",
+    }),
+  );
   if (decoded.payload.email !== row.email || decoded.payload.provider !== row.provider)
-    throw new NotificationFailure(true);
-  return decoded.payload;
-}
-export async function seal(
+    return yield* Effect.fail(new NotificationFailure(true));
+  const saved = credentialSchema.safeParse(decoded.payload);
+  if (!saved.success) return yield* new NotificationFailure(true);
+  return saved.data;
+});
+export const seal = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   address: string,
   value: Credential,
-): Promise<string> {
-  return new EncryptJWT({ ...value, email: address })
-    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
-    .setSubject(userId)
-    .setAudience("notification-credentials")
-    .setIssuedAt()
-    .encrypt(await key(env));
-}
-export async function save(
+): Effect.fn.Return<string, Error | Refused> {
+  const secretKey = yield* key(env);
+  return yield* attempt(() =>
+    new EncryptJWT({ ...value, email: address })
+      .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+      .setSubject(userId)
+      .setAudience("notification-credentials")
+      .setIssuedAt()
+      .encrypt(secretKey),
+  );
+});
+export const save = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   address: string,
   value: Credential,
   session?: { id: string; createdAt: number; expiresAt?: number },
-): Promise<void> {
+): Effect.fn.Return<void, Refused | Error | NotificationFailure> {
   const generation = crypto.randomUUID();
-  const result =
-    await env.DB.prepare(`INSERT INTO notification_connections (user_id,email,provider,generation,credential,status,updated_at)
+  const encrypted = yield* seal(env, userId, address, value);
+  const result = yield* attempt(() =>
+    env.DB.prepare(`INSERT INTO notification_connections (user_id,email,provider,generation,credential,status,updated_at)
     SELECT user_id,email,provider,?,?,'connecting',? FROM linked_accounts WHERE user_id=? AND email=? AND provider=?
     AND NOT EXISTS (SELECT 1 FROM push_revocations WHERE user_id=? AND (session_id=? OR (session_id='' AND revoked_at>=?))) AND ? > ?
     ON CONFLICT(user_id,email) DO UPDATE SET generation=excluded.generation,credential=excluded.credential,status='connecting',updated_at=excluded.updated_at`)
       .bind(
         generation,
-        await seal(env, userId, address, value),
+        encrypted,
         Date.now(),
         userId,
         address,
@@ -169,17 +205,18 @@ export async function save(
         session?.expiresAt ?? Number.MAX_SAFE_INTEGER,
         Date.now(),
       )
-      .run();
+      .run(),
+  );
   if (!result.meta.changes)
-    throw new HTTPException(401, { message: "Mailbox access ended. Sign in again." });
-  if (!(await connection(env, userId, address)))
-    throw new HTTPException(404, { message: "Mailbox was removed." });
-  await watcher(env, userId, address).start(userId, address);
-  const current = await connection(env, userId, address);
+    return yield* new Refused({ status: 401, message: "Mailbox access ended. Sign in again." });
+  if (!(yield* connection(env, userId, address)))
+    return yield* new Refused({ status: 404, message: "Mailbox was removed." });
+  yield* attempt(() => watcher(env, userId, address).start(userId, address));
+  const current = yield* connection(env, userId, address);
   if (!current || current.generation !== generation)
-    throw new NotificationFailure(true, "connection_changed");
-  if (current.status === "reauthorize") throw new NotificationFailure(true);
-}
+    return yield* Effect.fail(new NotificationFailure(true, "connection_changed"));
+  if (current.status === "reauthorize") return yield* Effect.fail(new NotificationFailure(true));
+});
 export function watcher(env: Env, userId: string, address: string) {
   return env.NOTIFICATION_MAILBOX.get(
     env.NOTIFICATION_MAILBOX.idFromName(JSON.stringify([userId, address])),
@@ -190,29 +227,39 @@ export function watcher(env: Env, userId: string, address: string) {
  * past the runtime's 30-second limit, or new code rolled out) keeps its own alarm, so that check
  * still runs; nothing is lost but the head start.
  */
-export async function nudge(env: Env, userId: string, address: string): Promise<void> {
-  try {
-    await watcher(env, userId, address).changed();
-  } catch (error) {
-    if (!(error instanceof Error && (error as { durableObjectReset?: boolean }).durableObjectReset))
-      throw error;
-    console.warn("Notification watcher was reset", { message: error.message });
-  }
-}
-export async function remove(env: Env, userId: string, address: string): Promise<void> {
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM notification_connections WHERE user_id=? AND email=?").bind(
-      userId,
-      address,
-    ),
-    env.DB.prepare("DELETE FROM notification_authorizations WHERE user_id=? AND email=?").bind(
-      userId,
-      address,
-    ),
-  ]);
-  await watcher(env, userId, address).stop();
-  await env.USER_HUB.get(env.USER_HUB.idFromName(userId)).forgetPush(address);
-}
+export const nudge = Effect.fnUntraced(function* (
+  env: Env,
+  userId: string,
+  address: string,
+): Effect.fn.Return<void, Error> {
+  yield* attempt(() => watcher(env, userId, address).changed()).pipe(
+    Effect.catch((error) => {
+      if (!("durableObjectReset" in error && error.durableObjectReset)) return Effect.fail(error);
+      console.warn("Notification watcher was reset", { message: error.message });
+      return Effect.void;
+    }),
+  );
+});
+export const remove = Effect.fnUntraced(function* (
+  env: Env,
+  userId: string,
+  address: string,
+): Effect.fn.Return<void, Error> {
+  yield* attempt(() =>
+    env.DB.batch([
+      env.DB.prepare("DELETE FROM notification_connections WHERE user_id=? AND email=?").bind(
+        userId,
+        address,
+      ),
+      env.DB.prepare("DELETE FROM notification_authorizations WHERE user_id=? AND email=?").bind(
+        userId,
+        address,
+      ),
+    ]),
+  );
+  yield* attempt(() => watcher(env, userId, address).stop());
+  yield* attempt(() => env.USER_HUB.get(env.USER_HUB.idFromName(userId)).forgetPush(address));
+});
 
 export function failureDetail(call: string, status: number, code: unknown): string {
   return typeof code === "string" && /^[A-Za-z_]{1,40}$/.test(code)
@@ -246,11 +293,11 @@ export function validateScopes(provider: "gmail" | "outlook", scope: unknown): v
     throw new NotificationFailure(true, "scope_rejected");
 }
 type Tokens = { access_token: string; refresh_token?: string; scope?: string };
-export async function tokenRequest(
+export const tokenRequest = Effect.fnUntraced(function* (
   env: Env,
   provider: "gmail" | "outlook",
   params: Record<string, string>,
-): Promise<Tokens> {
+): Effect.fn.Return<Tokens, Error | NotificationFailure> {
   const clientId = provider === "gmail" ? googleClient(env) : env.NOTIFICATION_MICROSOFT_CLIENT_ID;
   const secret =
     provider === "gmail" ? googleSecret(env) : env.NOTIFICATION_MICROSOFT_CLIENT_SECRET;
@@ -258,97 +305,140 @@ export async function tokenRequest(
     provider === "gmail"
       ? (env.GOOGLE_TOKEN_URL ?? "https://oauth2.googleapis.com/token")
       : (env.MICROSOFT_TOKEN_URL ?? `${authority}/token`);
-  let response: Response;
-  let body: Tokens & { error?: string };
-  try {
-    response = await fetch(url, {
-      redirect: "manual",
-      method: "POST",
-      body: new URLSearchParams({
-        client_id: clientId!,
-        client_secret: secret!,
-        ...(provider === "outlook"
-          ? { scope: `${microsoftIdentityScope} ${microsoftScope} offline_access` }
-          : {}),
-        ...params,
+  const { response, body } = yield* Effect.gen(function* () {
+    const response = yield* attempt((signal) =>
+      fetch(url, {
+        redirect: "manual",
+        method: "POST",
+        body: new URLSearchParams({
+          client_id: clientId!,
+          client_secret: secret!,
+          ...(provider === "outlook"
+            ? { scope: `${microsoftIdentityScope} ${microsoftScope} offline_access` }
+            : {}),
+          ...params,
+        }),
+        signal,
       }),
-      signal: AbortSignal.timeout(8000),
-    });
-    body = (await response.json()) as Tokens & { error?: string };
-  } catch (error) {
-    // A slow token endpoint is a temporary failure: the alarm retries it after its backoff.
-    if (error instanceof DOMException && error.name === "TimeoutError")
-      throw new NotificationFailure(false, undefined, "token timeout");
-    throw error;
-  }
+    );
+    const value = yield* attempt(() => response.json());
+    const body = yield* evaluate(() =>
+      z
+        .object({
+          access_token: z.string().nullish(),
+          refresh_token: z.string().nullish(),
+          scope: z.string().nullish(),
+          error: z.string().nullish(),
+        })
+        .parse(value),
+    );
+    return { response, body };
+  }).pipe(
+    Effect.interruptible,
+    Effect.timeout(8000),
+    Effect.mapError((error) =>
+      error.name === "TimeoutError"
+        ? new NotificationFailure(false, undefined, "token timeout")
+        : error,
+    ),
+  );
   if (!response.ok || !body.access_token) {
     const revoked = body.error === "invalid_grant" || body.error === "interaction_required";
-    throw new NotificationFailure(
-      revoked || response.status === 401,
-      revoked
-        ? "grant_revoked"
-        : response.status === 401
-          ? "provider_authorization"
-          : "provider_temporary",
-      failureDetail("token", response.status, body.error),
+    return yield* Effect.fail(
+      new NotificationFailure(
+        revoked || response.status === 401,
+        revoked
+          ? "grant_revoked"
+          : response.status === 401
+            ? "provider_authorization"
+            : "provider_temporary",
+        failureDetail("token", response.status, body.error),
+      ),
     );
   }
-  validateScopes(provider, body.scope);
-  return body;
-}
-export async function accessToken(env: Env, row: Connection): Promise<string> {
-  const saved = await credential(env, row);
-  if (saved.provider === "imap") throw new NotificationFailure(true);
+  yield* evaluate(() => validateScopes(provider, body.scope));
+  return {
+    access_token: body.access_token,
+    refresh_token: body.refresh_token ?? undefined,
+    scope: body.scope ?? undefined,
+  };
+});
+export const accessToken = Effect.fnUntraced(function* (
+  env: Env,
+  row: Connection,
+): Effect.fn.Return<string, Refused | Error | NotificationFailure> {
+  const saved = yield* credential(env, row);
+  if (saved.provider === "imap") return yield* Effect.fail(new NotificationFailure(true));
   const expected =
     saved.provider === "gmail" ? googleClient(env) : env.NOTIFICATION_MICROSOFT_CLIENT_ID;
   if (!configured(env, saved.provider) || saved.clientId !== expected)
-    throw new NotificationFailure(true, "connection_changed");
-  const token = await tokenRequest(env, saved.provider, {
-    grant_type: "refresh_token",
-    refresh_token: saved.refreshToken,
-  });
-  if (token.refresh_token && token.refresh_token !== saved.refreshToken) {
-    await env.DB.prepare(
-      "UPDATE notification_connections SET credential=? WHERE user_id=? AND email=? AND generation=? AND credential=?",
-    )
-      .bind(
-        await seal(env, row.user_id, row.email, { ...saved, refreshToken: token.refresh_token }),
-        row.user_id,
-        row.email,
-        row.generation,
-        row.credential,
-      )
-      .run();
-    // A concurrent refresh may already have saved a newer rotation. Never overwrite it.
-  }
-  const current = await connection(env, row.user_id, row.email);
+    return yield* Effect.fail(new NotificationFailure(true, "connection_changed"));
+  // The provider may invalidate the old token as soon as it answers.
+  const token = yield* Effect.uninterruptible(
+    Effect.gen(function* () {
+      const token = yield* tokenRequest(env, saved.provider, {
+        grant_type: "refresh_token",
+        refresh_token: saved.refreshToken,
+      });
+      if (token.refresh_token && token.refresh_token !== saved.refreshToken) {
+        const encrypted = yield* seal(env, row.user_id, row.email, {
+          ...saved,
+          refreshToken: token.refresh_token,
+        });
+        yield* attempt(() =>
+          env.DB.prepare(
+            "UPDATE notification_connections SET credential=? WHERE user_id=? AND email=? AND generation=? AND credential=?",
+          )
+            .bind(encrypted, row.user_id, row.email, row.generation, row.credential)
+            .run(),
+        );
+        // A concurrent refresh may already have saved a newer rotation. Never overwrite it.
+      }
+      return token;
+    }),
+  );
+  const current = yield* connection(env, row.user_id, row.email);
   if (current?.generation !== row.generation)
-    throw new NotificationFailure(true, "connection_changed");
+    return yield* Effect.fail(new NotificationFailure(true, "connection_changed"));
   return token.access_token;
-}
+});
 
-export async function complete(env: Env, state: string, code?: string): Promise<Authorization> {
-  const verified = await jwtVerify(state, await stateKey(env), {
-    audience: "notification-authorization",
-    algorithms: ["HS256"],
-  });
+export const complete = Effect.fnUntraced(function* (
+  env: Env,
+  state: string,
+  code?: string,
+): Effect.fn.Return<Authorization, Refused | Error | NotificationFailure> {
+  const secretKey = yield* stateKey(env);
+  const verified = yield* attempt(() =>
+    jwtVerify(state, secretKey, {
+      audience: "notification-authorization",
+      algorithms: ["HS256"],
+    }),
+  );
   const id = verified.payload.jti;
-  if (!id) throw new HTTPException(400);
-  const request = await env.DB.prepare(
-    "DELETE FROM notification_authorizations WHERE id=? AND expires_at>? RETURNING *",
-  )
-    .bind(id, Date.now())
-    .first<Authorization>();
+  if (!id) return yield* new Refused({ status: 400 });
+  const request = yield* attempt(() =>
+    env.DB.prepare(
+      "DELETE FROM notification_authorizations WHERE id=? AND expires_at>? RETURNING *",
+    )
+      .bind(id, Date.now())
+      .first<Authorization>(),
+  );
   if (!request || request.user_id !== verified.payload.sub)
-    throw new HTTPException(400, { message: "Authorization expired. Start again in the app." });
+    return yield* new Refused({
+      status: 400,
+      message: "Authorization expired. Start again in the app.",
+    });
   if (!code) return request;
-  const revoked = await env.DB.prepare(
-    "SELECT 1 FROM push_revocations WHERE user_id=? AND (session_id=? OR (session_id='' AND revoked_at>=?))",
-  )
-    .bind(request.user_id, request.session_id, request.session_created_at)
-    .first();
-  if (revoked) throw new HTTPException(401);
-  const tokens = await tokenRequest(env, request.provider, {
+  const revoked = yield* attempt(() =>
+    env.DB.prepare(
+      "SELECT 1 FROM push_revocations WHERE user_id=? AND (session_id=? OR (session_id='' AND revoked_at>=?))",
+    )
+      .bind(request.user_id, request.session_id, request.session_created_at)
+      .first(),
+  );
+  if (revoked) return yield* new Refused({ status: 401 });
+  const tokens = yield* tokenRequest(env, request.provider, {
     grant_type: "authorization_code",
     code,
     code_verifier: request.verifier,
@@ -358,31 +448,46 @@ export async function complete(env: Env, state: string, code?: string): Promise<
     request.provider === "gmail"
       ? `${env.NOTIFICATION_GOOGLE_API_ORIGIN ?? "https://gmail.googleapis.com"}/gmail/v1/users/me/profile?fields=emailAddress`
       : `${env.MICROSOFT_GRAPH_URL ?? "https://graph.microsoft.com"}/v1.0/me?$select=mail,userPrincipalName`;
-  const profile = await fetch(url, {
-    redirect: "manual",
-    headers: { authorization: `Bearer ${tokens.access_token}` },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!profile.ok || !tokens.refresh_token) throw new NotificationFailure(true);
-  const body = (await profile.json()) as {
-    emailAddress?: string;
-    mail?: string;
-    userPrincipalName?: string;
-  };
+  const { body, refreshToken } = yield* Effect.gen(function* () {
+    const profile = yield* attempt((signal) =>
+      fetch(url, {
+        redirect: "manual",
+        headers: { authorization: `Bearer ${tokens.access_token}` },
+        signal,
+      }),
+    );
+    if (!profile.ok || !tokens.refresh_token) return yield* new NotificationFailure(true);
+    const value = yield* attempt(() => profile.json());
+    const body = yield* evaluate(() =>
+      z
+        .object({
+          emailAddress: z.string().nullish(),
+          mail: z.string().nullish(),
+          userPrincipalName: z.string().nullish(),
+        })
+        .parse(value),
+    );
+    return { body, refreshToken: tokens.refresh_token };
+  }).pipe(Effect.timeout(8000));
   const address =
     request.provider === "gmail" ? body.emailAddress : (body.mail ?? body.userPrincipalName);
   if (address?.toLowerCase() !== request.email)
-    throw new HTTPException(403, { message: "Authorize the mailbox you selected in the app." });
+    return yield* new Refused({
+      status: 403,
+      message: "Authorize the mailbox you selected in the app.",
+    });
   // Recheck after the network requests: removal or session revocation must win an in-flight exchange.
   if (
-    await env.DB.prepare(
-      "SELECT 1 FROM push_revocations WHERE user_id=? AND (session_id=? OR (session_id='' AND revoked_at>=?))",
+    yield* attempt(() =>
+      env.DB.prepare(
+        "SELECT 1 FROM push_revocations WHERE user_id=? AND (session_id=? OR (session_id='' AND revoked_at>=?))",
+      )
+        .bind(request.user_id, request.session_id, request.session_created_at)
+        .first(),
     )
-      .bind(request.user_id, request.session_id, request.session_created_at)
-      .first()
   )
-    throw new HTTPException(401);
-  await save(
+    return yield* new Refused({ status: 401 });
+  yield* save(
     env,
     request.user_id,
     request.email,
@@ -391,7 +496,7 @@ export async function complete(env: Env, state: string, code?: string): Promise<
       clientId: (request.provider === "gmail"
         ? googleClient(env)
         : env.NOTIFICATION_MICROSOFT_CLIENT_ID)!,
-      refreshToken: tokens.refresh_token,
+      refreshToken,
     },
     {
       id: request.session_id,
@@ -400,145 +505,177 @@ export async function complete(env: Env, state: string, code?: string): Promise<
     },
   );
   return request;
-}
+});
 
 export function routes(): Hono<App> {
   const app = new Hono<App>();
-  app.use(async (c, next) => {
-    if (c.req.header("origin") && c.req.header("origin") !== c.env.APP_ORIGIN)
-      throw new HTTPException(403);
-    await next();
-  });
-  app.get("/notification-connections", async (c) => {
-    const { results } = await c.env.DB.prepare(
-      "SELECT email,provider,status,updated_at AS updatedAt FROM notification_connections WHERE user_id=?",
-    )
-      .bind(c.var.session.user.id)
-      .all<NotificationConnection>();
-    return c.json({
-      connections: results,
-      providers: {
-        gmail: configured(c.env, "gmail"),
-        outlook: configured(c.env, "outlook"),
-        imap: configured(c.env, "imap"),
-      },
-    });
-  });
+  app.use((c, next) =>
+    respond(
+      Effect.gen(function* () {
+        if (c.req.header("origin") && c.req.header("origin") !== c.env.APP_ORIGIN)
+          return yield* new Refused({ status: 403 });
+        yield* attempt(() => next());
+      }),
+    ),
+  );
+  app.get("/notification-connections", (c) =>
+    respond(
+      Effect.gen(function* () {
+        const { results } = yield* attempt(() =>
+          c.env.DB.prepare(
+            "SELECT email,provider,status,updated_at AS updatedAt FROM notification_connections WHERE user_id=?",
+          )
+            .bind(c.var.session.user.id)
+            .all<NotificationConnection>(),
+        );
+        return c.json({
+          connections: results,
+          providers: {
+            gmail: configured(c.env, "gmail"),
+            outlook: configured(c.env, "outlook"),
+            imap: configured(c.env, "imap"),
+          },
+        });
+      }),
+    ),
+  );
   app.post(
     "/notification-connections/authorize",
     zValidator(
       "json",
       z.object({ email, returnTo: z.enum(["web", "desktop", "native"]) }).strict(),
     ),
-    async (c) => {
-      const { email: address, returnTo } = c.req.valid("json");
-      const { session } = c.var;
-      const linked = await c.env.DB.prepare(
-        "SELECT provider FROM linked_accounts WHERE user_id=? AND email=?",
-      )
-        .bind(session.user.id, address)
-        .first<{ provider: MailProviderKind }>();
-      if (!linked || linked.provider === "imap") throw new HTTPException(403);
-      if (!configured(c.env, linked.provider))
-        throw new HTTPException(503, {
-          message: "Background notifications are not configured for this provider.",
-        });
-      const id = crypto.randomUUID();
-      const verifier = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
-      const challenge = base64url.encode(
-        new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))),
-      );
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          "DELETE FROM notification_authorizations WHERE expires_at<? OR (user_id=? AND email=?)",
-        ).bind(Date.now(), session.user.id, address),
-        c.env.DB.prepare(
-          "INSERT INTO notification_authorizations (id,user_id,email,provider,session_id,session_created_at,verifier,return_to,expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
-        ).bind(
-          id,
-          session.user.id,
-          address,
-          linked.provider,
-          session.id,
-          session.createdAt,
-          verifier,
-          returnTo,
-          Math.min(Date.now() + 600_000, session.expiresAt),
-        ),
-      ]);
-      const state = await new SignJWT({ returnTo })
-        .setProtectedHeader({ alg: "HS256" })
-        .setSubject(session.user.id)
-        .setJti(id)
-        .setAudience("notification-authorization")
-        .setExpirationTime("10m")
-        .sign(await stateKey(c.env));
-      const google = linked.provider === "gmail";
-      const url = new URL(
-        google ? "https://accounts.google.com/o/oauth2/v2/auth" : `${authority}/authorize`,
-      );
-      url.search = new URLSearchParams({
-        client_id: (google ? googleClient(c.env) : c.env.NOTIFICATION_MICROSOFT_CLIENT_ID)!,
-        redirect_uri: callback(c.env, linked.provider),
-        response_type: "code",
-        scope: google
-          ? `openid email ${googleScope}`
-          : `openid email profile offline_access ${microsoftIdentityScope} ${microsoftScope}`,
-        state,
-        code_challenge: challenge,
-        code_challenge_method: "S256",
-        login_hint: address,
-        ...(google
-          ? { access_type: "offline", include_granted_scopes: "false", prompt: "consent" }
-          : { prompt: "consent" }),
-      }).toString();
-      return c.json({ url: url.toString() });
-    },
+    (c) =>
+      respond(
+        Effect.gen(function* () {
+          const { email: address, returnTo } = c.req.valid("json");
+          const { session } = c.var;
+          const linked = yield* attempt(() =>
+            c.env.DB.prepare("SELECT provider FROM linked_accounts WHERE user_id=? AND email=?")
+              .bind(session.user.id, address)
+              .first<{ provider: MailProviderKind }>(),
+          );
+          if (!linked || linked.provider === "imap") return yield* new Refused({ status: 403 });
+          if (!configured(c.env, linked.provider))
+            return yield* new Refused({
+              status: 503,
+              message: "Background notifications are not configured for this provider.",
+            });
+          const id = crypto.randomUUID();
+          const verifier = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
+          const challenge = base64url.encode(
+            new Uint8Array(
+              yield* attempt(() =>
+                crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)),
+              ),
+            ),
+          );
+          yield* attempt(() =>
+            c.env.DB.batch([
+              c.env.DB.prepare(
+                "DELETE FROM notification_authorizations WHERE expires_at<? OR (user_id=? AND email=?)",
+              ).bind(Date.now(), session.user.id, address),
+              c.env.DB.prepare(
+                "INSERT INTO notification_authorizations (id,user_id,email,provider,session_id,session_created_at,verifier,return_to,expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
+              ).bind(
+                id,
+                session.user.id,
+                address,
+                linked.provider,
+                session.id,
+                session.createdAt,
+                verifier,
+                returnTo,
+                Math.min(Date.now() + 600_000, session.expiresAt),
+              ),
+            ]),
+          );
+          const secretKey = yield* stateKey(c.env);
+          const state = yield* attempt(() =>
+            new SignJWT({ returnTo })
+              .setProtectedHeader({ alg: "HS256" })
+              .setSubject(session.user.id)
+              .setJti(id)
+              .setAudience("notification-authorization")
+              .setExpirationTime("10m")
+              .sign(secretKey),
+          );
+          const google = linked.provider === "gmail";
+          const url = new URL(
+            google ? "https://accounts.google.com/o/oauth2/v2/auth" : `${authority}/authorize`,
+          );
+          url.search = new URLSearchParams({
+            client_id: (google ? googleClient(c.env) : c.env.NOTIFICATION_MICROSOFT_CLIENT_ID)!,
+            redirect_uri: callback(c.env, linked.provider),
+            response_type: "code",
+            scope: google
+              ? `openid email ${googleScope}`
+              : `openid email profile offline_access ${microsoftIdentityScope} ${microsoftScope}`,
+            state,
+            code_challenge: challenge,
+            code_challenge_method: "S256",
+            login_hint: address,
+            ...(google
+              ? { access_type: "offline", include_granted_scopes: "false", prompt: "consent" }
+              : { prompt: "consent" }),
+          }).toString();
+          return c.json({ url: url.toString() });
+        }),
+      ),
   );
   app.put(
     "/notification-connections/imap",
     zValidator(
       "json",
-      z.object({ email, password: z.string().min(1).max(4096), settings: imapSettings }).strict(),
+      z
+        .object({ email, password: z.string().min(1).max(4096), settings: requestSettings })
+        .strict(),
     ),
-    async (c) => {
-      const { email: address, password, settings } = c.req.valid("json");
-      const linked = await c.env.DB.prepare(
-        "SELECT imap FROM linked_accounts WHERE user_id=? AND email=? AND provider='imap'",
-      )
-        .bind(c.var.session.user.id, address)
-        .first<{ imap: string }>();
-      if (!linked) throw new HTTPException(403);
-      const stored = JSON.parse(linked.imap) as ImapSettings;
-      const supplied = settings as ImapSettings;
-      if (!sameSettings(stored, supplied))
-        throw new HTTPException(409, {
-          message: "Mailbox settings changed. Reconnect the mailbox first.",
-        });
-      if (
-        !allowed(stored.imap.host, stored.imap.port, c.env.NOTIFICATION_IMAP_TEST_TARGET) ||
-        (stored.imap.security !== "tls" && stored.imap.security !== "starttls")
-      )
-        throw new HTTPException(400, {
-          message: "Background notifications require a public IMAP server with TLS.",
-        });
-      await save(
-        c.env,
-        c.var.session.user.id,
-        address,
-        { provider: "imap", settings: stored, password },
-        c.var.session,
-      );
-      return c.body(null, 204);
-    },
+    (c) =>
+      respond(
+        Effect.gen(function* () {
+          const { email: address, password, settings } = c.req.valid("json");
+          const linked = yield* attempt(() =>
+            c.env.DB.prepare(
+              "SELECT imap FROM linked_accounts WHERE user_id=? AND email=? AND provider='imap'",
+            )
+              .bind(c.var.session.user.id, address)
+              .first<{ imap: string }>(),
+          );
+          if (!linked) return yield* new Refused({ status: 403 });
+          const stored = yield* evaluate(() => imapSettings.parse(JSON.parse(linked.imap)));
+          const supplied = settings;
+          if (!sameSettings(stored, supplied))
+            return yield* new Refused({
+              status: 409,
+              message: "Mailbox settings changed. Reconnect the mailbox first.",
+            });
+          if (
+            !allowed(stored.imap.host, stored.imap.port, c.env.NOTIFICATION_IMAP_TEST_TARGET) ||
+            (stored.imap.security !== "tls" && stored.imap.security !== "starttls")
+          )
+            return yield* new Refused({
+              status: 400,
+              message: "Background notifications require a public IMAP server with TLS.",
+            });
+          yield* save(
+            c.env,
+            c.var.session.user.id,
+            address,
+            { provider: "imap", settings: stored, password },
+            c.var.session,
+          );
+          return c.body(null, 204);
+        }),
+      ),
   );
-  app.delete(
-    "/notification-connections/:email",
-    zValidator("param", z.object({ email })),
-    async (c) => {
-      await remove(c.env, c.var.session.user.id, c.req.valid("param").email);
-      return c.body(null, 204);
-    },
+  app.delete("/notification-connections/:email", zValidator("param", z.object({ email })), (c) =>
+    respond(
+      Effect.gen(function* () {
+        yield* remove(c.env, c.var.session.user.id, c.req.valid("param").email);
+        return c.body(null, 204);
+      }),
+    ),
   );
   return app;
 }
@@ -547,9 +684,9 @@ export function sameSettings(a: ImapSettings, b: ImapSettings | undefined): bool
   return Boolean(
     b &&
     a.username === b.username &&
-    ["imap", "smtp"].every((key) => {
-      const left = a[key as "imap" | "smtp"],
-        right = b[key as "imap" | "smtp"];
+    (["imap", "smtp"] as const).every((key) => {
+      const left = a[key],
+        right = b[key];
       return (
         right &&
         left.host.toLowerCase() === right.host.toLowerCase() &&
@@ -560,23 +697,30 @@ export function sameSettings(a: ImapSettings, b: ImapSettings | undefined): bool
   );
 }
 
-export async function callbackResponse(env: Env, state: string, code?: string): Promise<Response> {
-  const verified = await jwtVerify(state, await stateKey(env), {
-    audience: "notification-authorization",
-    algorithms: ["HS256"],
-  }).catch(() => null);
+export const callbackResponse = Effect.fnUntraced(function* (
+  env: Env,
+  state: string,
+  code?: string,
+): Effect.fn.Return<Response, Error> {
+  const secretKey = yield* stateKey(env);
+  const verified = yield* attempt(() =>
+    jwtVerify(state, secretKey, {
+      audience: "notification-authorization",
+      algorithms: ["HS256"],
+    }),
+  ).pipe(Effect.orElseSucceed(() => null));
   if (!verified)
     return new Response("Notification setup expired. Start again in the app.", { status: 400 });
-  let success = false;
-  try {
-    await complete(env, state, code);
-    success = Boolean(code);
-  } catch (error) {
-    console.warn("Notification setup failed", {
-      reason: error instanceof NotificationFailure ? error.reason : "unexpected",
-      detail: error instanceof NotificationFailure ? error.detail : undefined,
-    });
-  }
+  const success = yield* complete(env, state, code).pipe(
+    Effect.as(Boolean(code)),
+    Effect.catch((error) => {
+      console.warn("Notification setup failed", {
+        reason: error instanceof NotificationFailure ? error.reason : "unexpected",
+        detail: error instanceof NotificationFailure ? error.detail : undefined,
+      });
+      return Effect.succeed(false);
+    }),
+  );
   const returnTo = verified.payload.returnTo;
   // The iPhone app is still Otter Mail.
   const appName = returnTo === "native" ? "Otter Mail" : "Otter";
@@ -600,4 +744,4 @@ export async function callbackResponse(env: Env, state: string, code?: string): 
       },
     },
   );
-}
+});

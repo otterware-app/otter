@@ -1,6 +1,10 @@
+import { z } from "zod";
+import { respond, Refused } from "./route-input.ts";
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { Hono } from "hono";
 import type { App } from "./env.ts";
-import { HTTPException } from "hono/http-exception";
+
 import {
   type AccountingSessionResponse,
   type DriveSessionResponse,
@@ -26,41 +30,55 @@ accountRoutes.get("/me", (c) => {
  * to, with no sign-in of its own. A module refusing isn't a 401: that would sign the app out of
  * Otter.
  */
-async function suiteSession(origin: string, name: string, token: string) {
-  const response = await fetch(`${origin}/api/auth/suite-session`, {
-    method: "POST",
-    // Better Auth refuses a POST without a JSON body (415).
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: "{}",
-    redirect: "manual",
-    signal: AbortSignal.timeout(15_000),
-  }).catch(() => {
-    throw new HTTPException(502, { message: `${name} is unavailable. Try again.` });
-  });
+const suiteSession = Effect.fnUntraced(function* (origin: string, name: string, token: string) {
+  const response = yield* attempt((signal) =>
+    fetch(`${origin}/api/auth/suite-session`, {
+      method: "POST",
+      // Better Auth refuses a POST without a JSON body (415).
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: "{}",
+      redirect: "manual",
+      signal,
+    }),
+  ).pipe(
+    Effect.timeout(15000),
+    Effect.mapError(
+      () => new Refused({ status: 502, message: `${name} is unavailable. Try again.` }),
+    ),
+  );
   if (!response.ok)
-    throw new HTTPException(502, {
+    return yield* new Refused({
+      status: 502,
       message: `${name} didn't accept this Otter session (${response.status}).`,
     });
-  const { token: session, expiresAt } = (await response.json()) as DriveSessionResponse;
-  return { token: session, expiresAt };
-}
+  const value = yield* attempt(() => response.json());
+  return yield* evaluate(() => z.object({ token: z.string(), expiresAt: z.number() }).parse(value));
+});
 
-accountRoutes.post("/drive/session", async (c) =>
-  c.json(
-    (await suiteSession(
-      c.env.DRIVE_ORIGIN,
-      "Otter Drive",
-      c.var.session.token,
-    )) satisfies DriveSessionResponse,
+accountRoutes.post("/drive/session", (c) =>
+  respond(
+    Effect.gen(function* () {
+      return c.json(
+        (yield* suiteSession(
+          c.env.DRIVE_ORIGIN,
+          "Otter Drive",
+          c.var.session.token,
+        )) satisfies DriveSessionResponse,
+      );
+    }),
   ),
 );
 
-accountRoutes.post("/accounting/session", async (c) =>
-  c.json(
-    (await suiteSession(
-      c.env.ACCOUNTING_ORIGIN,
-      "Otter Accounting",
-      c.var.session.token,
-    )) satisfies AccountingSessionResponse,
+accountRoutes.post("/accounting/session", (c) =>
+  respond(
+    Effect.gen(function* () {
+      return c.json(
+        (yield* suiteSession(
+          c.env.ACCOUNTING_ORIGIN,
+          "Otter Accounting",
+          c.var.session.token,
+        )) satisfies AccountingSessionResponse,
+      );
+    }),
   ),
 );

@@ -16,7 +16,7 @@ function restarted(
 }
 
 /** A reset invalidates the stub itself. Replay once on a fresh one, never on overload. */
-export function retryingResetEffect<S, T>(
+export function retryingReset<S, T>(
   stub: () => S,
   call: (stub: S) => Promise<T>,
   { retryStorageStartup = false } = {},
@@ -32,8 +32,4 @@ export function retryingResetEffect<S, T>(
     }),
     Effect.withSpan("Relay.durableObject"),
   );
-}
-
-export function retryingReset<S, T>(stub: () => S, call: (stub: S) => Promise<T>): Promise<T> {
-  return Effect.runPromise(retryingResetEffect(stub, call));
 }

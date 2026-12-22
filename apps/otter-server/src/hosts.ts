@@ -1,6 +1,9 @@
 /** Where a relay host's sign-ins and CORS lead: its web app, and the domain its cookies cover. */
-type RelayHost = { app: string; cookieDomain?: string };
-
+import { z } from "zod";
+const hosts = z.record(
+  z.string(),
+  z.object({ app: z.string(), cookieDomain: z.string().optional() }),
+);
 type HostEnv = {
   /** JSON: other relay origins → their web app (and cookie domain), each with its own registered callbacks. */
   RELAY_HOSTS?: string;
@@ -16,7 +19,7 @@ type HostEnv = {
 export function forHost<E extends HostEnv>(env: E, requestUrl: string): E {
   const origin = new URL(requestUrl).origin;
   if (!env.RELAY_HOSTS || origin === new URL(env.BETTER_AUTH_URL).origin) return env;
-  const host = (JSON.parse(env.RELAY_HOSTS) as Record<string, RelayHost>)[origin];
+  const host = hosts.parse(JSON.parse(env.RELAY_HOSTS))[origin];
   if (!host) return env;
   return {
     ...env,

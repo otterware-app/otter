@@ -1,15 +1,18 @@
+import { z } from "zod";
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { MICROSOFT_CONSUMER_TENANT } from "@otter/contracts";
-import { errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
+import { errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 import { InvalidTokenError } from "@otter/shared/google-jwt";
 
-export interface MicrosoftClaims extends JWTPayload {
-  tid: string;
-  preferred_username?: string;
-  email?: string;
-  xms_edov?: boolean;
-  name?: string;
-}
+const microsoftClaims = z.object({
+  tid: z.string(),
+  preferred_username: z.string().nullish().catch(undefined),
+  email: z.string().nullish().catch(undefined),
+  xms_edov: z.boolean().nullish().catch(undefined),
+});
+type MicrosoftClaims = z.infer<typeof microsoftClaims>;
 
 export const MICROSOFT_JWKS_URL = "https://login.microsoftonline.com/common/discovery/v2.0/keys";
 
@@ -18,28 +21,29 @@ export const MICROSOFT_JWKS_URL = "https://login.microsoftonline.com/common/disc
  * Microsoft's for the token's own tenant (`common` signs in every tenant, so
  * there is no single issuer to expect).
  */
-export async function verifyMicrosoftJwt(
+export const verifyMicrosoftJwt = Effect.fnUntraced(function* (
   token: string,
   audience: string | string[],
   keys: JWTVerifyGetKey,
-): Promise<MicrosoftClaims> {
-  let claims: MicrosoftClaims;
-  try {
-    ({ payload: claims } = await jwtVerify<MicrosoftClaims>(token, keys, {
+): Effect.fn.Return<MicrosoftClaims, Error> {
+  const { payload } = yield* attempt(() =>
+    jwtVerify(token, keys, {
       audience,
       algorithms: ["RS256"],
       requiredClaims: ["iss", "tid", "exp"],
       clockTolerance: 60,
-    }));
-  } catch (err) {
-    if (err instanceof errors.JOSEError) throw new InvalidTokenError(err.code);
-    throw err;
-  }
-  if (claims.iss !== `https://login.microsoftonline.com/${claims.tid}/v2.0`) {
-    throw new InvalidTokenError("ERR_JWT_CLAIM_VALIDATION_FAILED");
+    }),
+  ).pipe(
+    Effect.mapError((err) =>
+      err instanceof errors.JOSEError ? new InvalidTokenError(err.code) : err,
+    ),
+  );
+  const claims = microsoftClaims.safeParse(payload).data;
+  if (!claims || payload.iss !== `https://login.microsoftonline.com/${claims.tid}/v2.0`) {
+    return yield* Effect.fail(new InvalidTokenError("ERR_JWT_CLAIM_VALIDATION_FAILED"));
   }
   return claims;
-}
+});
 
 /**
  * Whether the verified token proves its holder signed in to `email`. Its

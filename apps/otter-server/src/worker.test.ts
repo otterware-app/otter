@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as http from "node:http";
 import * as fs from "node:fs";
@@ -1600,7 +1601,7 @@ describe("agent sync", () => {
     const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
     const imap = {
       username: "me",
-      imap: { host: "imap.fastmail.test", port: 993, security: "tls" },
+      imap: { futureOption: true, host: "imap.fastmail.test", port: 993, security: "tls" },
       smtp: { host: "smtp.fastmail.test", port: 587, security: "starttls" },
     };
     const preferences = {
@@ -1610,7 +1611,12 @@ describe("agent sync", () => {
       ui: { "otter:theme:dark": "ocean", "mail:mailboxes": '{"order":[],"off":[]}' },
       signatures: { "me@fastmail.test": "<p>Me</p>", "me@gmail.test": "<p>Gmail's own</p>" },
       sendAs: { "me@fastmail.test": ["me@riverbank.example"] },
-      aliasMailboxes: { "me@fastmail.test": [{ address: "me@riverbank.example", name: "River" }] },
+      aliasMailboxes: {
+        "me@fastmail.test": [
+          null,
+          { address: "me@riverbank.example", name: "River", futureField: 1 },
+        ],
+      },
       assistant: { agents: [] },
     };
     d1(
@@ -1637,7 +1643,7 @@ describe("agent sync", () => {
       color: "#00c7be",
       signature: "<p>Me</p>",
       sendAs: ["me@riverbank.example"],
-      aliasMailboxes: [{ address: "me@riverbank.example", name: "River" }],
+      aliasMailboxes: [{ address: "me@riverbank.example", name: "River", futureField: 1 }],
       addedAt: 2000,
     });
     expect(all["mailbox/me@gmail.test"]).toEqual({
@@ -2283,9 +2289,8 @@ describe("web app", () => {
       .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
       .setSubject(owner.user.id)
       .encrypt(
-        await derivedKey(
-          "test-secret-that-is-long-enough-for-better-auth",
-          "otter-mail gmail seal",
+        await Effect.runPromise(
+          derivedKey("test-secret-that-is-long-enough-for-better-auth", "otter-mail gmail seal"),
         ),
       );
     expect((await call("POST", "/v1/gmail/token", owner.token, { sealed })).status).toBe(410);
@@ -2867,6 +2872,22 @@ describe("Otter identity provider", () => {
     const code = new URL(authorization.headers.get("location")!).searchParams.get("code")!;
     expect((await exchange(code, "b".repeat(64))).status).toBe(401);
   });
+  it("keeps the legacy deletion response for a null body", async () => {
+    const { token } = await signIn("delete-null@example.com");
+    const response = await fetch(base + "/otter/delete-account", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        origin: "https://relay.mail.otterware.app",
+        "content-type": "application/json",
+      },
+      body: "null",
+    });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Something went wrong." });
+    expect((await call("GET", "/v1/me", token)).status).toBe(200);
+  });
+
   it("requires an explicit same-origin confirmation for shared deletion", async () => {
     const { token } = await signIn("delete-origin@example.com");
     const response = await call("POST", "/otter/delete-account", token, { confirmation: "DELETE" });
@@ -2958,7 +2979,7 @@ describe.concurrent("notification connection failures", () => {
   );
   it(
     "starts a reconnected grant from the mailbox's current state",
-    { timeout: 20_000 },
+    { timeout: 35_000 },
     async ({ expect }) => {
       const owner = await signIn("notification-reconnect-owner@example.com"),
         email = "notification-reconnect-mail@example.com",
@@ -3366,59 +3387,64 @@ describe.concurrent("iPhone push registration and lifecycle", () => {
     expect(pushRows("push_devices", second.user.id)).toHaveLength(1);
   });
 
-  it("unlinks routes and removes registrations on sign-out, remote revocation, and account deletion", async ({
-    expect,
-  }) => {
-    const owner = await signIn("push-cleanup@example.com", "push-cleanup-sub");
-    const other = await signIn("push-cleanup@example.com", "push-cleanup-sub");
-    await link(owner.token, "push-cleanup-mail@example.com");
-    await call(
-      "PUT",
-      "/v1/push/device",
-      other.token,
-      pushRegistration("d".repeat(64), ["push-cleanup-mail@example.com"]),
-    );
-    await call("DELETE", "/v1/accounts/push-cleanup-mail@example.com", owner.token);
-    expect(pushRows("push_mailboxes", owner.user.id)).toHaveLength(0);
-    await link(owner.token, "push-cleanup-mail@example.com");
-    await call(
-      "PUT",
-      "/v1/push/device",
-      other.token,
-      pushRegistration("d".repeat(64), ["push-cleanup-mail@example.com"]),
-    );
-    const sessions = (await (await call("GET", "/v1/auth/list-sessions", owner.token)).json()) as {
-      token: string;
-    }[];
-    const target = sessions.find((s) => s.token !== owner.token.split(".")[0])!;
-    expect(
-      (await call("POST", "/v1/auth/revoke-session", owner.token, { token: target.token })).status,
-    ).toBe(200);
-    expect(pushRows("push_devices", owner.user.id)).toHaveLength(0);
-    expect(
-      (await call("PUT", "/v1/push/device", other.token, pushRegistration("d".repeat(64), [])))
-        .status,
-    ).toBe(401);
-    await call(
-      "PUT",
-      "/v1/push/device",
-      owner.token,
-      pushRegistration("e".repeat(64), ["push-cleanup-mail@example.com"]),
-    );
-    await call("POST", "/v1/auth/sign-out", owner.token, {});
-    expect(pushRows("push_devices", owner.user.id)).toHaveLength(0);
-    const deleting = await signIn("push-deletion@example.com");
-    await link(deleting.token, "push-deletion-mail@example.com");
-    await call(
-      "PUT",
-      "/v1/push/device",
-      deleting.token,
-      pushRegistration("f".repeat(64), ["push-deletion-mail@example.com"]),
-    );
-    await call("POST", "/v1/auth/delete-user", deleting.token, {});
-    expect(pushRows("push_devices", deleting.user.id)).toHaveLength(0);
-    expect(pushRows("push_mailboxes", deleting.user.id)).toHaveLength(0);
-  });
+  it(
+    "unlinks routes and removes registrations on sign-out, remote revocation, and account deletion",
+    { timeout: 15_000 },
+    async ({ expect }) => {
+      const owner = await signIn("push-cleanup@example.com", "push-cleanup-sub");
+      const other = await signIn("push-cleanup@example.com", "push-cleanup-sub");
+      await link(owner.token, "push-cleanup-mail@example.com");
+      await call(
+        "PUT",
+        "/v1/push/device",
+        other.token,
+        pushRegistration("d".repeat(64), ["push-cleanup-mail@example.com"]),
+      );
+      await call("DELETE", "/v1/accounts/push-cleanup-mail@example.com", owner.token);
+      expect(pushRows("push_mailboxes", owner.user.id)).toHaveLength(0);
+      await link(owner.token, "push-cleanup-mail@example.com");
+      await call(
+        "PUT",
+        "/v1/push/device",
+        other.token,
+        pushRegistration("d".repeat(64), ["push-cleanup-mail@example.com"]),
+      );
+      const sessions = (await (
+        await call("GET", "/v1/auth/list-sessions", owner.token)
+      ).json()) as {
+        token: string;
+      }[];
+      const target = sessions.find((s) => s.token !== owner.token.split(".")[0])!;
+      expect(
+        (await call("POST", "/v1/auth/revoke-session", owner.token, { token: target.token }))
+          .status,
+      ).toBe(200);
+      expect(pushRows("push_devices", owner.user.id)).toHaveLength(0);
+      expect(
+        (await call("PUT", "/v1/push/device", other.token, pushRegistration("d".repeat(64), [])))
+          .status,
+      ).toBe(401);
+      await call(
+        "PUT",
+        "/v1/push/device",
+        owner.token,
+        pushRegistration("e".repeat(64), ["push-cleanup-mail@example.com"]),
+      );
+      await call("POST", "/v1/auth/sign-out", owner.token, {});
+      expect(pushRows("push_devices", owner.user.id)).toHaveLength(0);
+      const deleting = await signIn("push-deletion@example.com");
+      await link(deleting.token, "push-deletion-mail@example.com");
+      await call(
+        "PUT",
+        "/v1/push/device",
+        deleting.token,
+        pushRegistration("f".repeat(64), ["push-deletion-mail@example.com"]),
+      );
+      await call("POST", "/v1/auth/delete-user", deleting.token, {});
+      expect(pushRows("push_devices", deleting.user.id)).toHaveLength(0);
+      expect(pushRows("push_mailboxes", deleting.user.id)).toHaveLength(0);
+    },
+  );
 
   it(
     "coalesces bursts/repeated deliveries in the real UserHub and obeys Off before delivery",

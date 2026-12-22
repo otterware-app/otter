@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { MICROSOFT_CONSUMER_TENANT } from "@otter/contracts";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
@@ -37,7 +38,9 @@ beforeAll(async () => {
 
 describe("verifyMicrosoftJwt", () => {
   it("accepts a token Microsoft signed for this audience, issued by the token's own tenant", async () => {
-    const verified = await verifyMicrosoftJwt(await sign(claims), [AUDIENCE, "other"], keys);
+    const verified = await Effect.runPromise(
+      verifyMicrosoftJwt(await sign(claims), [AUDIENCE, "other"], keys),
+    );
     expect(verified.tid).toBe(TENANT);
   });
 
@@ -48,23 +51,29 @@ describe("verifyMicrosoftJwt", () => {
     ["another issuer", { ...claims, iss: "https://evil.example" }],
     ["no tenant", { ...claims, tid: undefined }],
   ])("rejects %s", async (_label, payload) => {
-    await expect(verifyMicrosoftJwt(await sign(payload), AUDIENCE, keys)).rejects.toThrow(
-      InvalidTokenError,
-    );
+    await expect(
+      Effect.runPromise(verifyMicrosoftJwt(await sign(payload), AUDIENCE, keys)),
+    ).rejects.toThrow(InvalidTokenError);
   });
 
   it("rejects an expired token", async () => {
     const token = await sign(claims, microsoft, "-5m");
-    await expect(verifyMicrosoftJwt(token, AUDIENCE, keys)).rejects.toThrow("ERR_JWT_EXPIRED");
+    await expect(Effect.runPromise(verifyMicrosoftJwt(token, AUDIENCE, keys))).rejects.toThrow(
+      "ERR_JWT_EXPIRED",
+    );
   });
 
   it("rejects a signature from another key", async () => {
     const token = await sign(claims, forger);
-    await expect(verifyMicrosoftJwt(token, AUDIENCE, keys)).rejects.toThrow(InvalidTokenError);
+    await expect(Effect.runPromise(verifyMicrosoftJwt(token, AUDIENCE, keys))).rejects.toThrow(
+      InvalidTokenError,
+    );
   });
 
   it("rejects malformed tokens", async () => {
-    await expect(verifyMicrosoftJwt("a.b.c", AUDIENCE, keys)).rejects.toThrow(InvalidTokenError);
+    await expect(Effect.runPromise(verifyMicrosoftJwt("a.b.c", AUDIENCE, keys))).rejects.toThrow(
+      InvalidTokenError,
+    );
   });
 });
 

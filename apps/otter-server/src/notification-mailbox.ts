@@ -1,3 +1,4 @@
+import { attempt } from "@otter/shared/effects";
 import { DurableObject } from "cloudflare:workers";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -8,33 +9,37 @@ import { checkMailbox, scheduleEarlier } from "./mailbox-job.ts";
 export class NotificationMailbox extends DurableObject<Env> {
   private running?: Fiber.Fiber<void, Error>;
 
-  async start(userId: string, email: string) {
-    await this.reset({ userId, email });
-    await this.check(false);
+  start(userId: string, email: string) {
+    return Effect.runPromise(
+      this.reset({ userId, email }).pipe(Effect.andThen(() => this.check(false))),
+    );
   }
-
-  async changed() {
-    if (await this.ctx.storage.get<number>("failures")) return;
-    await scheduleEarlier(this.ctx.storage, 2000);
+  changed() {
+    const storage = this.ctx.storage;
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        if (yield* attempt(() => storage.get<number>("failures"))) return;
+        yield* scheduleEarlier(storage, 2000);
+      }),
+    );
   }
-
-  async stop() {
-    await this.reset();
+  stop() {
+    return Effect.runPromise(this.reset());
   }
-
-  override async alarm() {
-    await this.check(true);
+  override alarm() {
+    return Effect.runPromise(this.check(true));
   }
-
   // A new grant starts at the current cursor. Never announce arrivals from a disconnected grant.
   private reset(identity?: { userId: string; email: string }) {
-    return this.ctx.blockConcurrencyWhile(async () => {
-      this.running?.interruptUnsafe();
-      this.running = undefined;
-      await this.ctx.storage.deleteAlarm();
-      await this.ctx.storage.deleteAll();
-      if (identity) await this.ctx.storage.put("identity", identity);
-    });
+    return attempt(() =>
+      this.ctx.blockConcurrencyWhile(async () => {
+        this.running?.interruptUnsafe();
+        this.running = undefined;
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        if (identity) await this.ctx.storage.put("identity", identity);
+      }),
+    );
   }
 
   private check(background: boolean) {
@@ -45,11 +50,9 @@ export class NotificationMailbox extends DurableObject<Env> {
         if (this.running === fiber) this.running = undefined;
       });
     }
-    return Effect.runPromise(
-      Fiber.join(this.running).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.failCause(cause),
-        ),
+    return Fiber.join(this.running).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.failCause(cause),
       ),
     );
   }
