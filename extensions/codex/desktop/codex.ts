@@ -422,4 +422,3 @@ export function createCodex(): ChatProvider<CodexSettings> {
   };
   return provider;
 }
-export { DEFAULT_SERVICE_TIER } from "./models.ts";

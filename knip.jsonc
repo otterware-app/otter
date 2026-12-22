@@ -1,0 +1,46 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
+  "ignoreExportsUsedInFile": true,
+  // On the machine, or in the package the command runs in.
+  "ignoreBinaries": ["expo", "expo-updates", "gcloud", "lipo", "otter-extension", "swift"],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.ts", ".github/scripts/*.cjs"],
+      // Added with the Expo apps: drop it once an iPhone build has run without it.
+      "ignoreDependencies": ["@babel/core"],
+    },
+    "apps/*": {},
+    "apps/*-mobile": {
+      "entry": ["fingerprint.config.cjs", "plugins/*.cjs", "targets/*/expo-target.config.js"],
+      // Expo links a native module into the app that lists it, whoever imports it.
+      "ignoreDependencies": ["expo-.+"],
+    },
+    "apps/otter-accounts-server": {
+      "entry": ["scripts/*.ts"],
+      // Drizzle and Better Auth take the schema as a whole.
+      "ignoreIssues": { "src/schema.ts": ["exports"] },
+    },
+    "apps/otter-desktop": {
+      "entry": ["scripts/*.mjs"],
+      // scripts/build-desktop-artifact.ts runs it by path.
+      "ignoreDependencies": ["electron-builder"],
+    },
+    "apps/otter-web": {
+      "entry": ["src/main/extensions/kit.ts"],
+    },
+    "packages/*": {},
+    "extensions/*": {},
+    "extensions/agents": {
+      // Its tests mock it for @otter/mobile, which imports it.
+      "ignoreDependencies": ["expo-file-system"],
+    },
+    "extensions/openclaw": {
+      "entry": ["gateway/index.js"],
+      // The gateway that loads the plugin supplies it.
+      "ignoreDependencies": ["openclaw"],
+    },
+    "examples/*": {
+      "entry": ["*.mjs"],
+    },
+  },
+}

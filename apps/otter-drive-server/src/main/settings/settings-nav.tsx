@@ -50,10 +50,6 @@ export function settingsPane(value: string): SettingsPane | null {
   return (SETTINGS_PANES as readonly string[]).includes(value) ? (value as SettingsPane) : null;
 }
 
-export function isSettingsPane(value: string): value is SettingsPane {
-  return settingsPane(value) === value;
-}
-
 function GroupHeading({ children }: { children: React.ReactNode }) {
   return (
     <h3 className="flex h-7 min-w-0 items-center gap-2 px-(--sidebar-row-content-inset) text-[13px] text-sidebar-muted-foreground">

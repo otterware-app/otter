@@ -22,9 +22,22 @@ export type ImportResult = { cookies: number; extensions: number; failed: string
 
 type Profile = { browser: ChromiumBrowser; dir: string; name: string };
 
-const readJson = (file: string): Record<string, any> | null => {
+type ExtensionSettings = {
+  location?: number;
+  from_webstore?: boolean;
+  was_installed_by_default?: boolean;
+  disable_reasons?: number[];
+  state?: number;
+  manifest?: { name?: string };
+};
+type LocalState = { profile?: { info_cache?: Record<string, { name?: string }> } };
+type Preferences = { extensions?: { settings?: Record<string, ExtensionSettings> } };
+type Manifest = { name?: string; default_locale?: string };
+type Messages = Record<string, { message?: string }>;
+
+const readJson = <T>(file: string): T | null => {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    return JSON.parse(fs.readFileSync(file, "utf8")) as T;
   } catch {
     return null;
   }
@@ -32,8 +45,9 @@ const readJson = (file: string): Record<string, any> | null => {
 
 function profiles(): Profile[] {
   return browserOS.chromiumBrowsers().flatMap((browser) => {
-    const cache = readJson(path.join(browser.dataDir, "Local State"))?.profile?.info_cache ?? {};
-    return Object.entries(cache as Record<string, { name?: string }>)
+    const cache =
+      readJson<LocalState>(path.join(browser.dataDir, "Local State"))?.profile?.info_cache ?? {};
+    return Object.entries(cache)
       .filter(([dir]) => fs.existsSync(path.join(browser.dataDir, dir)))
       .map(([dir, info]) => ({ browser, dir, name: info.name || dir }));
   });
@@ -50,9 +64,9 @@ function cookiesFile(profileDir: string): string | null {
 /** What the user installed from the Chrome Web Store and has on, without what the browser came with. */
 function storeExtensions(profileDir: string): { id: string; name: string }[] {
   const settings = {
-    ...readJson(path.join(profileDir, "Preferences"))?.extensions?.settings,
-    ...readJson(path.join(profileDir, "Secure Preferences"))?.extensions?.settings,
-  } as Record<string, Record<string, any>>;
+    ...readJson<Preferences>(path.join(profileDir, "Preferences"))?.extensions?.settings,
+    ...readJson<Preferences>(path.join(profileDir, "Secure Preferences"))?.extensions?.settings,
+  };
   return Object.entries(settings)
     .filter(
       ([, s]) =>
@@ -71,16 +85,16 @@ function extensionName(profileDir: string, id: string, name: string | undefined)
   const versions = path.join(profileDir, "Extensions", id);
   try {
     const dir = path.join(versions, fs.readdirSync(versions).toSorted().at(-1)!);
-    const manifest = readJson(path.join(dir, "manifest.json"));
+    const manifest = readJson<Manifest>(path.join(dir, "manifest.json"));
     const key = message ?? /^__MSG_(.+)__$/.exec(manifest?.name ?? "")?.[1];
     if (!key) return manifest?.name ?? id;
-    const messages = readJson(
+    const messages = readJson<Messages>(
       path.join(dir, "_locales", manifest?.default_locale ?? "en", "messages.json"),
     );
     const entry = Object.entries(messages ?? {}).find(
       ([k]) => k.toLowerCase() === key.toLowerCase(),
     );
-    return (entry?.[1] as { message?: string } | undefined)?.message ?? id;
+    return entry?.[1].message ?? id;
   } catch {
     return id;
   }

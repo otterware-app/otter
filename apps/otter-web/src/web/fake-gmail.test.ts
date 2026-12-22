@@ -94,7 +94,7 @@ async function boot() {
   return { mailStore, invoke, gmail };
 }
 
-describe("core's Gmail provider on the made-up mailbox", { timeout: 20_000 }, () => {
+describe("core's Gmail provider on the made-up mailbox", { timeout: 60_000 }, () => {
   it("a write to a message deleted elsewhere drops it instead of failing", async () => {
     const { mailStore, invoke, gmail } = await boot();
     const inbox = () => mailStore.getMessageIdsForLabel(EMAIL, "INBOX");

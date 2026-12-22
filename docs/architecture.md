@@ -112,10 +112,39 @@ mail providers, including IMAP and Microsoft Graph.
    owner. Return a result directly to the caller. Test validation, permissions, lifecycle,
    recovery and what observers see.
 
+## Effect and types
+
+Backend work is written in Effect from end to end, so its failures, cancellation and cleanup show
+in its types. Not all of it is yet. Write new work this way, and move a flow over when changing it:
+the whole flow, not a function in its middle.
+
+- **Effect** for anything that waits, fails, retries, runs beside other work or holds a resource:
+  operations, providers, sync, agents, the servers. Prefer what Effect has (`Schedule`, `Semaphore`,
+  `Stream`, `Scope`) to writing it again.
+- **Plain functions** for logic that only computes, such as parsing, sorting and formatting.
+- **Plain React** for screens, through `@otter/client`.
+- **One way out.** `Effect.runPromise` belongs at an edge that needs a Promise: a screen, an SDK's
+  callback, the platform. Backend code calling backend code yields the Effect.
+- **Named failures.** A failure some caller treats differently is a `Data.TaggedError`, kept in the
+  Effect's type and handled with `catchTag`. `attempt` and `evaluate` type a failure as `Error`:
+  right when every caller only reports it, otherwise map it where it happens. Turning a class that
+  extends `Error` into a tagged one keeps its message, and every `instanceof` that relies on it.
+
+A type has one owner:
+
+- **Data from outside** (a provider, a gateway, a file, stored JSON) is `unknown` until a Zod schema
+  in the owning domain or `@otter/contracts` has read it. Derive the type with `z.infer`. A cast like
+  `(await response.json()) as Message` checks nothing and fails later, somewhere else. Read only the
+  fields used, and don't refuse a whole message for one odd field the app can do without.
+- **A type one file uses** stays in that file. A shared one lives with its domain under a name that
+  says which it is: `DriveFolder`, not `Folder`.
+- **No drawers.** Avoid `types.ts`, `utils.ts` and `helpers.ts`. When a folder gets crowded, group it
+  by feature (reader, list, compose), never by kind (hooks, types).
+
 ## Lifetimes and failures
 
-Use Effect for interruption, bounded concurrency, scoped resources and recovery. Keep provider
-SDKs, React, TanStack Query, Zustand and platform callbacks at their natural boundaries.
+Keep provider SDKs, React, TanStack Query, Zustand and platform callbacks at their natural
+boundaries.
 
 - Wrap throwing work in `evaluate` and Promise APIs in `attempt`. Pass the supplied abort signal
   when supported. An interrupted Promise can continue. Recheck the originating backend,

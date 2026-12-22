@@ -1,18 +1,12 @@
 /** Ported from T3 Code (github.com/pingdotgg/t3code at a107f8a07, apps/web/src/themePalette.ts; MIT, see THIRD_PARTY_NOTICES.md). */
 import { setSyncedPreference } from "@otter/client/preferences";
 import { softenThemeColors } from "@otter/shared/theme-display";
-import {
-  APP_THEMES,
-  type ThemeAppearance,
-  type ThemeDefinition,
-  type ThemeVariants,
-} from "@otter/shared/themes";
+import { APP_THEMES, type ThemeDefinition, type ThemeVariants } from "@otter/shared/themes";
 import { isRecord, isReservedThemeId, parseStoredTheme } from "./theme-files";
 import { canonicalizeThemeDefinition } from "./theme-palette";
 
 export const CUSTOM_THEMES_STORAGE_KEY = "otter:themes:v1";
 export type ThemePreference = string;
-export type ThemePreferenceMode = ThemeAppearance | "system";
 
 const customThemeListeners = new Set<() => void>();
 type CustomThemeLibrarySnapshot =
@@ -145,12 +139,6 @@ function displayedTheme(theme: ThemeDefinition): ThemeDefinition {
   };
   displayedThemes.set(theme.id, displayed);
   return displayed;
-}
-
-export function getThemePreferenceMode(theme: ThemePreference): ThemeAppearance | null {
-  if (theme === "system") return null;
-  if (theme === "light" || theme === "dark") return theme;
-  return getThemeDefinition(theme)?.appearance ?? null;
 }
 
 export class ThemeLibraryStorageError extends Error {

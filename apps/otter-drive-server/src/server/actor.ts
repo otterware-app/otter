@@ -79,10 +79,6 @@ export function assertCanWrite(
 export function canReadWithKey(actor: AuthenticatedActor): boolean {
   return actor.type !== "api_key" || actor.permissions.artifact?.includes("read") === true;
 }
-export function assertCanManageKeys(actor: AuthenticatedActor): void {
-  if (actor.type !== "user")
-    throw new HttpError(403, "forbidden", "Sign in to manage your API keys.");
-}
 export function assertCanPermanentlyDelete(actor: AuthenticatedActor): void {
   if (actor.type !== "user" || !actor.roles.includes("owner"))
     throw new HttpError(403, "forbidden", "Only the drive owner can permanently delete documents.");

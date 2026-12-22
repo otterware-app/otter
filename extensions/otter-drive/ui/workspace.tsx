@@ -22,8 +22,6 @@ import { Overview } from "./overview";
 import { useUpload } from "./use-upload";
 import { TitleBar } from "@otter/ui/components/title-bar";
 
-export const MINE = "mine";
-
 export function DriveSidebar({ location, item, go }: WorkspaceProps) {
   const status = useDriveStatus();
   const connected = status.data?.connected === true;

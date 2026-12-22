@@ -60,6 +60,7 @@ jobs:
         run: |
           vp run fmt:check
           vp run lint
+          vp run health
           node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts scripts/gateway-companions.test.ts scripts/release.test.ts scripts/release-plan.test.ts scripts/ios-runtime.test.ts .github/scripts/release-source.test.cjs
           node scripts/resolve-release-version.ts --bump patch
           node scripts/build-desktop-artifact.ts --help > /dev/null

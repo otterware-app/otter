@@ -105,28 +105,6 @@ function DropdownMenuItem({
   );
 }
 
-/** A menu row that is a real link (opens with the keyboard, middle-click…). */
-function DropdownMenuLinkItem({
-  className,
-  icon,
-  accelerator,
-  variant = "default",
-  children,
-  ...props
-}: MenuPrimitive.LinkItem.Props & ItemExtras) {
-  return (
-    <MenuPrimitive.LinkItem
-      data-slot="dropdown-menu-item"
-      className={cn(ROW, variant === "destructive" && DESTRUCTIVE, className)}
-      {...props}
-    >
-      <ItemBody icon={icon} accelerator={accelerator}>
-        {children}
-      </ItemBody>
-    </MenuPrimitive.LinkItem>
-  );
-}
-
 /** A row that shows a check when it's the current choice (a checkbox item
  *  to assistive tech; it closes the menu like any other row). */
 function DropdownMenuCheckItem({
@@ -154,10 +132,6 @@ function DropdownMenuCheckItem({
       </MenuPrimitive.CheckboxItemIndicator>
     </MenuPrimitive.CheckboxItem>
   );
-}
-
-function DropdownMenuGroup(props: MenuPrimitive.Group.Props) {
-  return <MenuPrimitive.Group data-slot="dropdown-menu-group" {...props} />;
 }
 
 /** A quiet heading in a menu (not a group label, so it needs no group). */
@@ -248,10 +222,8 @@ export {
   DropdownMenu,
   DropdownMenuCheckItem,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuLinkItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuTrigger,

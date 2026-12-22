@@ -56,6 +56,10 @@ export default defineConfig({
       "eslint/no-shadow": "off",
       "eslint/no-await-in-loop": "off",
       "eslint/no-underscore-dangle": "off",
+      // Catches the extremes. Where splitting would read worse, disable it there and say why.
+      "eslint/complexity": ["error", 30],
+      "typescript/no-explicit-any": "error",
+      "typescript/ban-ts-comment": "error",
       "eslint/no-restricted-imports": [
         "error",
         {
@@ -68,6 +72,13 @@ export default defineConfig({
       ],
     },
     overrides: [
+      {
+        files: ["**/*.test.{ts,tsx}", "**/test/**", "**/fake/**"],
+        rules: {
+          "eslint/complexity": "off",
+          "typescript/no-explicit-any": "off",
+        },
+      },
       {
         files: ["extensions/**/*.{ts,tsx}"],
         rules: {

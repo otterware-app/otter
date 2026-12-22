@@ -62,6 +62,16 @@ async function launch(home: string): Promise<{ app: ElectronApplication; page: P
   return { app, page, t0 };
 }
 
+type DemoMessage = {
+  id: string;
+  threadId: string;
+  labelIds: string[];
+  internalDate: number;
+  headers: { name: string; value: string }[];
+  html: string;
+  text: string;
+};
+
 /**
  * Caches `count` messages for the made-up Gmail mailbox, spread over the past two years, as a
  * finished sync would have (core's own mail store writes them). Only the cache: the made-up
@@ -73,16 +83,16 @@ function growMailbox(userData: string, count: number): void {
   const file = NodePath.join(userData, "demo-gmail.json");
   const state = JSON.parse(NodeFS.readFileSync(file, "utf8"));
   const box = state.mailboxes[MAILBOX];
-  const originals = (Object.values(box.messages) as Array<Record<string, any>>).filter(
-    (m) => !(m.labelIds as string[]).includes("DRAFT"),
+  const originals = (Object.values(box.messages) as DemoMessage[]).filter(
+    (m) => !m.labelIds.includes("DRAFT"),
   );
   const now = Date.now();
-  const added: Array<Record<string, any>> = [];
+  const added: DemoMessage[] = [];
   for (let n = Object.keys(box.messages).length; n < count; n++) {
     const source = originals[n % originals.length]!;
     const id = `${box.idPrefix}b${n.toString(16).padStart(11, "0")}`;
     const date = now - Math.round((n / count) * 730 * 86_400_000) - 3_600_000;
-    let labels = (source.labelIds as string[]).filter((l) => l !== "UNREAD");
+    let labels = source.labelIds.filter((l) => l !== "UNREAD");
     if (n % 3 === 0 && !labels.includes("INBOX")) labels = [...labels, "INBOX"];
     if (n % 7 === 0) labels = [...labels, "UNREAD"];
     const message = {
@@ -91,7 +101,7 @@ function growMailbox(userData: string, count: number): void {
       threadId: id,
       labelIds: labels,
       internalDate: date,
-      headers: (source.headers as Array<{ name: string; value: string }>)
+      headers: source.headers
         .filter((h) => !/^(In-Reply-To|References)$/i.test(h.name))
         .map((h) =>
           /^subject$/i.test(h.name)
@@ -107,9 +117,8 @@ function growMailbox(userData: string, count: number): void {
     added.push(message);
   }
 
-  const header = (m: Record<string, any>, name: string) =>
-    (m.headers as Array<{ name: string; value: string }>).find((h) => h.name.toLowerCase() === name)
-      ?.value ?? "";
+  const header = (m: DemoMessage, name: string) =>
+    m.headers.find((h) => h.name.toLowerCase() === name)?.value ?? "";
   const person = (value: string) => {
     const match = /^"?([^"<]*)"?\s*<([^>]+)>$/.exec(value);
     return match ? { name: match[1]!.trim(), email: match[2]! } : { name: "", email: value };

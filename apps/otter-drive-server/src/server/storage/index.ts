@@ -7,7 +7,7 @@ import { StorageError, type StorageDriver } from "./driver";
 import { r2Driver } from "./r2";
 import { s3Driver } from "./s3";
 
-export { StorageError, type StorageDriver } from "./driver";
+export { type StorageDriver } from "./driver";
 
 /** A connected bucket, as stored. */
 export interface StorageBackendRow {

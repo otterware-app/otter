@@ -8,6 +8,7 @@ import { prefetchCalendar } from "@otter/extension-calendar/ui/api";
 import type { MailAccount } from "@otter/extension-mail/client/types";
 import { ALL_MAIL_LABEL_ID } from "@otter/extension-mail/client/label-names";
 
+// oxlint-disable-next-line typescript/no-explicit-any -- any view's props: ComponentProps reads them back
 function preloadable<T extends ComponentType<any>>(loader: () => Promise<{ default: T }>) {
   let resolved: T | null = null;
   let pending: Promise<{ default: T }> | null = null;

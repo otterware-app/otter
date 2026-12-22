@@ -22,7 +22,7 @@ export async function stillEligible(
   }
 }
 
-export { type IncomingMessage, type MailCursor, type Alert, type CheckResult } from "./incoming.ts";
+export { type IncomingMessage, type MailCursor, type CheckResult } from "./incoming.ts";
 export { gmailCheck } from "./gmail-incoming.ts";
 export { outlookCheck } from "./outlook-incoming.ts";
 export { imapCheck } from "./imap-incoming.ts";

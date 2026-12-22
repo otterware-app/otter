@@ -15,8 +15,7 @@
     "@otter/contracts": "workspace:*",
     "@otterware/sdk": "workspace:*",
     "@tanstack/react-query": "catalog:",
-    "effect": "catalog:",
-    "zustand": "catalog:"
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@types/react": "catalog:",

@@ -57,32 +57,6 @@ export function AuthShell({
   );
 }
 
-/** A form in the auth panel: fields stacked with room to breathe. */
-export function AuthForm({ className, ...props }: React.ComponentProps<"form">) {
-  // Opaque fields, so the drifting documents don't show through them.
-  return (
-    <form
-      className={cn(
-        "flex flex-col gap-4 [&_input]:bg-canvas [&_input]:focus-visible:bg-canvas",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-/** A text link in the auth pages' footers. */
-export function AuthLink({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <a
-      href={href}
-      className="text-foreground underline-offset-2 outline-none hover:underline focus-visible:underline"
-    >
-      {children}
-    </a>
-  );
-}
-
 /** A short status in the panel: an error, or what happened. */
 export function AuthMessage({
   tone = "default",

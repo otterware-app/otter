@@ -271,15 +271,10 @@ export const openClawAgent = {
   deviceSecrets: ["bootstrap-token", "device-key", "device-token"],
   create: createOpenClaw,
 } satisfies AgentType<OpenClawSettings>;
-export { normalizeOpenClawUrl, type OpenClawSetupCode, parseOpenClawSetupCode } from "./pairing.ts";
-export { waitingOnYield, spawnedIn, runChains, turnRows } from "./run-state.ts";
-export {
-  type SessionBrowserTarget,
-  sessionBrowserTargetOf,
-  browserTabOf,
-  nodeBrowserTabOf,
-} from "./browser-target.ts";
-export { type SessionForkMetadata, ownSessionRows, forkEntry } from "./forks.ts";
-export { transcript, toolOutput } from "./transcript.ts";
-export { cursorOf, rowsAfter, lastShownRun, agentRunsSince } from "./deliveries.ts";
+export { normalizeOpenClawUrl, parseOpenClawSetupCode } from "./pairing.ts";
+export { waitingOnYield, turnRows } from "./run-state.ts";
+export { sessionBrowserTargetOf, browserTabOf, nodeBrowserTabOf } from "./browser-target.ts";
+export { ownSessionRows, forkEntry } from "./forks.ts";
+export { transcript } from "./transcript.ts";
+export { lastShownRun, agentRunsSince } from "./deliveries.ts";
 export { scheduleText } from "./titles.ts";
