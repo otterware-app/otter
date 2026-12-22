@@ -1,11 +1,12 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/shared/effects";
+import { attempt, evaluate } from "@otter/shared/effects";
 import * as Deferred from "effect/Deferred";
 import { connect } from "cloudflare:sockets";
 import { connectImap, type ImapClient } from "@otter/extension-mail/imap";
 import {
   credential,
   sameSettings,
+  imapSettings,
   NotificationFailure,
   type Connection,
 } from "./notification-connections.ts";
@@ -58,19 +59,27 @@ function imapOptions(
   };
 }
 
-async function savedMailbox(env: Env, row: Connection) {
-  const saved = await credential(env, row);
-  if (saved.provider !== "imap") throw new NotificationFailure(true);
+const savedMailbox = Effect.fnUntraced(function* (env: Env, row: Connection) {
+  const saved = yield* credential(env, row);
+  if (saved.provider !== "imap") return yield* Effect.fail(new NotificationFailure(true));
   // Remote edits cannot redirect a saved password to a different server.
-  const linked = await env.DB.prepare(
-    "SELECT imap FROM linked_accounts WHERE user_id=? AND email=? AND provider='imap'",
+  const linked = yield* attempt(() =>
+    env.DB.prepare(
+      "SELECT imap FROM linked_accounts WHERE user_id=? AND email=? AND provider='imap'",
+    )
+      .bind(row.user_id, row.email)
+      .first<{ imap: string }>(),
+  );
+  if (
+    !linked ||
+    !sameSettings(
+      yield* evaluate(() => imapSettings.parse(JSON.parse(linked.imap))),
+      saved.settings,
+    )
   )
-    .bind(row.user_id, row.email)
-    .first<{ imap: string }>();
-  if (!linked || !sameSettings(JSON.parse(linked.imap), saved.settings))
-    throw new NotificationFailure(true, "connection_changed");
+    return yield* Effect.fail(new NotificationFailure(true, "connection_changed"));
   return imapOptions(env, saved.settings, saved.password);
-}
+});
 
 function asFailure(error: Error) {
   if (error instanceof NotificationFailure) return error;
@@ -81,23 +90,19 @@ function inspect<A>(
   env: Env,
   row: Connection,
   timeoutMs: number,
-  use: (client: ImapClient, signal: AbortSignal) => Promise<A>,
-  signal?: AbortSignal,
+  use: (client: ImapClient) => Effect.Effect<A, Error>,
 ) {
-  return Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const options = yield* attempt(() => savedMailbox(env, row));
-        const client = yield* Effect.acquireRelease(
-          attempt((signal) => connectImap(options, signal)),
-          (client) => Effect.sync(() => client.close()),
-          { interruptible: true },
-        );
-        return yield* attempt((signal) => use(client, signal)).pipe(Effect.timeout(timeoutMs));
-      }),
-    ).pipe(Effect.mapError(asFailure), Effect.withSpan("Notifications.IMAP")),
-    { signal },
-  );
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const options = yield* savedMailbox(env, row);
+      const client = yield* Effect.acquireRelease(
+        attempt((signal) => connectImap(options, signal)),
+        (client) => Effect.sync(() => client.close()),
+        { interruptible: true },
+      );
+      return yield* use(client).pipe(Effect.timeout(timeoutMs));
+    }),
+  ).pipe(Effect.mapError(asFailure), Effect.withSpan("Notifications.IMAP"));
 }
 
 const waitForArrival = Effect.fn("IMAP.waitForArrival")(function* (client: ImapClient) {
@@ -117,25 +122,24 @@ const waitForArrival = Effect.fn("IMAP.waitForArrival")(function* (client: ImapC
   );
 });
 
-export async function imapCheck(
+export const imapCheck = Effect.fnUntraced(function* (
   env: Env,
   row: Connection,
   previous: MailCursor | undefined,
   all: boolean,
   listen: boolean,
-  shutdown?: AbortSignal,
-): Promise<CheckResult> {
-  return inspect(
+): Effect.fn.Return<CheckResult, NotificationFailure> {
+  return yield* inspect(
     env,
     row,
     listen ? 35_000 : 15_000,
-    async (client, signal) => {
+    Effect.fnUntraced(function* (client: ImapClient) {
       const cursor: MailCursor =
         previous?.provider === "imap"
           ? structuredClone(previous)
           : { provider: "imap", folders: {} };
       const messages: IncomingMessage[] = [];
-      const listed = await client.list();
+      const listed = yield* attempt(() => client.list());
       const excluded = listed.filter(
         (folder) =>
           ["\\Sent", "\\Drafts", "\\Junk", "\\Trash"].includes(folder.specialUse ?? "") ||
@@ -167,22 +171,26 @@ export async function imapCheck(
       ];
       cursor.folderOffset = (offset + 49) % Math.max(1, others.length);
       const seen = new Set(cursor.seen ?? []);
-      async function check(path: string) {
-        const selected = await client.select(path, { readOnly: true });
+      const check = Effect.fnUntraced(function* (path: string) {
+        const selected = yield* attempt(() => client.select(path, { readOnly: true }));
         const baseline = cursor.folders?.[path];
-        const next = selected.uidNext ?? (await client.status(path)).uidNext;
-        if (next === null) throw new NotificationFailure(false);
+        const next = selected.uidNext ?? (yield* attempt(() => client.status(path))).uidNext;
+        if (next === null) return yield* Effect.fail(new NotificationFailure(false));
         if (baseline?.uidValidity === selected.uidValidity && next > baseline.uidNext) {
-          const found = await client.fetch(`${baseline.uidNext}:*`, {
-            flags: true,
-            internalDate: true,
-            headers: ["Message-ID"],
-          });
+          const found = yield* attempt(() =>
+            client.fetch(`${baseline.uidNext}:*`, {
+              flags: true,
+              internalDate: true,
+              headers: ["Message-ID"],
+            }),
+          );
           for (const message of found.slice(-100)) {
             const reference = message.headers?.["message-id"]?.trim();
             const digest = reference
               ? new Uint8Array(
-                  await crypto.subtle.digest("SHA-256", new TextEncoder().encode(reference)),
+                  yield* attempt(() =>
+                    crypto.subtle.digest("SHA-256", new TextEncoder().encode(reference)),
+                  ),
                 )
               : undefined;
             const fingerprint = digest
@@ -216,47 +224,55 @@ export async function imapCheck(
           uidNext: next,
           checkedAt: Date.now(),
         };
-      }
-      for (const folder of folders) await check(folder.path);
+      });
+      for (const folder of folders) yield* check(folder.path);
       if (
         listen &&
         client.capabilities.has("IDLE") &&
         folders.some((f) => f.path.toUpperCase() === "INBOX")
       ) {
-        await client.select("INBOX", { readOnly: true });
-        await Effect.runPromise(waitForArrival(client), { signal });
-        await check("INBOX");
+        yield* attempt(() => client.select("INBOX", { readOnly: true }));
+        yield* waitForArrival(client);
+        yield* check("INBOX");
       }
       cursor.seen = [...seen].slice(-500);
       return { cursor, messages };
-    },
-    shutdown,
+    }),
   );
-}
+});
 
-export async function imapEligible(
+export const imapEligible = Effect.fnUntraced(function* (
   env: Env,
   row: Connection,
   message: IncomingMessage,
   mode: "inbox" | "all",
-): Promise<boolean> {
+): Effect.fn.Return<boolean, NotificationFailure> {
   const { folder, uidValidity } = message;
   if (!folder || !uidValidity || !/^\d+$/.test(message.messageId)) return false;
   if (mode === "inbox" && folder.toUpperCase() !== "INBOX") return false;
-  return inspect(env, row, 15_000, async (client) => {
-    if ((await client.select(folder, { readOnly: true })).uidValidity !== message.uidValidity)
-      return false;
-    const current = (await client.fetch(message.messageId, { flags: true })).find(
-      (m) => String(m.uid) === message.messageId,
-    );
-    return Boolean(
-      current &&
-      !current.flags?.some((flag) =>
-        ["\\seen", "\\deleted", "\\draft"].includes(flag.toLowerCase()),
-      ),
-    );
-  }).catch((error: unknown) => {
-    if (error instanceof NotificationFailure && error.reason === "connection_changed") return false;
-    throw error;
-  });
-}
+  return yield* inspect(
+    env,
+    row,
+    15_000,
+    Effect.fnUntraced(function* (client: ImapClient) {
+      if (
+        (yield* attempt(() => client.select(folder, { readOnly: true }))).uidValidity !==
+        message.uidValidity
+      )
+        return false;
+      const current = (yield* attempt(() => client.fetch(message.messageId, { flags: true }))).find(
+        (m) => String(m.uid) === message.messageId,
+      );
+      return Boolean(
+        current &&
+        !current.flags?.some((flag) =>
+          ["\\seen", "\\deleted", "\\draft"].includes(flag.toLowerCase()),
+        ),
+      );
+    }),
+  ).pipe(
+    Effect.catchTag("NotificationFailure", (error) =>
+      error.reason === "connection_changed" ? Effect.succeed(false) : Effect.fail(error),
+    ),
+  );
+});

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -143,13 +144,17 @@ describe("verified notification credentials", () => {
     const { url } = await authorize();
     oauth();
     const state = url!.searchParams.get("state")!;
-    await complete(env, state, "fake-code");
-    const saved = (await connection(env, "owner", mailbox))!;
+    await Effect.runPromise(complete(env, state, "fake-code"));
+    const saved = (await Effect.runPromise(connection(env, "owner", mailbox)))!;
     expect(saved.credential).not.toContain("fake-limited-refresh");
-    expect((await credential(env, saved)).provider).toBe("gmail");
-    await expect(credential(env, { ...saved, user_id: "other" })).rejects.toThrow();
+    expect((await Effect.runPromise(credential(env, saved))).provider).toBe("gmail");
+    await expect(
+      Effect.runPromise(credential(env, { ...saved, user_id: "other" })),
+    ).rejects.toThrow();
     expect(start).toHaveBeenCalledWith("owner", mailbox);
-    await expect(complete(env, state, "replay-code")).rejects.toMatchObject({ status: 400 });
+    await expect(Effect.runPromise(complete(env, state, "replay-code"))).rejects.toMatchObject({
+      status: 400,
+    });
     const result = await app.request(
       "https://relay.example.com/v1/notification-connections",
       {},
@@ -168,100 +173,145 @@ describe("verified notification credentials", () => {
   it("rejects full Gmail scope even when a metadata-only grant was requested", async () => {
     const { url } = await authorize();
     oauth(`${googleScope} https://mail.google.com/`);
-    await expect(complete(env, url!.searchParams.get("state")!, "fake-code")).rejects.toThrow();
-    expect(await connection(env, "owner", mailbox)).toBeNull();
+    await expect(
+      Effect.runPromise(complete(env, url!.searchParams.get("state")!, "fake-code")),
+    ).rejects.toThrow();
+    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
     expect(start).not.toHaveBeenCalled();
   });
   it("rejects a provider grant for a different mailbox", async () => {
     const { url } = await authorize();
     oauth(googleScope, "another@example.com");
-    await expect(complete(env, url!.searchParams.get("state")!, "fake-code")).rejects.toMatchObject(
-      { status: 403 },
-    );
-    expect(await connection(env, "owner", mailbox)).toBeNull();
+    await expect(
+      Effect.runPromise(complete(env, url!.searchParams.get("state")!, "fake-code")),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
   });
   it("a revoked session or removed mailbox wins an in-flight authorization", async () => {
     const { url } = await authorize();
     oauth();
     db.exec("INSERT INTO push_revocations VALUES ('owner','phone',100)");
-    await expect(complete(env, url!.searchParams.get("state")!, "fake-code")).rejects.toMatchObject(
-      { status: 401 },
-    );
-    expect(await connection(env, "owner", mailbox)).toBeNull();
+    await expect(
+      Effect.runPromise(complete(env, url!.searchParams.get("state")!, "fake-code")),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
     db.exec("DELETE FROM push_revocations; DELETE FROM linked_accounts");
     await expect(
-      save(
-        env,
-        "owner",
-        mailbox,
-        { provider: "gmail", clientId: "google-notifications", refreshToken: "fake" },
-        session,
+      Effect.runPromise(
+        save(
+          env,
+          "owner",
+          mailbox,
+          { provider: "gmail", clientId: "google-notifications", refreshToken: "fake" },
+          session,
+        ),
       ),
     ).rejects.toThrow();
     expect(start).not.toHaveBeenCalled();
   });
   it("a revocation at the final write cannot replace an existing grant", async () => {
-    await save(
-      env,
-      "owner",
-      mailbox,
-      { provider: "gmail", clientId: "google-notifications", refreshToken: "original" },
-      session,
-    );
-    const original = (await connection(env, "owner", mailbox))!.generation;
-    db.exec("INSERT INTO push_revocations VALUES ('owner','phone',100)");
-    await expect(
+    await Effect.runPromise(
       save(
         env,
         "owner",
         mailbox,
-        { provider: "gmail", clientId: "google-notifications", refreshToken: "replacement" },
+        { provider: "gmail", clientId: "google-notifications", refreshToken: "original" },
         session,
       ),
+    );
+    const original = (await Effect.runPromise(connection(env, "owner", mailbox)))!.generation;
+    db.exec("INSERT INTO push_revocations VALUES ('owner','phone',100)");
+    await expect(
+      Effect.runPromise(
+        save(
+          env,
+          "owner",
+          mailbox,
+          { provider: "gmail", clientId: "google-notifications", refreshToken: "replacement" },
+          session,
+        ),
+      ),
     ).rejects.toMatchObject({ status: 401 });
-    expect((await connection(env, "owner", mailbox))!.generation).toBe(original);
+    expect((await Effect.runPromise(connection(env, "owner", mailbox)))!.generation).toBe(original);
   });
 
   it("a session that expires before the final write cannot create a grant", async () => {
     await expect(
+      Effect.runPromise(
+        save(
+          env,
+          "owner",
+          mailbox,
+          { provider: "gmail", clientId: "google-notifications", refreshToken: "fake" },
+          { ...session, expiresAt: Date.now() - 1 },
+        ),
+      ),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
+  });
+  it("checks scopes again on refresh and doesn't restore credentials after removal", async () => {
+    await Effect.runPromise(
       save(
         env,
         "owner",
         mailbox,
-        { provider: "gmail", clientId: "google-notifications", refreshToken: "fake" },
-        { ...session, expiresAt: Date.now() - 1 },
+        { provider: "gmail", clientId: "google-notifications", refreshToken: "original" },
+        session,
       ),
-    ).rejects.toMatchObject({ status: 401 });
-    expect(await connection(env, "owner", mailbox)).toBeNull();
-  });
-  it("checks scopes again on refresh and doesn't restore credentials after removal", async () => {
-    await save(
-      env,
-      "owner",
-      mailbox,
-      { provider: "gmail", clientId: "google-notifications", refreshToken: "original" },
-      session,
     );
-    const row = (await connection(env, "owner", mailbox))!;
+    const row = (await Effect.runPromise(connection(env, "owner", mailbox)))!;
     oauth("https://mail.google.com/");
-    await expect(accessToken(env, row)).rejects.toThrow();
+    await expect(Effect.runPromise(accessToken(env, row))).rejects.toThrow();
     const calls = oauth();
     calls.mockImplementation(async () => {
-      await remove(env, "owner", mailbox);
+      await Effect.runPromise(remove(env, "owner", mailbox));
       return Response.json({ access_token: "fake", refresh_token: "rotated", scope: googleScope });
     });
-    await expect(accessToken(env, row)).rejects.toThrow();
-    expect(await connection(env, "owner", mailbox)).toBeNull();
+    await expect(Effect.runPromise(accessToken(env, row))).rejects.toThrow();
+    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
   });
-  it("treats a token refresh that times out as a temporary failure", async () => {
-    await save(
-      env,
-      "owner",
-      mailbox,
-      { provider: "gmail", clientId: "google-notifications", refreshToken: "original" },
-      session,
+  it("stores an issued refresh token even if the check is interrupted", async () => {
+    await Effect.runPromise(
+      save(
+        env,
+        "owner",
+        mailbox,
+        {
+          provider: "gmail",
+          clientId: "google-notifications",
+          refreshToken: "original",
+          future: { id: 1 },
+        },
+        session,
+      ),
     );
-    const row = (await connection(env, "owner", mailbox))!;
+    const row = (await Effect.runPromise(connection(env, "owner", mailbox)))!;
+    const controller = new AbortController();
+    oauth().mockImplementation(async () => {
+      controller.abort();
+      return Response.json({ access_token: "fake", refresh_token: "rotated", scope: googleScope });
+    });
+    await expect(
+      Effect.runPromise(accessToken(env, row), { signal: controller.signal }),
+    ).rejects.toThrow();
+    const updated = (await Effect.runPromise(connection(env, "owner", mailbox)))!;
+    expect(await Effect.runPromise(credential(env, updated))).toMatchObject({
+      refreshToken: "rotated",
+      future: { id: 1 },
+    });
+  });
+
+  it("treats a token refresh that times out as a temporary failure", async () => {
+    await Effect.runPromise(
+      save(
+        env,
+        "owner",
+        mailbox,
+        { provider: "gmail", clientId: "google-notifications", refreshToken: "original" },
+        session,
+      ),
+    );
+    const row = (await Effect.runPromise(connection(env, "owner", mailbox)))!;
     vi.stubGlobal(
       "fetch",
       vi
@@ -270,7 +320,7 @@ describe("verified notification credentials", () => {
           new DOMException("The operation was aborted due to timeout", "TimeoutError"),
         ),
     );
-    await expect(accessToken(env, row)).rejects.toMatchObject({
+    await expect(Effect.runPromise(accessToken(env, row))).rejects.toMatchObject({
       reauthorize: false,
       reason: "provider_temporary",
       detail: "token timeout",
@@ -286,17 +336,19 @@ describe("verified notification credentials", () => {
     expect(() => validateScopes("outlook", undefined)).toThrow();
   });
   it("unlink/account deletion cascades both routing and the encrypted grant", async () => {
-    await save(
-      env,
-      "owner",
-      mailbox,
-      { provider: "gmail", clientId: "google-notifications", refreshToken: "fake" },
-      session,
+    await Effect.runPromise(
+      save(
+        env,
+        "owner",
+        mailbox,
+        { provider: "gmail", clientId: "google-notifications", refreshToken: "fake" },
+        session,
+      ),
     );
     await authorize();
     expect(db.prepare("SELECT * FROM notification_authorizations").all()).toHaveLength(1);
     db.exec("DELETE FROM linked_accounts WHERE user_id='owner'");
-    expect(await connection(env, "owner", mailbox)).toBeNull();
+    expect(await Effect.runPromise(connection(env, "owner", mailbox))).toBeNull();
     db.exec("DELETE FROM user WHERE id='owner'");
     expect(db.prepare("SELECT * FROM notification_authorizations").all()).toHaveLength(0);
   });
@@ -323,7 +375,9 @@ describe("verified notification credentials", () => {
   it("returns safe callback errors and only a fixed native redirect", async () => {
     const { url } = await authorize();
     oauth("https://mail.google.com/");
-    const response = await callbackResponse(env, url!.searchParams.get("state")!, "fake-code");
+    const response = await Effect.runPromise(
+      callbackResponse(env, url!.searchParams.get("state")!, "fake-code"),
+    );
     const body = await response.text();
     expect(body).toContain("ottermail-notifications://complete?result=error");
     expect(body).not.toContain("fake-limited-refresh");
@@ -338,12 +392,16 @@ describe("verified notification credentials", () => {
         "UPDATE notification_connections SET status='reauthorize' WHERE user_id=? AND email=?",
       ).run("owner", mailbox);
     });
-    const response = await callbackResponse(env, url!.searchParams.get("state")!, "fake-code");
+    const response = await Effect.runPromise(
+      callbackResponse(env, url!.searchParams.get("state")!, "fake-code"),
+    );
     const body = await response.text();
     expect(body).toContain("ottermail-notifications://complete?result=error");
     expect(body).not.toContain("result=success");
     expect(body).not.toContain("fake-limited-refresh");
-    expect((await connection(env, "owner", mailbox))?.status).toBe("reauthorize");
+    expect((await Effect.runPromise(connection(env, "owner", mailbox)))?.status).toBe(
+      "reauthorize",
+    );
   });
   it("classifies missing and overly broad scopes without retaining response content", () => {
     for (const [scope, reason] of [
@@ -381,7 +439,7 @@ describe("nudging a watcher", () => {
     );
     const changed = watcherThrowing(reset);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await expect(nudge(env, "owner", mailbox)).resolves.toBeUndefined();
+    await expect(Effect.runPromise(nudge(env, "owner", mailbox))).resolves.toBeUndefined();
     expect(changed).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledWith("Notification watcher was reset", {
       message: reset.message,
@@ -390,6 +448,6 @@ describe("nudging a watcher", () => {
   });
   it("still fails on any other error", async () => {
     watcherThrowing(new Error("bug"));
-    await expect(nudge(env, "owner", mailbox)).rejects.toThrow("bug");
+    await expect(Effect.runPromise(nudge(env, "owner", mailbox))).rejects.toThrow("bug");
   });
 });

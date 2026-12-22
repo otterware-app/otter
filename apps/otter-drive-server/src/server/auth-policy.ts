@@ -6,6 +6,6 @@ export function normalizeEmail(email: string): string {
 export function isPlatformAdmin(env: Env, email: string): boolean {
   return normalizeEmail(email) === normalizeEmail(env.ADMIN_EMAIL);
 }
-export async function authorizeNewUser(env: Env, email: string): Promise<PlatformRole> {
+export function authorizeNewUser(env: Env, email: string): PlatformRole {
   return isPlatformAdmin(env, email) ? "admin" : "user";
 }

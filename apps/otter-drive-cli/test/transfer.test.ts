@@ -52,7 +52,7 @@ it("streams exact part ranges, a whole file and an empty file without exposing l
   await writeFile(join(root, "data.bin"), bytes);
   await writeFile(join(root, "empty.txt"), "");
   await writeFile(join(root, "notes.txt"), "ok");
-  const files = await discoverFiles(root);
+  const files = await Effect.runPromise(discoverFiles(root));
   const input = { entryPath: "data.bin", label: "Initial", expectedCurrentVersion: 0, files };
   const received = new Map<string, Buffer>();
   const fetcher = vi.fn(async (url: string, init: RequestInit) => {
@@ -125,7 +125,7 @@ it("streams exact part ranges, a whole file and an empty file without exposing l
 it("closes a file if the request fails before reading it", async () => {
   const path = "notes.txt";
   await writeFile(join(root, path), "notes");
-  const files = await discoverFiles(root);
+  const files = await Effect.runPromise(discoverFiles(root));
   let stream: ReadStream | undefined;
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
     if (init.method === "POST")

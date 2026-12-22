@@ -1,3 +1,7 @@
+import { z } from "zod";
+import { respond, Refused } from "./route-input.ts";
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { html, raw } from "hono/html";
@@ -81,91 +85,128 @@ routes.get("/consent", (c) => {
   );
 });
 
-routes.get("/account", async (c) => {
-  const found = await c.var.auth.api.getSession({ headers: c.req.raw.headers });
-  if (!found) return c.redirect("/otter/sign-in");
-  const linked = await c.var.db.query.identityApps.findFirst({
-    where: eq(identityApps.userId, found.user.id),
-  });
-  return page(
-    c,
-    "Your Otter account",
-    html`
-      <p>Signed in as <strong>${found.user.email}</strong>.</p>
-      <nav>
-        <a href=${c.env.APP_ORIGIN}>Open Mail</a><a href=${c.env.DRIVE_ORIGIN}>Open Drive</a>
-      </nav>
-      <h2>Delete account</h2>
-      <p>
-        This removes your Otter identity, synced Mail settings and mailbox list, and signs out your
-        devices. Your mail stays with your mail provider.
-      </p>
-      ${linked ? html`<p>This also signs you out of Drive and removes your API keys. First delete your personal Drive documents and transfer or delete any shared drives you own. Documents in shared drives owned by other people stay with them.</p>` : ""}
-      <p>Sign in within the last ten minutes before deleting your account.</p>
-      <button id="sign-in" class="secondary">Sign in again</button>
-      <form id="delete">
-        <label for="confirmation">Type DELETE to confirm</label
-        ><input id="confirmation" autocomplete="off" required pattern="DELETE" /><button
-          class="danger"
-        >
-          Delete Otter account
-        </button>
-      </form>
-    `,
-  );
-});
+routes.get("/account", (c) =>
+  respond(
+    Effect.gen(function* () {
+      const found = yield* attempt(() => c.var.auth.api.getSession({ headers: c.req.raw.headers }));
+      if (!found) return c.redirect("/otter/sign-in");
+      const linked = yield* attempt(() =>
+        c.var.db.query.identityApps.findFirst({
+          where: eq(identityApps.userId, found.user.id),
+        }),
+      );
+      return page(
+        c,
+        "Your Otter account",
+        html`
+          <p>Signed in as <strong>${found.user.email}</strong>.</p>
+          <nav>
+            <a href=${c.env.APP_ORIGIN}>Open Mail</a><a href=${c.env.DRIVE_ORIGIN}>Open Drive</a>
+          </nav>
+          <h2>Delete account</h2>
+          <p>
+            This removes your Otter identity, synced Mail settings and mailbox list, and signs out
+            your devices. Your mail stays with your mail provider.
+          </p>
+          ${linked ? html`<p>This also signs you out of Drive and removes your API keys. First delete your personal Drive documents and transfer or delete any shared drives you own. Documents in shared drives owned by other people stay with them.</p>` : ""}
+          <p>Sign in within the last ten minutes before deleting your account.</p>
+          <button id="sign-in" class="secondary">Sign in again</button>
+          <form id="delete">
+            <label for="confirmation">Type DELETE to confirm</label
+            ><input id="confirmation" autocomplete="off" required pattern="DELETE" /><button
+              class="danger"
+            >
+              Delete Otter account
+            </button>
+          </form>
+        `,
+      );
+    }),
+  ),
+);
 
-routes.post("/delete-account", async (c) => {
-  if (c.req.header("origin") !== new URL(c.env.BETTER_AUTH_URL).origin) {
-    throw new HTTPException(403, {
-      message: "Open your Otter account page to delete your account.",
-    });
-  }
-  const found = await c.var.auth.api.getSession({ headers: c.req.raw.headers });
-  if (!found) throw new HTTPException(401, { message: "Sign in first." });
-  if (Date.now() - found.session.createdAt.getTime() > 10 * 60_000) {
-    throw new HTTPException(403, { message: "Sign in again before deleting your account." });
-  }
-  const body = await c.req.json<{ confirmation?: string }>();
-  if (body.confirmation !== "DELETE")
-    throw new HTTPException(400, { message: "Type DELETE to confirm." });
-  const linked = await c.var.db.query.identityApps.findFirst({
-    where: eq(identityApps.userId, found.user.id),
-  });
-  if (linked) {
-    const now = Math.floor(Date.now() / 1000);
-    const { token } = await c.var.auth.api.signJWT({
-      body: {
-        payload: {
-          sub: found.user.id,
-          aud: "otter-drive",
-          iat: now,
-          exp: now + 60,
-          jti: crypto.randomUUID(),
-          event: "otter.account.delete",
-        },
-      },
-    });
-    // Fail closed: don't delete the identity until Drive has released it.
-    const response = await fetch(`${c.env.DRIVE_ORIGIN}/api/identity/delete`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(15_000),
-    }).catch(() => {
-      throw new HTTPException(409, {
-        message: "Drive is unavailable. Your account has not been deleted; please try again.",
-      });
-    });
-    if (!response.ok) {
-      const data = (await response.json().catch(() => ({}))) as { message?: string };
-      throw new HTTPException(409, {
-        message: data.message ?? "Drive couldn't release this account. Please try again.",
-      });
-    }
-    await c.var.db.delete(identityApps).where(eq(identityApps.userId, found.user.id));
-  }
-  return c.var.auth.api.deleteUser({ headers: c.req.raw.headers, body: {}, asResponse: true });
-});
+routes.post("/delete-account", (c) =>
+  respond(
+    Effect.gen(function* () {
+      if (c.req.header("origin") !== new URL(c.env.BETTER_AUTH_URL).origin) {
+        return yield* new Refused({
+          status: 403,
+          message: "Open your Otter account page to delete your account.",
+        });
+      }
+      const found = yield* attempt(() => c.var.auth.api.getSession({ headers: c.req.raw.headers }));
+      if (!found) return yield* new Refused({ status: 401, message: "Sign in first." });
+      if (Date.now() - found.session.createdAt.getTime() > 10 * 60_000) {
+        return yield* new Refused({
+          status: 403,
+          message: "Sign in again before deleting your account.",
+        });
+      }
+      const value: unknown = yield* attempt(() => c.req.json());
+      if (value === null) return yield* Effect.fail(new TypeError("Missing confirmation body."));
+      const body = z.object({ confirmation: z.string() }).safeParse(value).data;
+      if (body?.confirmation !== "DELETE")
+        return yield* new Refused({ status: 400, message: "Type DELETE to confirm." });
+      const linked = yield* attempt(() =>
+        c.var.db.query.identityApps.findFirst({
+          where: eq(identityApps.userId, found.user.id),
+        }),
+      );
+      if (linked) {
+        const now = Math.floor(Date.now() / 1000);
+        const { token } = yield* attempt(() =>
+          c.var.auth.api.signJWT({
+            body: {
+              payload: {
+                sub: found.user.id,
+                aud: "otter-drive",
+                iat: now,
+                exp: now + 60,
+                jti: crypto.randomUUID(),
+                event: "otter.account.delete",
+              },
+            },
+          }),
+        );
+        // Fail closed: don't delete the identity until Drive has released it.
+        const response = yield* attempt((signal) =>
+          fetch(`${c.env.DRIVE_ORIGIN}/api/identity/delete`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}` },
+            signal,
+          }),
+        ).pipe(
+          Effect.timeout(15000),
+          Effect.mapError(
+            () =>
+              new Refused({
+                status: 409,
+                message:
+                  "Drive is unavailable. Your account has not been deleted; please try again.",
+              }),
+          ),
+        );
+        if (!response.ok) {
+          const data = z
+            .object({ message: z.string() })
+            .safeParse(
+              yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null)),
+            ).data;
+          return yield* new Refused({
+            status: 409,
+            message: data?.message ?? "Drive couldn't release this account. Please try again.",
+          });
+        }
+        yield* attempt(() =>
+          c.var.db.delete(identityApps).where(eq(identityApps.userId, found.user.id)),
+        );
+      }
+      return yield* attempt(() =>
+        c.var.auth.api.deleteUser({ headers: c.req.raw.headers, body: {}, asResponse: true }),
+      );
+    }),
+  ),
+);
 
 function page(c: Context<App>, title: string, content: ReturnType<typeof html>, query = "") {
   const nonce = crypto.randomUUID();

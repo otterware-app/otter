@@ -1,3 +1,7 @@
+import * as Data from "effect/Data";
+import { z } from "zod";
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 // Microsoft rotates refresh tokens: return the resealed replacement to the browser after each refresh.
 
 import type { OutlookSignInResult, OutlookTokenResponse } from "@otter/contracts/relay";
@@ -12,7 +16,7 @@ import {
 } from "@otter/contracts";
 import { base64url, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 
-import { popupPage } from "./gmail.ts";
+import { popupPage, requestTokens } from "./gmail.ts";
 import { derivedKey } from "./keys.ts";
 import type { Env } from "./env.ts";
 
@@ -31,19 +35,22 @@ const key = (env: Env, purpose: "state" | "seal" | "push") =>
 export const parseSharedMail = (value: unknown) =>
   value === "address" || value === "directory" ? value : undefined;
 
-export async function authorizeUrl(
+export const authorizeUrl = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   loginHint?: string,
   services?: ResourceKind[],
   sharedMail?: SharedMailAccess,
-): Promise<string> {
+): Effect.fn.Return<string, Error> {
   // The code's exchange must ask for the same scopes, and every refresh after it.
-  const state = await new SignJWT({ services, sharedMail })
-    .setProtectedHeader({ alg: "HS256" })
-    .setSubject(userId)
-    .setExpirationTime("10m")
-    .sign(await key(env, "state"));
+  const secretKey = yield* key(env, "state");
+  const state = yield* attempt(() =>
+    new SignJWT({ services, sharedMail })
+      .setProtectedHeader({ alg: "HS256" })
+      .setSubject(userId)
+      .setExpirationTime("10m")
+      .sign(secretKey),
+  );
   const url = new URL(`${MICROSOFT_AUTHORITY}/authorize`);
   url.search = new URLSearchParams({
     client_id: env.MICROSOFT_CLIENT_ID!,
@@ -56,59 +63,55 @@ export async function authorizeUrl(
     ...(loginHint ? { login_hint: loginHint } : {}),
   }).toString();
   return url.toString();
-}
+});
 
-export async function readState(
+export const readState = Effect.fnUntraced(function* (
   env: Env,
   state: string,
-): Promise<{ userId: string; services?: ResourceKind[]; sharedMail?: SharedMailAccess }> {
-  const { payload } = await jwtVerify(state, await key(env, "state"), { algorithms: ["HS256"] });
+): Effect.fn.Return<
+  { userId: string; services?: ResourceKind[]; sharedMail?: SharedMailAccess },
+  Error
+> {
+  const secretKey = yield* key(env, "state");
+  const { payload } = yield* attempt(() => jwtVerify(state, secretKey, { algorithms: ["HS256"] }));
   return {
     userId: payload.sub!,
     services: parseServices(payload.services),
     sharedMail: parseSharedMail(payload.sharedMail),
   };
-}
+});
 
-type MicrosoftTokens = {
-  access_token: string;
-  expires_in: number;
-  refresh_token?: string;
-  id_token?: string;
-  scope?: string;
-  error?: string;
-};
-
-async function tokenRequest(
+const tokenRequest = Effect.fnUntraced(function* (
   env: Env,
   params: Record<string, string>,
   services?: ResourceKind[],
   sharedMail?: SharedMailAccess,
-): Promise<MicrosoftTokens> {
-  if (!configured(env)) throw new MicrosoftTokenError("missing_client_secret");
-  const response = await fetch(tokenUrl(env), {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
+) {
+  if (!configured(env)) return yield* Effect.fail(new MicrosoftTokenError("missing_client_secret"));
+  return yield* requestTokens(
+    tokenUrl(env),
+    {
       client_id: env.MICROSOFT_CLIENT_ID!,
       client_secret: env.MICROSOFT_CLIENT_SECRET!,
       scope: outlookScopes(services, sharedMail).join(" "),
       ...params,
-    }),
-  });
-  const body = (await response.json().catch(() => ({}))) as MicrosoftTokens;
-  if (!response.ok || body.error)
-    throw new MicrosoftTokenError(body.error ?? `HTTP ${response.status}`);
-  return body;
-}
-
-export class MicrosoftTokenError extends Error {
+    },
+    (message) => new MicrosoftTokenError(message),
+  );
+});
+export class MicrosoftTokenError extends Data.TaggedError("MicrosoftTokenError")<{
+  message: string;
+}> {
+  constructor(message: string) {
+    super({ message });
+    this.name = "Error";
+  }
   get revoked() {
     return this.message === "invalid_grant" || this.message === "interaction_required";
   }
 }
 
-async function seal(
+const seal = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   email: string,
@@ -116,93 +119,105 @@ async function seal(
   services?: ResourceKind[],
   sharedMail?: SharedMailAccess,
 ) {
-  return new EncryptJWT({ email, refreshToken, services, sharedMail })
-    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
-    .setSubject(userId)
-    .setIssuedAt()
-    .encrypt(await key(env, "seal"));
-}
+  const secretKey = yield* key(env, "seal");
+  return yield* attempt(() =>
+    new EncryptJWT({ email, refreshToken, services, sharedMail })
+      .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+      .setSubject(userId)
+      .setIssuedAt()
+      .encrypt(secretKey),
+  );
+});
 
-export async function completeSignIn(
+export const completeSignIn = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   code: string,
   services?: ResourceKind[],
   sharedMail?: SharedMailAccess,
-): Promise<OutlookSignInResult> {
-  const tokens = await tokenRequest(
+): Effect.fn.Return<OutlookSignInResult, Error | MicrosoftTokenError> {
+  const tokens = yield* tokenRequest(
     env,
     { grant_type: "authorization_code", code, redirect_uri: callbackUrl(env) },
     services,
     sharedMail,
   );
-  assertSharedMailGranted(sharedMail, tokens.scope);
-  return sealSignIn(env, userId, tokens, services, sharedMail);
-}
+  yield* evaluate(() => assertSharedMailGranted(sharedMail, tokens.scope));
+  return yield* sealSignIn(env, userId, tokens, services, sharedMail);
+});
 
-export async function demoSignIn(
+export const demoSignIn = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   refreshToken: string,
-): Promise<OutlookSignInResult> {
-  const tokens = await tokenRequest(env, {
+): Effect.fn.Return<OutlookSignInResult, Error | MicrosoftTokenError> {
+  const tokens = yield* tokenRequest(env, {
     grant_type: "refresh_token",
     refresh_token: refreshToken,
   });
-  return sealSignIn(env, userId, {
+  return yield* sealSignIn(env, userId, {
     ...tokens,
     refresh_token: tokens.refresh_token ?? refreshToken,
   });
-}
+});
 
-async function sealSignIn(
+const sealSignIn = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   tokens: { access_token: string; expires_in: number; refresh_token?: string; scope?: string },
   services?: ResourceKind[],
   sharedMail?: SharedMailAccess,
-): Promise<OutlookSignInResult> {
+): Effect.fn.Return<OutlookSignInResult, Error | MicrosoftTokenError> {
   if (!tokens.refresh_token) {
-    throw new MicrosoftTokenError("Microsoft did not return a refresh token.");
+    return yield* Effect.fail(new MicrosoftTokenError("Microsoft did not return a refresh token."));
   }
-  const response = await fetch(meUrl(env), {
-    headers: { Authorization: `Bearer ${tokens.access_token}` },
-  });
-  if (!response.ok) throw new Error(`Microsoft Graph answered HTTP ${response.status}`);
-  const me = (await response.json()) as {
-    mail?: string | null;
-    userPrincipalName?: string | null;
-    displayName?: string | null;
-  };
+  const response = yield* attempt((signal) =>
+    fetch(meUrl(env), {
+      signal,
+      headers: { Authorization: `Bearer ${tokens.access_token}` },
+    }),
+  );
+  if (!response.ok)
+    return yield* Effect.fail(new Error(`Microsoft Graph answered HTTP ${response.status}`));
+  const value = yield* attempt(() => response.json());
+  const me = yield* evaluate(() =>
+    z
+      .object({
+        mail: z.string().nullish(),
+        userPrincipalName: z.string().nullish(),
+        displayName: z.string().nullish(),
+      })
+      .parse(value),
+  );
   const email = (me.mail || me.userPrincipalName || "").trim().toLowerCase();
-  if (!email.includes("@")) throw new Error("Microsoft didn't say which mailbox signed in.");
+  if (!email.includes("@"))
+    return yield* Effect.fail(new Error("Microsoft didn't say which mailbox signed in."));
   return {
     email,
     name: me.displayName?.trim() || email,
-    sealed: await seal(env, userId, email, tokens.refresh_token, services, sharedMail),
+    sealed: yield* seal(env, userId, email, tokens.refresh_token, services, sharedMail),
     sharedMail,
     accessToken: tokens.access_token,
     expiresIn: tokens.expires_in,
     granted: grantedServices(tokens.scope),
   };
-}
+});
 
-export async function refresh(
+export const refresh = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   sealed: string,
-): Promise<OutlookTokenResponse> {
-  const { payload } = await jwtDecrypt<{
-    email: string;
-    refreshToken: string;
-    services?: ResourceKind[];
-    sharedMail?: SharedMailAccess;
-  }>(sealed, await key(env, "seal"), { subject: userId });
+): Effect.fn.Return<OutlookTokenResponse, Error | MicrosoftTokenError> {
+  const secretKey = yield* key(env, "seal");
+  const { payload } = yield* attempt(() => jwtDecrypt(sealed, secretKey, { subject: userId }));
+  const grant = yield* evaluate(() =>
+    z.object({ email: z.string(), refreshToken: z.string() }).parse(payload),
+  );
   const services = parseServices(payload.services);
   const sharedMail = parseSharedMail(payload.sharedMail);
-  const tokens = await tokenRequest(
+  const tokens = yield* tokenRequest(
     env,
-    { grant_type: "refresh_token", refresh_token: payload.refreshToken },
+    { grant_type: "refresh_token", refresh_token: grant.refreshToken },
     services,
     sharedMail,
   );
@@ -211,10 +226,10 @@ export async function refresh(
     expiresIn: tokens.expires_in,
     idToken: tokens.id_token ?? null,
     sealed: tokens.refresh_token
-      ? await seal(env, userId, payload.email, tokens.refresh_token, services, sharedMail)
+      ? yield* seal(env, userId, grant.email, tokens.refresh_token, services, sharedMail)
       : sealed,
   };
-}
+});
 
 export function popupResponse(env: Env, message: { result?: OutlookSignInResult; error?: string }) {
   return popupPage(env, "outlook", message);
@@ -223,11 +238,15 @@ export function popupResponse(env: Env, message: { result?: OutlookSignInResult;
 export const notificationUrl = (env: Env, email: string) =>
   `${env.BETTER_AUTH_URL}/push/outlook/${encodeURIComponent(email)}`;
 
-const pushKey = async (env: Env) =>
-  crypto.subtle.importKey("raw", await key(env, "push"), { name: "HMAC", hash: "SHA-256" }, false, [
-    "sign",
-    "verify",
-  ]);
+const pushKey = Effect.fnUntraced(function* (env: Env) {
+  const secretKey = yield* key(env, "push");
+  return yield* attempt(() =>
+    crypto.subtle.importKey("raw", secretKey, { name: "HMAC", hash: "SHA-256" }, false, [
+      "sign",
+      "verify",
+    ]),
+  );
+});
 
 /**
  * The secret a mailbox's subscriptions hand Graph, which Graph sends back
@@ -235,14 +254,22 @@ const pushKey = async (env: Env) =>
  * allows 128), so only Graph, told by a device that linked the mailbox, can
  * send one.
  */
-export async function clientState(env: Env, email: string): Promise<string> {
+export const clientState = Effect.fnUntraced(function* (
+  env: Env,
+  email: string,
+): Effect.fn.Return<string, Error> {
   const data = new TextEncoder().encode(email.toLowerCase());
+  const secretKey = yield* pushKey(env);
   return base64url.encode(
-    new Uint8Array(await crypto.subtle.sign("HMAC", await pushKey(env), data)),
+    new Uint8Array(yield* attempt(() => crypto.subtle.sign("HMAC", secretKey, data))),
   );
-}
+});
 
-export async function checkClientState(env: Env, email: string, state: string): Promise<boolean> {
+export const checkClientState = Effect.fnUntraced(function* (
+  env: Env,
+  email: string,
+  state: string,
+): Effect.fn.Return<boolean, Error> {
   let signature: Uint8Array;
   try {
     signature = base64url.decode(state);
@@ -250,5 +277,6 @@ export async function checkClientState(env: Env, email: string, state: string): 
     return false;
   }
   const data = new TextEncoder().encode(email.toLowerCase());
-  return crypto.subtle.verify("HMAC", await pushKey(env), signature, data);
-}
+  const secretKey = yield* pushKey(env);
+  return yield* attempt(() => crypto.subtle.verify("HMAC", secretKey, signature, data));
+});

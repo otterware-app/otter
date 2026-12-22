@@ -6,6 +6,9 @@
  * each known by the bank's own id, so a sync that overlaps the last adds nothing twice.
  */
 
+import * as Data from "effect/Data";
+import { evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import {
   connectBankSchema,
   setBankApplicationSchema,
@@ -48,49 +51,56 @@ export type StoredBankApplication = { appId: string; sealedKey: string; owner: s
 export interface BankHost {
   /** Where a bank sends the user back: what the owner registers with their application. */
   redirectUrl: string;
-  seal(owner: string, privateKey: string): Promise<string>;
-  provider(application: StoredBankApplication): Promise<BankProvider>;
+  seal(owner: string, privateKey: string): Effect.Effect<string, Error>;
+  provider(application: StoredBankApplication): Effect.Effect<BankProvider, Error>;
 }
 
 /**
  * An application someone brings, sealed and ready to keep. It is asked something only its key
  * can answer first: one Enable Banking doesn't accept isn't kept.
  */
-export async function acceptBankApplication(
+export const acceptBankApplication = Effect.fnUntraced(function* (
   host: BankHost,
   owner: string,
   input: unknown,
-): Promise<StoredBankApplication> {
-  const { appId, privateKey } = setBankApplicationSchema.parse(input);
-  const application = { appId, sealedKey: await host.seal(owner, privateKey), owner };
-  await (await host.provider(application)).banks("BE").catch((failure: unknown) => {
-    throw new LedgerError(
-      400,
-      "invalid",
-      `Enable Banking didn't accept that application. ${failure instanceof Error ? failure.message : ""}`.trim(),
+): Effect.fn.Return<StoredBankApplication, Error | LedgerError> {
+  const { appId, privateKey } = yield* evaluate(() => setBankApplicationSchema.parse(input));
+  const application = { appId, sealedKey: yield* host.seal(owner, privateKey), owner };
+  const provider = yield* host.provider(application);
+  yield* provider
+    .banks("BE")
+    .pipe(
+      Effect.mapError(
+        (failure) =>
+          new LedgerError(
+            400,
+            "invalid",
+            `Enable Banking didn't accept that application. ${failure.message}`.trim(),
+          ),
+      ),
     );
-  });
   return application;
-}
+});
 
 /** The application is going: every connection made with it is ended at the bank, and here. */
-export async function endFeeds(
+export const endFeeds = Effect.fnUntraced(function* (
   ledger: Ledger,
   host: BankHost,
   application: StoredBankApplication,
-): Promise<void> {
-  const provider = await host.provider(application);
-  for (const feed of ledger.feeds()) {
-    await provider.endConsent(ledger.feedAccess(feed.id)!.session).catch(() => {});
-    ledger.removeFeed(feed.id);
+) {
+  const provider = yield* host.provider(application);
+  for (const feed of yield* evaluate(() => ledger.feeds())) {
+    const session = yield* evaluate(() => ledger.feedAccess(feed.id)!.session);
+    yield* Effect.ignore(provider.endConsent(session));
+    yield* evaluate(() => ledger.removeFeed(feed.id));
   }
-}
+});
 
 /** The bank says the consent has run out, or was taken back: the user gives it again. */
-export class ConsentExpired extends Error {}
+export class ConsentExpired extends Data.TaggedError("ConsentExpired")<{ message: string }> {}
 
 export interface BankProvider {
-  banks(country: string): Promise<Bank[]>;
+  banks(country: string): Effect.Effect<Bank[], Error>;
   /**
    * Starts a consent. `url`: where the user gives it, at their bank, coming back with a code and
    * `state`. `code`: there is no bank to visit, and this completes it.
@@ -101,10 +111,10 @@ export interface BankProvider {
     validUntil: Date;
     /** A company's accounts are asked of the bank's business channel. */
     business: boolean;
-  }): Promise<{ url: string } | { code: string }>;
+  }): Effect.Effect<{ url: string } | { code: string }, Error>;
   finishConsent(
     code: string,
-  ): Promise<{ session: string; validUntil: number; accounts: RemoteAccount[] }>;
+  ): Effect.Effect<{ session: string; validUntil: number; accounts: RemoteAccount[] }, Error>;
   /** An account's lines from `from` on (as far back as the bank gives, the first time). */
   lines(input: {
     session: string;
@@ -112,8 +122,8 @@ export interface BankProvider {
     from: string;
     first: boolean;
     digits: number;
-  }): Promise<{ booked: ImportLine[]; pending: PendingLine[] }>;
-  endConsent(session: string): Promise<void>;
+  }): Effect.Effect<{ booked: ImportLine[]; pending: PendingLine[] }, Error | ConsentExpired>;
+  endConsent(session: string): Effect.Effect<void, Error>;
 }
 
 const DAY = 86_400_000;
@@ -126,125 +136,135 @@ const MAX_LINES = 20_000;
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-export async function syncFeed(
+export const syncFeed = Effect.fnUntraced(function* (
   ledger: Ledger,
   provider: BankProvider,
   actor: LedgerRequest["actor"],
   id: string,
   now: number,
-): Promise<void> {
-  const feed = ledger.feedAccess(id);
-  if (!feed) throw new LedgerError(404, "not_found", "The connection isn't there.");
+): Effect.fn.Return<void, Error | LedgerError> {
+  const feed = yield* evaluate(() => ledger.feedAccess(id));
+  if (!feed) return yield* new LedgerError(404, "not_found", "The connection isn't there.");
   const first = feed.lastSyncedAt === null;
-  const from = day(first ? now - FIRST_HISTORY_MS : Date.parse(feed.lastSyncedAt!) - OVERLAP_MS);
-  try {
-    const { booked, pending } = await provider.lines({
+  const from = yield* evaluate(() =>
+    day(first ? now - FIRST_HISTORY_MS : Date.parse(feed.lastSyncedAt!) - OVERLAP_MS),
+  );
+  const recordFailure = (error: Error, expired: boolean) =>
+    evaluate(() => ledger.feedSynced(id, { at: now, error: error.message, expired }));
+  yield* provider
+    .lines({
       session: feed.session,
       account: feed.remote,
       from,
       first,
       digits: minorDigits(feed.currency),
-    });
-    for (let at = 0; at < booked.length; at += MAX_LINES)
-      ledger.importLines(actor, {
-        accountId: feed.accountId,
-        name: feed.bank.name,
-        format: "feed",
-        lines: booked.slice(at, at + MAX_LINES).map((line) => ({
-          valueOn: null,
-          counterparty: null,
-          counterpartyAccount: null,
-          reference: null,
-          externalId: null,
-          raw: null,
-          ...line,
-        })),
-        key: `feed-${id}-${now}-${at}`,
-      });
-    ledger.feedSynced(id, {
-      at: now,
-      pending,
-      historyFrom: booked.reduce<string | null>(
-        (min, line) => (min === null || line.bookedOn < min ? line.bookedOn : min),
-        null,
+    })
+    .pipe(
+      Effect.flatMap(({ booked, pending }) =>
+        evaluate(() => {
+          for (let at = 0; at < booked.length; at += MAX_LINES)
+            ledger.importLines(actor, {
+              accountId: feed.accountId,
+              name: feed.bank.name,
+              format: "feed",
+              lines: booked.slice(at, at + MAX_LINES).map((line) => ({
+                valueOn: null,
+                counterparty: null,
+                counterpartyAccount: null,
+                reference: null,
+                externalId: null,
+                raw: null,
+                ...line,
+              })),
+              key: `feed-${id}-${now}-${at}`,
+            });
+          ledger.feedSynced(id, {
+            at: now,
+            pending,
+            historyFrom: booked.reduce<string | null>(
+              (min, line) => (min === null || line.bookedOn < min ? line.bookedOn : min),
+              null,
+            ),
+          });
+        }),
       ),
-    });
-  } catch (error) {
-    if (error instanceof LedgerError) throw error;
-    ledger.feedSynced(id, {
-      at: now,
-      error: error instanceof Error ? error.message : String(error),
-      expired: error instanceof ConsentExpired,
-    });
-  }
-}
+      Effect.catchTag(
+        "ConsentExpired",
+        (error) => recordFailure(error, true),
+        (error) =>
+          error instanceof LedgerError ? Effect.fail(error) : recordFailure(error, false),
+      ),
+    );
+});
 
 /** Every connection that still has its consent: what the schedule runs. */
-export async function syncFeeds(
+export const syncFeeds = Effect.fnUntraced(function* (
   ledger: Ledger,
   host: BankHost,
   application: StoredBankApplication | null,
   actor: LedgerRequest["actor"],
   now: number,
-): Promise<void> {
+): Effect.fn.Return<void, Error | LedgerError> {
   if (!application) return;
-  const provider = await host.provider(application);
-  for (const feed of ledger.feeds())
-    if (feed.status !== "expired") await syncFeed(ledger, provider, actor, feed.id, now);
-}
+  const provider = yield* host.provider(application);
+  for (const feed of yield* evaluate(() => ledger.feeds()))
+    if (feed.status !== "expired") yield* syncFeed(ledger, provider, actor, feed.id, now);
+});
 
 /**
  * The consent was given: each of its accounts feeds a ledger account (the one asked for, else the
  * one with its IBAN, else a new one), and is synced for the first time.
  */
-export async function completeConsent(
+export const completeConsent = Effect.fnUntraced(function* (
   ledger: Ledger,
   provider: BankProvider,
   actor: LedgerRequest["actor"],
   code: string,
   { bank, accountId }: ConnectBank,
   now: number,
-): Promise<Feed[]> {
-  const consent = await provider.finishConsent(code);
-  const accounts = ledger.accounts();
-  // Each bank account's ledger account, where it has one: all checked before any is fed.
-  const theirs = consent.accounts.map((remote) => {
-    const id =
-      (consent.accounts.length === 1 ? accountId : undefined) ??
-      (remote.iban ? ledger.accountByNumber(remote.iban) : null);
-    const held = accounts.find((a) => a.id === id);
-    if (held && held.currency !== remote.currency)
-      throw new LedgerError(
-        400,
-        "invalid",
-        `${held.name} is in ${held.currency}, and the bank's account is in ${remote.currency}.`,
-      );
-    return id;
+): Effect.fn.Return<Feed[], Error | LedgerError> {
+  const consent = yield* provider.finishConsent(code);
+  const feeds = yield* evaluate(() => {
+    const accounts = ledger.accounts();
+    // Each bank account's ledger account, where it has one: all checked before any is fed.
+    const theirs = consent.accounts.map((remote) => {
+      const id =
+        (consent.accounts.length === 1 ? accountId : undefined) ??
+        (remote.iban ? ledger.accountByNumber(remote.iban) : null);
+      const held = accounts.find((a) => a.id === id);
+      if (held && held.currency !== remote.currency)
+        throw new LedgerError(
+          400,
+          "invalid",
+          `${held.name} is in ${held.currency}, and the bank's account is in ${remote.currency}.`,
+        );
+      return id;
+    });
+    // Every account and feed is made before the first sync waits on the bank: another consent
+    // completing meanwhile finds them, and makes none of them twice.
+    return consent.accounts.map((remote, i) =>
+      ledger.saveFeed({
+        accountId:
+          theirs[i] ??
+          ledger.createAccount(actor, {
+            name: remote.name ?? bank.name,
+            kind: remote.kind,
+            currency: remote.currency,
+            institution: bank.name,
+            number: remote.iban,
+            openingMinor: 0,
+          }).data.id,
+        bank,
+        session: consent.session,
+        remote: remote.uid,
+        remoteHash: remote.hash,
+        validUntil: consent.validUntil,
+      }),
+    );
   });
-  // Every account and feed is made before the first sync waits on the bank: another consent
-  // completing meanwhile finds them, and makes none of them twice.
-  const feeds = consent.accounts.map((remote, i) =>
-    ledger.saveFeed({
-      accountId:
-        theirs[i] ??
-        ledger.createAccount(actor, {
-          name: remote.name ?? bank.name,
-          kind: remote.kind,
-          currency: remote.currency,
-          institution: bank.name,
-          number: remote.iban,
-          openingMinor: 0,
-        }).data.id,
-      bank,
-      session: consent.session,
-      remote: remote.uid,
-      remoteHash: remote.hash,
-      validUntil: consent.validUntil,
-    }),
-  );
-  for (const feed of feeds) await syncFeed(ledger, provider, actor, feed.id, now);
-  return ledger.feeds();
-}
+  for (const feed of feeds) yield* syncFeed(ledger, provider, actor, feed.id, now);
+  return yield* evaluate(() => ledger.feeds());
+});
 
 export type FeedRequest = LedgerRequest & {
   /** What the bank sends back with the user, minted and kept by whoever serves the request. */
@@ -267,7 +287,6 @@ const fail = (status: number, code: string, message: string): LedgerResponse => 
 });
 
 function feedFailure(error: unknown): LedgerResponse {
-  if (error instanceof LedgerError) return fail(error.status, error.code, error.message);
   if (error instanceof z.ZodError) return fail(400, "invalid", "Invalid request.");
   return fail(
     502,
@@ -278,34 +297,37 @@ function feedFailure(error: unknown): LedgerResponse {
 
 type FeedCall = { ledger: Ledger; host: BankHost; request: FeedRequest };
 
-async function ownersProvider({ host, request }: FeedCall): Promise<BankProvider> {
+const ownersProvider = Effect.fnUntraced(function* ({
+  host,
+  request,
+}: FeedCall): Effect.fn.Return<BankProvider, Error | LedgerError> {
   if (!request.application)
-    throw new LedgerError(
+    return yield* new LedgerError(
       409,
       "no_bank_application",
       request.role === "owner"
         ? "Add your Enable Banking application first."
         : "This workspace's owner hasn't added their Enable Banking application yet.",
     );
-  return host.provider(request.application);
-}
+  return yield* host.provider(request.application);
+});
 
 const countrySchema = z
   .string()
   .regex(/^[A-Z]{2}$/)
   .default("BE");
 
-async function listBanks(call: FeedCall) {
-  const provider = await ownersProvider(call);
+const listBanks = Effect.fnUntraced(function* (call: FeedCall) {
+  const provider = yield* ownersProvider(call);
   const country = call.request.query.get("country") ?? undefined;
-  return ok(await provider.banks(countrySchema.parse(country)));
-}
+  return ok(yield* provider.banks(yield* evaluate(() => countrySchema.parse(country))));
+});
 
-async function startConnection(call: FeedCall) {
+const startConnection = Effect.fnUntraced(function* (call: FeedCall) {
   const { ledger, request } = call;
-  const input = connectBankSchema.parse(request.body);
-  const provider = await ownersProvider(call);
-  const started = await provider.startConsent({
+  const input = yield* evaluate(() => connectBankSchema.parse(request.body));
+  const provider = yield* ownersProvider(call);
+  const started = yield* provider.startConsent({
     bank: input.bank,
     state: request.state,
     validUntil: new Date(request.now + CONSENT_MS),
@@ -316,7 +338,7 @@ async function startConnection(call: FeedCall) {
       ? { url: started.url, feeds: [] }
       : {
           url: null,
-          feeds: await completeConsent(
+          feeds: yield* completeConsent(
             ledger,
             provider,
             request.actor,
@@ -326,45 +348,51 @@ async function startConnection(call: FeedCall) {
           ),
         };
   return ok(answer, 201);
-}
+});
 
-async function completeConnection(call: FeedCall) {
+const completeConnection = Effect.fnUntraced(function* (call: FeedCall) {
   const { ledger, request } = call;
-  const { code, ...input } = completeConsentSchema.parse(request.body);
-  const provider = await ownersProvider(call);
-  return ok(await completeConsent(ledger, provider, request.actor, code, input, request.now), 201);
-}
+  const { code, ...input } = yield* evaluate(() => completeConsentSchema.parse(request.body));
+  const provider = yield* ownersProvider(call);
+  return ok(yield* completeConsent(ledger, provider, request.actor, code, input, request.now), 201);
+});
 
-async function syncConnections(call: FeedCall) {
+const syncConnections = Effect.fnUntraced(function* (call: FeedCall) {
   const { ledger, host, request } = call;
   const { actor, application, now } = request;
-  const only = z.object({ id: z.string().max(64).optional() }).parse(request.body ?? {}).id;
-  if (only) await syncFeed(ledger, await ownersProvider(call), actor, only, now);
-  else await syncFeeds(ledger, host, application, actor, now);
-  return ok(ledger.feeds());
-}
+  const only = yield* evaluate(
+    () => z.object({ id: z.string().max(64).optional() }).parse(request.body ?? {}).id,
+  );
+  if (only) yield* syncFeed(ledger, yield* ownersProvider(call), actor, only, now);
+  else yield* syncFeeds(ledger, host, application, actor, now);
+  return yield* evaluate(() => ok(ledger.feeds()));
+});
 
-async function disconnect(call: FeedCall, id: string) {
+const disconnect = Effect.fnUntraced(function* (call: FeedCall, id: string) {
   const { ledger } = call;
-  const feed = ledger.feedAccess(id);
-  if (!feed) throw new LedgerError(404, "not_found", "The connection isn't there.");
-  ledger.removeFeed(feed.id);
-  const consentStillFeeds = ledger
-    .feeds()
-    .some((other) => ledger.feedAccess(other.id)?.session === feed.session);
+  const { feed, consentStillFeeds } = yield* evaluate(() => {
+    const feed = ledger.feedAccess(id);
+    if (!feed) throw new LedgerError(404, "not_found", "The connection isn't there.");
+    ledger.removeFeed(feed.id);
+    const consentStillFeeds = ledger
+      .feeds()
+      .some((other) => ledger.feedAccess(other.id)?.session === feed.session);
+    return { feed, consentStillFeeds };
+  });
   if (!consentStillFeeds)
-    await ownersProvider(call)
-      .then((provider) => provider.endConsent(feed.session))
-      .catch(() => {});
-  return ok(ledger.feeds());
-}
+    yield* ownersProvider(call).pipe(
+      Effect.flatMap((provider) => provider.endConsent(feed.session)),
+      Effect.ignore,
+    );
+  return yield* evaluate(() => ok(ledger.feeds()));
+});
 
 const feedRoutes: Record<
   string,
-  (call: FeedCall, id: string) => LedgerResponse | Promise<LedgerResponse>
+  (call: FeedCall, id: string) => Effect.Effect<LedgerResponse, Error | LedgerError>
 > = {
   "GET banks": listBanks,
-  "GET feeds": ({ ledger }) => ok(ledger.feeds()),
+  "GET feeds": ({ ledger }) => evaluate(() => ok(ledger.feeds())),
   "POST feeds": startConnection,
   "POST feeds/complete": completeConnection,
   "POST feeds/sync": syncConnections,
@@ -375,26 +403,27 @@ const feedRoutes: Record<
  * The connection routes of a workspace, or null for any other. `POST feeds/complete` is the
  * server's own, for when the bank sends the user back: it must never be reachable from outside.
  */
-export async function handleFeedRequest(
+export const handleFeedRequest = Effect.fnUntraced(function* (
   ledger: Ledger,
   host: BankHost,
   request: FeedRequest,
-): Promise<LedgerResponse | null> {
+) {
   const { method } = request;
   const [resource, id, ...rest] = request.path;
   if ((resource !== "feeds" && resource !== "banks") || rest.length) return null;
   if (method !== "GET" && request.role === "viewer")
     return fail(403, "forbidden", "You can view this workspace, not change it.");
-  ledger.seed(request.workspace.kind);
+  yield* evaluate(() => ledger.seed(request.workspace.kind));
 
   const collection = `${method} ${resource}`;
   const answer = id
     ? (feedRoutes[`${collection}/${id}`] ?? feedRoutes[`${collection}/:id`])
     : feedRoutes[collection];
   if (!answer) return null;
-  try {
-    return await answer({ ledger, host, request }, id ?? "");
-  } catch (error) {
-    return feedFailure(error);
-  }
-}
+  return yield* answer({ ledger, host, request }, id ?? "").pipe(
+    Effect.catchTag("LedgerError", (error) =>
+      Effect.succeed(fail(error.status, error.code, error.message)),
+    ),
+    Effect.catch((error) => Effect.succeed(feedFailure(error))),
+  );
+});

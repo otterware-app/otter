@@ -10,6 +10,8 @@
  * address is confirmed. One verified address is one account, however it signs in.
  */
 
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -54,8 +56,8 @@ const methodOf: Record<string, SignInMethod> = {
 };
 
 /** How a user can sign in, in the order the methods were added. */
-export async function signInMethods(db: Db, userId: string) {
-  const accounts = await retryingRead(() =>
+export const signInMethods = Effect.fnUntraced(function* (db: Db, userId: string) {
+  const accounts = yield* retryingRead(() =>
     db.query.account.findMany({
       columns: { providerId: true },
       where: eq(schema.account.userId, userId),
@@ -63,7 +65,7 @@ export async function signInMethods(db: Db, userId: string) {
     }),
   );
   return [...new Set(accounts.flatMap((account) => methodOf[account.providerId] ?? []))];
-}
+});
 
 /**
  * The address a Microsoft ID token names, and whether it proves it. A work or school tenant
@@ -89,26 +91,28 @@ export function createAuth(env: Env, db: Db, legacy = false) {
    * A verified sign-in proves the address. A password sign-up that never confirmed it gives
    * way: anyone could have chosen its password, and it never had a session.
    */
-  const releaseUnconfirmed = async (email: unknown) => {
+  const releaseUnconfirmed = Effect.fnUntraced(function* (email: unknown) {
     if (typeof email !== "string") return;
-    await db.delete(schema.user).where(
-      and(
-        eq(schema.user.email, email.toLowerCase()),
-        eq(schema.user.emailVerified, false),
-        notExists(
-          db
-            .select()
-            .from(schema.account)
-            .where(
-              and(
-                eq(schema.account.userId, schema.user.id),
-                ne(schema.account.providerId, "credential"),
+    yield* attempt(() =>
+      db.delete(schema.user).where(
+        and(
+          eq(schema.user.email, email.toLowerCase()),
+          eq(schema.user.emailVerified, false),
+          notExists(
+            db
+              .select()
+              .from(schema.account)
+              .where(
+                and(
+                  eq(schema.account.userId, schema.user.id),
+                  ne(schema.account.providerId, "credential"),
+                ),
               ),
-            ),
+          ),
         ),
       ),
     );
-  };
+  });
   const auth = betterAuth({
     appName: "Otter",
     baseURL: legacy ? env.MAIL_AUTH_URL : env.BETTER_AUTH_URL,
@@ -123,18 +127,19 @@ export function createAuth(env: Env, db: Db, legacy = false) {
         clientId: googleClientIds(env),
         clientSecret: env.GOOGLE_AUTH_CLIENT_SECRET ?? env.GOOGLE_WEB_CLIENT_SECRET ?? "",
         redirectURI: `${env.MAIL_AUTH_URL}/v1/auth/callback/google`,
-        verifyIdToken: async (token) => {
-          try {
-            await verifyGoogleJwt(token, googleClientIds(env), googleKeys(env));
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        mapProfileToUser: async (profile) => {
-          if (profile.email_verified) await releaseUnconfirmed(profile.email);
-          return {};
-        },
+        verifyIdToken: (token) =>
+          Effect.runPromise(
+            attempt(() => verifyGoogleJwt(token, googleClientIds(env), googleKeys(env))).pipe(
+              Effect.isSuccess,
+            ),
+          ),
+        mapProfileToUser: (profile) =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              if (profile.email_verified) yield* releaseUnconfirmed(profile.email);
+              return {};
+            }),
+          ),
       },
       ...(options.microsoft && {
         microsoft: {
@@ -148,11 +153,14 @@ export function createAuth(env: Env, db: Db, legacy = false) {
           scope: ["openid", "email", "profile"],
           disableProfilePhoto: true,
           prompt: "select_account",
-          mapProfileToUser: async (profile) => {
-            const address = microsoftEmail(profile);
-            if (address.emailVerified) await releaseUnconfirmed(address.email);
-            return address;
-          },
+          mapProfileToUser: (profile) =>
+            Effect.runPromise(
+              Effect.gen(function* () {
+                const address = microsoftEmail(profile);
+                if (address.emailVerified) yield* releaseUnconfirmed(address.email);
+                return address;
+              }),
+            ),
         },
       }),
     },
@@ -162,28 +170,43 @@ export function createAuth(env: Env, db: Db, legacy = false) {
       enabled: options.password,
       requireEmailVerification: true,
       minPasswordLength: 10,
-      sendResetPassword: ({ user, url }) => sendPasswordEmail(env, user.email, url),
+      sendResetPassword: ({ user, url }) =>
+        Effect.runPromise(sendPasswordEmail(env, user.email, url)),
       // The link went to the address, so choosing a password with it confirms the address.
-      onPasswordReset: async ({ user }) => {
-        if (!user.emailVerified)
-          await db
-            .update(schema.user)
-            .set({ emailVerified: true })
-            .where(eq(schema.user.id, user.id));
-      },
+      onPasswordReset: ({ user }) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            if (!user.emailVerified)
+              yield* attempt(() =>
+                db
+                  .update(schema.user)
+                  .set({ emailVerified: true })
+                  .where(eq(schema.user.id, user.id)),
+              );
+          }),
+        ),
       // Signing up with a known address emails it a link to choose a password instead.
       // The response looks the same either way, so it doesn't reveal who has an account.
-      onExistingUserSignUp: async ({ user }): Promise<void> => {
-        await auth.api.requestPasswordReset({
-          body: { email: user.email, redirectTo: `${env.BETTER_AUTH_URL}/otter/reset-password` },
-        });
-      },
+      onExistingUserSignUp: ({ user }): Promise<void> =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            yield* attempt(() =>
+              auth.api.requestPasswordReset({
+                body: {
+                  email: user.email,
+                  redirectTo: `${env.BETTER_AUTH_URL}/otter/reset-password`,
+                },
+              }),
+            );
+          }),
+        ),
     },
     emailVerification: {
       sendOnSignUp: true,
       sendOnSignIn: true,
       autoSignInAfterVerification: true,
-      sendVerificationEmail: ({ user, url }) => sendVerificationEmail(env, user.email, url),
+      sendVerificationEmail: ({ user, url }) =>
+        Effect.runPromise(sendVerificationEmail(env, user.email, url)),
     },
     // Workers keep nothing between requests, so the password endpoints count attempts in D1,
     // per client IP. Mail and Code reach the others from shared servers: leave them be.
@@ -223,15 +246,22 @@ export function createAuth(env: Env, db: Db, legacy = false) {
       },
       deleteUser: {
         enabled: true,
-        beforeDelete: async (user) => {
-          const linked = await db.query.identityApps.findFirst({
-            where: eq(schema.identityApps.userId, user.id),
-          });
-          if (linked)
-            throw new APIError("FORBIDDEN", {
-              message: `This account also signs in to other Otter apps. Manage deletion at ${env.BETTER_AUTH_URL}/otter/account.`,
-            });
-        },
+        beforeDelete: (user) =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const linked = yield* attempt(() =>
+                db.query.identityApps.findFirst({
+                  where: eq(schema.identityApps.userId, user.id),
+                }),
+              );
+              if (linked)
+                return yield* Effect.fail(
+                  new APIError("FORBIDDEN", {
+                    message: `This account also signs in to other Otter apps. Manage deletion at ${env.BETTER_AUTH_URL}/otter/account.`,
+                  }),
+                );
+            }),
+          ),
       },
     },
     disabledPaths: ["/token"],
@@ -249,36 +279,39 @@ export function createAuth(env: Env, db: Db, legacy = false) {
         grantTypes: ["authorization_code"],
         allowDynamicClientRegistration: false,
         clientPrivileges: () => false,
-        customIdTokenClaims: async ({ user, metadata, scopes }) => {
-          if (metadata?.app === "otter-drive") {
-            await db
-              .insert(schema.identityApps)
-              .values({ userId: user.id, appId: metadata.app })
-              .onConflictDoNothing();
-          }
-          return {
-            ...(scopes.includes("email")
-              ? { email: user.email, email_verified: user.emailVerified }
-              : {}),
-            ...(scopes.includes("profile") ? { name: user.name, picture: user.image } : {}),
-          };
-        },
+        customIdTokenClaims: ({ user, metadata, scopes }) =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const appId = metadata?.app;
+              if (appId === "otter-drive") {
+                yield* attempt(() =>
+                  db
+                    .insert(schema.identityApps)
+                    .values({ userId: user.id, appId })
+                    .onConflictDoNothing(),
+                );
+              }
+              return {
+                ...(scopes.includes("email")
+                  ? { email: user.email, email_verified: user.emailVerified }
+                  : {}),
+                ...(scopes.includes("profile") ? { name: user.name, picture: user.image } : {}),
+              };
+            }),
+          ),
       }),
     ],
     databaseHooks: {
       session: {
         delete: {
           // Signed out or revoked: close that device's event stream.
-          after: async (session) => {
-            await env.MAIL.disconnect(session.userId, session.id);
-          },
+          after: (session) =>
+            Effect.runPromise(attempt(() => env.MAIL.disconnect(session.userId, session.id))),
         },
       },
       user: {
         delete: {
-          before: async (user) => {
-            await env.MAIL.deleteUser(user.id);
-          },
+          before: (user) => Effect.runPromise(attempt(() => env.MAIL.deleteUser(user.id))),
         },
       },
     },

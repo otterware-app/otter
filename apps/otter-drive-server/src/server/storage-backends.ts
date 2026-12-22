@@ -1,14 +1,17 @@
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import {
   createStorageBackendInputSchema,
   driveStorageResponseSchema,
   storageBackendResponseSchema,
   updateDriveStorageInputSchema,
   type StorageBackend,
+  storageLocationSchema,
   type StorageLocation,
 } from "@otter/contracts/drive";
 import { z } from "zod";
 import { folderAccess } from "./folders";
-import { HttpError, json, parseJson } from "./http";
+import { HttpError, json, parseJson, parse } from "./http";
 import { driverFor, probeStorage, storageFor, type StorageBackendRow } from "./storage";
 import { openCredentials, sealCredentials } from "./storage/credentials";
 import type { AuthenticatedActor, Env } from "./types";
@@ -32,19 +35,25 @@ const rotateCredentialsSchema = z.object({
   sasToken: z.string().trim().min(1).max(4096).optional(),
 });
 
-async function assertDriveOwner(env: Env, actor: AuthenticatedActor, driveId: string) {
+const assertDriveOwner = Effect.fnUntraced(function* (
+  env: Env,
+  actor: AuthenticatedActor,
+  driveId: string,
+) {
   if (actor.type !== "user" || !actor.userId)
-    throw new HttpError(403, "forbidden", "Sign in as the drive’s owner to manage its storage.");
-  const access = await folderAccess(env, actor.userId, driveId);
+    return yield* Effect.fail(
+      new HttpError(403, "forbidden", "Sign in as the drive’s owner to manage its storage."),
+    );
+  const access = yield* folderAccess(env, actor.userId, driveId);
   if (access.driveId !== driveId)
-    throw new HttpError(
-      400,
-      "not_a_drive",
-      "Storage belongs to a drive, not to a folder inside one.",
+    return yield* Effect.fail(
+      new HttpError(400, "not_a_drive", "Storage belongs to a drive, not to a folder inside one."),
     );
   if (access.role !== "owner")
-    throw new HttpError(403, "forbidden", "Only the drive’s owner can manage its storage.");
-}
+    return yield* Effect.fail(
+      new HttpError(403, "forbidden", "Only the drive’s owner can manage its storage."),
+    );
+});
 
 /** Custom endpoints must be HTTPS, except against a local dev server. */
 function assertEndpoint(env: Env, endpoint: string | undefined) {
@@ -119,7 +128,7 @@ function mapBackend(row: BackendListRow): StorageBackend {
   return {
     id: row.id,
     name: row.name,
-    location: JSON.parse(row.location_json) as StorageLocation,
+    location: storageLocationSchema.parse(JSON.parse(row.location_json)),
     isDefault: Boolean(row.is_default),
     fileCount: row.file_count,
     byteSize: row.byte_size,
@@ -133,17 +142,24 @@ const BACKEND_COLUMNS = `b.*,
   (SELECT coalesce(sum(f.size), 0) FROM artifact_file f WHERE f.storage_backend_id = b.id) AS byte_size,
   (SELECT count(*) FROM folder d WHERE d.id = b.drive_id AND d.storage_backend_id = b.id) AS is_default`;
 
-async function backendRow(env: Env, driveId: string, backendId: string): Promise<BackendListRow> {
-  const row = await env.DB.prepare(
-    `SELECT ${BACKEND_COLUMNS} FROM storage_backend b WHERE b.id = ? AND b.drive_id = ?`,
-  )
-    .bind(backendId, driveId)
-    .first<BackendListRow>();
-  if (!row) throw new HttpError(404, "storage_not_found", "Storage not found.");
+const backendRow = Effect.fnUntraced(function* (
+  env: Env,
+  driveId: string,
+  backendId: string,
+): Effect.fn.Return<BackendListRow, Error | HttpError> {
+  const row = yield* attempt(() =>
+    env.DB.prepare(
+      `SELECT ${BACKEND_COLUMNS} FROM storage_backend b WHERE b.id = ? AND b.drive_id = ?`,
+    )
+      .bind(backendId, driveId)
+      .first<BackendListRow>(),
+  );
+  if (!row)
+    return yield* Effect.fail(new HttpError(404, "storage_not_found", "Storage not found."));
   return row;
-}
+});
 
-async function audit(
+const audit = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   driveId: string,
@@ -151,34 +167,43 @@ async function audit(
   backendId: string,
   metadata: Record<string, unknown>,
 ) {
-  await env.DB.prepare(
-    `INSERT INTO audit_event
+  yield* attempt(() =>
+    env.DB.prepare(
+      `INSERT INTO audit_event
       (id, folder_id, actor_type, actor_id, actor_name, action, resource_type, resource_id, metadata_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, 'storage_backend', ?, ?, ?)`,
-  )
-    .bind(
-      crypto.randomUUID(),
-      driveId,
-      actor.type,
-      actor.id,
-      actor.name,
-      action,
-      backendId,
-      JSON.stringify(metadata),
-      new Date().toISOString(),
     )
-    .run();
-}
+      .bind(
+        crypto.randomUUID(),
+        driveId,
+        actor.type,
+        actor.id,
+        actor.name,
+        action,
+        backendId,
+        JSON.stringify(metadata),
+        new Date().toISOString(),
+      )
+      .run(),
+  );
+});
 
-async function listStorage(env: Env, driveId: string): Promise<Response> {
-  const [backends, otterware, drive] = await Promise.all([
-    env.DB.prepare(
-      `SELECT ${BACKEND_COLUMNS} FROM storage_backend b WHERE b.drive_id = ? ORDER BY b.created_at`,
-    )
-      .bind(driveId)
-      .all<BackendListRow>(),
-    env.DB.prepare(
-      `WITH RECURSIVE tree(id) AS (
+const listStorage = Effect.fnUntraced(function* (
+  env: Env,
+  driveId: string,
+): Effect.fn.Return<Response, Error | HttpError> {
+  const [backends, otterware, drive] = yield* Effect.all(
+    [
+      attempt(() =>
+        env.DB.prepare(
+          `SELECT ${BACKEND_COLUMNS} FROM storage_backend b WHERE b.drive_id = ? ORDER BY b.created_at`,
+        )
+          .bind(driveId)
+          .all<BackendListRow>(),
+      ),
+      attempt(() =>
+        env.DB.prepare(
+          `WITH RECURSIVE tree(id) AS (
          SELECT id FROM folder WHERE id = ?
          UNION ALL SELECT f.id FROM folder f JOIN tree t ON f.parent_id = t.id
        ) SELECT count(*) AS file_count, coalesce(sum(af.size), 0) AS byte_size
@@ -186,37 +211,47 @@ async function listStorage(env: Env, driveId: string): Promise<Response> {
          JOIN artifact_version av ON av.id = af.version_id
          JOIN artifact a ON a.id = av.artifact_id
         WHERE a.folder_id IN (SELECT id FROM tree) AND af.storage_backend_id IS NULL`,
-    )
-      .bind(driveId)
-      .first<{ file_count: number; byte_size: number }>(),
-    env.DB.prepare("SELECT storage_backend_id FROM folder WHERE id = ?")
-      .bind(driveId)
-      .first<{ storage_backend_id: string | null }>(),
-  ]);
-  return json(
-    driveStorageResponseSchema.parse({
-      data: {
-        defaultBackendId: drive?.storage_backend_id ?? null,
-        otterware: {
-          fileCount: otterware?.file_count ?? 0,
-          byteSize: otterware?.byte_size ?? 0,
-        },
-        backends: backends.results.map(mapBackend),
-      },
-    }),
+        )
+          .bind(driveId)
+          .first<{ file_count: number; byte_size: number }>(),
+      ),
+      attempt(() =>
+        env.DB.prepare("SELECT storage_backend_id FROM folder WHERE id = ?")
+          .bind(driveId)
+          .first<{ storage_backend_id: string | null }>(),
+      ),
+    ],
+    { concurrency: "unbounded" },
   );
-}
+  const available = yield* Effect.forEach(backends.results, (row) =>
+    evaluate(() => mapBackend(row)).pipe(Effect.catch(() => Effect.succeed(null))),
+  );
+  return json(
+    yield* evaluate(() =>
+      driveStorageResponseSchema.parse({
+        data: {
+          defaultBackendId: drive?.storage_backend_id ?? null,
+          otterware: {
+            fileCount: otterware?.file_count ?? 0,
+            byteSize: otterware?.byte_size ?? 0,
+          },
+          backends: available.filter((backend) => backend !== null),
+        },
+      }),
+    ),
+  );
+});
 
-async function connectStorage(
+const connectStorage = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
   driveId: string,
-): Promise<Response> {
-  const input = createStorageBackendInputSchema.parse(await parseJson(request));
-  assertEndpoint(env, "endpoint" in input ? input.endpoint : undefined);
+): Effect.fn.Return<Response, Error | HttpError> {
+  const input = yield* parse(createStorageBackendInputSchema, yield* parseJson(request));
+  yield* evaluate(() => assertEndpoint(env, "endpoint" in input ? input.endpoint : undefined));
   const { location, credentials } = locationAndCredentials(input);
-  await probeStorage(driverFor(location, credentials));
+  yield* probeStorage(driverFor(location, credentials));
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const statements = [
@@ -230,7 +265,7 @@ async function connectStorage(
       input.name,
       location.provider,
       JSON.stringify(location),
-      await sealCredentials(env, id, credentials),
+      yield* sealCredentials(env, id, credentials),
       actor.userId,
       now,
       now,
@@ -240,32 +275,36 @@ async function connectStorage(
     statements.push(
       env.DB.prepare("UPDATE folder SET storage_backend_id = ? WHERE id = ?").bind(id, driveId),
     );
-  await env.DB.batch(statements);
-  await audit(env, actor, driveId, "storage.connected", id, {
+  yield* attempt(() => env.DB.batch(statements));
+  yield* audit(env, actor, driveId, "storage.connected", id, {
     name: input.name,
     provider: location.provider,
     default: Boolean(input.makeDefault),
   });
   return json(
-    storageBackendResponseSchema.parse({
-      data: mapBackend(await backendRow(env, driveId, id)),
+    yield* parse(storageBackendResponseSchema, {
+      data: yield* backendRow(env, driveId, id).pipe(
+        Effect.flatMap((row) => evaluate(() => mapBackend(row))),
+      ),
     }),
     { status: 201 },
   );
-}
+});
 
-async function setDefaultStorage(
+const setDefaultStorage = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
   driveId: string,
-): Promise<Response> {
-  const input = updateDriveStorageInputSchema.parse(await parseJson(request));
-  if (input.defaultBackendId) await backendRow(env, driveId, input.defaultBackendId);
-  await env.DB.prepare("UPDATE folder SET storage_backend_id = ? WHERE id = ?")
-    .bind(input.defaultBackendId, driveId)
-    .run();
-  await audit(
+): Effect.fn.Return<Response, Error | HttpError> {
+  const input = yield* parse(updateDriveStorageInputSchema, yield* parseJson(request));
+  if (input.defaultBackendId) yield* backendRow(env, driveId, input.defaultBackendId);
+  yield* attempt(() =>
+    env.DB.prepare("UPDATE folder SET storage_backend_id = ? WHERE id = ?")
+      .bind(input.defaultBackendId, driveId)
+      .run(),
+  );
+  yield* audit(
     env,
     actor,
     driveId,
@@ -273,38 +312,50 @@ async function setDefaultStorage(
     input.defaultBackendId ?? "otterware",
     {},
   );
-  return listStorage(env, driveId);
-}
+  return yield* listStorage(env, driveId);
+});
 
-async function verifyStorage(env: Env, driveId: string, backendId: string): Promise<Response> {
-  await backendRow(env, driveId, backendId);
-  await probeStorage(await storageFor(env, backendId));
-  await env.DB.prepare("UPDATE storage_backend SET verified_at = ? WHERE id = ?")
-    .bind(new Date().toISOString(), backendId)
-    .run();
+const verifyStorage = Effect.fnUntraced(function* (
+  env: Env,
+  driveId: string,
+  backendId: string,
+): Effect.fn.Return<Response, Error | HttpError> {
+  yield* backendRow(env, driveId, backendId);
+  yield* probeStorage(yield* storageFor(env, backendId));
+  yield* attempt(() =>
+    env.DB.prepare("UPDATE storage_backend SET verified_at = ? WHERE id = ?")
+      .bind(new Date().toISOString(), backendId)
+      .run(),
+  );
   return json(
-    storageBackendResponseSchema.parse({
-      data: mapBackend(await backendRow(env, driveId, backendId)),
+    yield* parse(storageBackendResponseSchema, {
+      data: yield* backendRow(env, driveId, backendId).pipe(
+        Effect.flatMap((row) => evaluate(() => mapBackend(row))),
+      ),
     }),
   );
-}
+});
 
 /** Renames a bucket, or replaces its credentials (checked before they're kept). */
-async function updateStorage(
+const updateStorage = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
   driveId: string,
   backendId: string,
-): Promise<Response> {
-  const row = await backendRow(env, driveId, backendId);
-  const input = rotateCredentialsSchema.parse(await parseJson(request));
-  const location = JSON.parse(row.location_json) as StorageLocation;
-  const current = await openCredentials(env, row.id, row.credentials_ciphertext);
+): Effect.fn.Return<Response, Error | HttpError> {
+  const row = yield* backendRow(env, driveId, backendId);
+  const input = yield* parse(rotateCredentialsSchema, yield* parseJson(request));
+  const location = yield* evaluate(() =>
+    storageLocationSchema.parse(JSON.parse(row.location_json)),
+  );
+  const current = yield* openCredentials(env, row.id, row.credentials_ciphertext);
   let next: Record<string, string> | null = null;
   if (location.provider === "azure") {
     if (input.accountKey && input.sasToken)
-      throw new HttpError(400, "invalid_credentials", "Give either an account key or a SAS token.");
+      return yield* Effect.fail(
+        new HttpError(400, "invalid_credentials", "Give either an account key or a SAS token."),
+      );
     if (input.accountKey) next = { accountKey: input.accountKey };
     else if (input.sasToken) next = { sasToken: input.sasToken };
   } else if (input.accessKeyId || input.secretAccessKey) {
@@ -315,79 +366,96 @@ async function updateStorage(
   }
   const now = new Date().toISOString();
   if (next) {
-    await probeStorage(driverFor(location, next));
-    await env.DB.prepare(
-      "UPDATE storage_backend SET credentials_ciphertext = ?, verified_at = ? WHERE id = ?",
-    )
-      .bind(await sealCredentials(env, row.id, next), now, row.id)
-      .run();
-    await audit(env, actor, driveId, "storage.credentials_rotated", row.id, {});
+    yield* probeStorage(driverFor(location, next));
+    const sealed = yield* sealCredentials(env, row.id, next);
+    yield* attempt(() =>
+      env.DB.prepare(
+        "UPDATE storage_backend SET credentials_ciphertext = ?, verified_at = ? WHERE id = ?",
+      )
+        .bind(sealed, now, row.id)
+        .run(),
+    );
+    yield* audit(env, actor, driveId, "storage.credentials_rotated", row.id, {});
   }
   if (input.name)
-    await env.DB.prepare("UPDATE storage_backend SET name = ? WHERE id = ?")
-      .bind(input.name, row.id)
-      .run();
+    yield* attempt(() =>
+      env.DB.prepare("UPDATE storage_backend SET name = ? WHERE id = ?")
+        .bind(input.name, row.id)
+        .run(),
+    );
   return json(
-    storageBackendResponseSchema.parse({
-      data: mapBackend(await backendRow(env, driveId, backendId)),
+    yield* parse(storageBackendResponseSchema, {
+      data: yield* backendRow(env, driveId, backendId).pipe(
+        Effect.flatMap((row) => evaluate(() => mapBackend(row))),
+      ),
     }),
   );
-}
+});
 
 /** Disconnects a bucket that holds nothing (Drive never deletes its contents). */
-async function disconnectStorage(
+const disconnectStorage = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   driveId: string,
   backendId: string,
-): Promise<Response> {
-  const row = await backendRow(env, driveId, backendId);
+): Effect.fn.Return<Response, Error | HttpError> {
+  const row = yield* backendRow(env, driveId, backendId);
   if (row.is_default)
-    throw new HttpError(
-      409,
-      "storage_is_default",
-      "New uploads go to this storage. Choose another for new uploads first.",
+    return yield* Effect.fail(
+      new HttpError(
+        409,
+        "storage_is_default",
+        "New uploads go to this storage. Choose another for new uploads first.",
+      ),
     );
-  const held = await env.DB.prepare(
-    `SELECT
+  const held = yield* attempt(() =>
+    env.DB.prepare(
+      `SELECT
        (SELECT count(*) FROM artifact_file WHERE storage_backend_id = ?) +
        (SELECT count(*) FROM artifact_version WHERE preview_storage_backend_id = ?) +
        (SELECT count(*) FROM artifact_upload WHERE state = 'pending'
           AND instr(manifest_json, ?) > 0) AS total`,
-  )
-    .bind(backendId, backendId, `"storageBackendId":"${backendId}"`)
-    .first<{ total: number }>();
+    )
+      .bind(backendId, backendId, `"storageBackendId":"${backendId}"`)
+      .first<{ total: number }>(),
+  );
   if (held?.total)
-    throw new HttpError(
-      409,
-      "storage_in_use",
-      "Documents are still stored here, including old versions and documents moved to other drives. Delete them before disconnecting it.",
+    return yield* Effect.fail(
+      new HttpError(
+        409,
+        "storage_in_use",
+        "Documents are still stored here, including old versions and documents moved to other drives. Delete them before disconnecting it.",
+      ),
     );
-  await env.DB.prepare("DELETE FROM storage_backend WHERE id = ?").bind(backendId).run();
-  await audit(env, actor, driveId, "storage.disconnected", backendId, {
+  yield* attempt(() =>
+    env.DB.prepare("DELETE FROM storage_backend WHERE id = ?").bind(backendId).run(),
+  );
+  yield* audit(env, actor, driveId, "storage.disconnected", backendId, {
     name: row.name,
   });
   return new Response(null, { status: 204 });
-}
+});
 
-export async function driveStorage(
+export const driveStorage = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   actor: AuthenticatedActor,
   driveId: string,
   rest: string[],
-): Promise<Response> {
-  await assertDriveOwner(env, actor, driveId);
+): Effect.fn.Return<Response, Error | HttpError> {
+  yield* assertDriveOwner(env, actor, driveId);
   const [backendId, action] = rest;
   if (!backendId) {
-    if (request.method === "GET") return listStorage(env, driveId);
-    if (request.method === "POST") return connectStorage(request, env, actor, driveId);
-    if (request.method === "PATCH") return setDefaultStorage(request, env, actor, driveId);
+    if (request.method === "GET") return yield* listStorage(env, driveId);
+    if (request.method === "POST") return yield* connectStorage(request, env, actor, driveId);
+    if (request.method === "PATCH") return yield* setDefaultStorage(request, env, actor, driveId);
   } else if (!action) {
-    if (request.method === "PATCH") return updateStorage(request, env, actor, driveId, backendId);
-    if (request.method === "DELETE") return disconnectStorage(env, actor, driveId, backendId);
+    if (request.method === "PATCH")
+      return yield* updateStorage(request, env, actor, driveId, backendId);
+    if (request.method === "DELETE")
+      return yield* disconnectStorage(env, actor, driveId, backendId);
   } else if (action === "verify" && request.method === "POST") {
-    return verifyStorage(env, driveId, backendId);
+    return yield* verifyStorage(env, driveId, backendId);
   }
-  throw new HttpError(404, "not_found", "API endpoint not found.");
-}
+  return yield* Effect.fail(new HttpError(404, "not_found", "API endpoint not found."));
+});

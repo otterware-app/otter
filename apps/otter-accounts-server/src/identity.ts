@@ -1,6 +1,6 @@
-import * as Effect from "effect/Effect";
-import { attempt } from "@otter/shared/effects";
 /** Browser sign-in and account management for the shared Otter identity. */
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { html } from "hono/html";
@@ -12,6 +12,7 @@ import { identityApps } from "./schema.ts";
 import { appIcon, icon, page } from "./page.ts";
 import type { App } from "./env.ts";
 import {
+  browserBody,
   continueLogout,
   endSession,
   logoutDestination,
@@ -20,30 +21,34 @@ import {
 } from "./browser.ts";
 
 const routes = new Hono<App>();
+const session = (c: Context<App>) =>
+  attempt(() => c.var.auth.api.getSession({ headers: c.req.raw.headers }));
 
 // A credentialed check only exposes whether this browser can reuse its login.
-routes.get("/session", async (c) => {
+const browserSession = Effect.fnUntraced(function* (c: Context<App>) {
   const origin = c.req.header("origin") ?? "";
   if (![c.env.APP_ORIGIN, c.env.DRIVE_ORIGIN, c.env.SITE_ORIGIN].includes(origin))
-    throw new HTTPException(403);
+    return yield* Effect.fail(new HTTPException(403));
   c.header("Access-Control-Allow-Origin", origin);
   c.header("Access-Control-Allow-Credentials", "true");
   c.header("Vary", "Origin");
-  const found = await c.var.auth.api.getSession({ headers: c.req.raw.headers });
+  const found = yield* session(c);
   return c.json({ signedIn: Boolean(found) });
 });
+routes.get("/session", (c) => Effect.runPromise(browserSession(c)));
 
-routes.post("/sign-out", async (c) => {
-  requireOrigin(c, [
+const signOut = Effect.fnUntraced(function* (c: Context<App>) {
+  yield* requireOrigin(c, [
     c.env.APP_ORIGIN,
     ...mailHosts(c.env),
     c.env.DRIVE_ORIGIN,
     c.env.BETTER_AUTH_URL,
   ]);
-  const app = await logoutDestination(c);
-  await endSession(c);
+  const app = yield* logoutDestination(c);
+  yield* endSession(c);
   return continueLogout(c, `${mailHosts(c.env)[0]}/v1/auth/browser-sign-out`, app);
 });
+routes.post("/sign-out", (c) => Effect.runPromise(signOut(c)));
 
 const script = `
 const message = document.querySelector('#message');
@@ -262,17 +267,12 @@ function signInChoices(c: Context<App>) {
   `;
 }
 
-routes.get("/sign-in", async (c) => {
+const signIn = Effect.fnUntraced(function* (c: Context<App>) {
   const query = new URL(c.req.url).searchParams;
   const error = query.get("error");
   query.delete("error");
   query.delete("error_description");
-  if (
-    !query.has("client_id") &&
-    !error &&
-    (await c.var.auth.api.getSession({ headers: c.req.raw.headers }))
-  )
-    return c.redirect("/otter/account");
+  if (!query.has("client_id") && !error && (yield* session(c))) return c.redirect("/otter/account");
   return page(
     c,
     "Welcome to Otterware",
@@ -286,12 +286,13 @@ routes.get("/sign-in", async (c) => {
     query.has("client_id") ? query.toString() : "",
   );
 });
+routes.get("/sign-in", (c) => Effect.runPromise(signIn(c)));
 
 // Where a confirmation link lands, signed in: continue to the app that asked, or say so.
-routes.get("/verified", async (c) => {
+const verified = Effect.fnUntraced(function* (c: Context<App>) {
   const query = new URL(c.req.url).searchParams;
   const error = query.get("error");
-  const found = !error && (await c.var.auth.api.getSession({ headers: c.req.raw.headers }));
+  const found = !error && (yield* session(c));
   for (const name of ["error", "sig", "exp", "ba_iat", "ba_pl"]) query.delete(name);
   if (query.get("prompt") === "login") query.delete("prompt");
   if (found && query.has("client_id")) return c.redirect(`/v1/auth/oauth2/authorize?${query}`);
@@ -309,6 +310,7 @@ routes.get("/verified", async (c) => {
     "",
   );
 });
+routes.get("/verified", (c) => Effect.runPromise(verified(c)));
 
 routes.get("/reset-password", (c) => {
   const token = c.req.query("token");
@@ -367,14 +369,16 @@ routes.get("/consent", (c) => {
   );
 });
 
-routes.get("/account", async (c) => {
-  const found = await c.var.auth.api.getSession({ headers: c.req.raw.headers });
+const accountPage = Effect.fnUntraced(function* (c: Context<App>) {
+  const found = yield* session(c);
   if (!found) return c.redirect("/otter/sign-in");
-  const linked = await c.var.db.query.identityApps.findMany({
-    where: eq(identityApps.userId, found.user.id),
-  });
+  const linked = yield* attempt(() =>
+    c.var.db.query.identityApps.findMany({
+      where: eq(identityApps.userId, found.user.id),
+    }),
+  );
   const fresh = Date.now() - found.session.createdAt.getTime() <= 10 * 60_000;
-  const methods = await signInMethods(c.var.db, found.user.id);
+  const methods = yield* signInMethods(c.var.db, found.user.id);
   const options = signInOptions(c.env);
   const offered: SignInMethod[] = [
     "google",
@@ -545,47 +549,64 @@ routes.get("/account", async (c) => {
     "account",
   );
 });
+routes.get("/account", (c) => Effect.runPromise(accountPage(c)));
 
-routes.post("/delete-account", async (c) => {
+const deleteAccount = Effect.fnUntraced(function* (c: Context<App>) {
   if (c.req.header("origin") !== new URL(c.env.BETTER_AUTH_URL).origin) {
-    throw new HTTPException(403, {
-      message: "Open your Otter account page to delete your account.",
-    });
+    return yield* Effect.fail(
+      new HTTPException(403, {
+        message: "Open your Otter account page to delete your account.",
+      }),
+    );
   }
-  const found = await c.var.auth.api.getSession({ headers: c.req.raw.headers });
-  if (!found) throw new HTTPException(401, { message: "Sign in first." });
+  const found = yield* session(c);
+  if (!found) return yield* Effect.fail(new HTTPException(401, { message: "Sign in first." }));
   if (Date.now() - found.session.createdAt.getTime() > 10 * 60_000) {
-    throw new HTTPException(403, { message: "Sign in again before deleting your account." });
+    return yield* Effect.fail(
+      new HTTPException(403, { message: "Sign in again before deleting your account." }),
+    );
   }
-  const body = await c.req.json<{ confirmation?: string }>();
-  if (body.confirmation !== "DELETE")
-    throw new HTTPException(400, { message: "Type DELETE to confirm." });
-  const linked = await c.var.db.query.identityApps.findMany({
-    where: eq(identityApps.userId, found.user.id),
-  });
+  const body = yield* attempt(() => c.req.json<unknown>());
+  if ((yield* evaluate(() => browserBody.parse(body))).confirmation !== "DELETE")
+    return yield* Effect.fail(new HTTPException(400, { message: "Type DELETE to confirm." }));
+  const linked = yield* attempt(() =>
+    c.var.db.query.identityApps.findMany({
+      where: eq(identityApps.userId, found.user.id),
+    }),
+  );
   for (const app of [
-    { id: "otter-drive", name: "Drive", origin: c.env.DRIVE_ORIGIN, path: "/api/identity/delete" },
+    {
+      id: "otter-drive",
+      name: "Drive",
+      origin: c.env.DRIVE_ORIGIN,
+      path: "/api/identity/delete",
+    },
   ]) {
     if (!linked.some((membership) => membership.appId === app.id)) continue;
     const now = Math.floor(Date.now() / 1000);
-    const { token } = await c.var.auth.api.signJWT({
-      body: {
-        payload: {
-          sub: found.user.id,
-          aud: app.id,
-          iat: now,
-          exp: now + 60,
-          jti: crypto.randomUUID(),
-          event: "otter.account.delete",
+    const { token } = yield* attempt(() =>
+      c.var.auth.api.signJWT({
+        body: {
+          payload: {
+            sub: found.user.id,
+            aud: app.id,
+            iat: now,
+            exp: now + 60,
+            jti: crypto.randomUUID(),
+            event: "otter.account.delete",
+          },
         },
-      },
-    });
+      }),
+    );
     // Each app releases its own data before the canonical identity is removed.
-    await Effect.runPromise(releaseAccount(app, token));
+    yield* releaseAccount(app, token);
   }
-  await c.var.db.delete(identityApps).where(eq(identityApps.userId, found.user.id));
-  return c.var.auth.api.deleteUser({ headers: c.req.raw.headers, body: {}, asResponse: true });
+  yield* attempt(() => c.var.db.delete(identityApps).where(eq(identityApps.userId, found.user.id)));
+  return yield* attempt(() =>
+    c.var.auth.api.deleteUser({ headers: c.req.raw.headers, body: {}, asResponse: true }),
+  );
 });
+routes.post("/delete-account", (c) => Effect.runPromise(deleteAccount(c)));
 
 export default routes;
 

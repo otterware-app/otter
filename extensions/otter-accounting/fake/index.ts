@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
  * savings, a card and a wallet, six months of statements, most of it categorized) and their
  * Holding. Its session is the made-up relay's: any token is whoever is signed in to Otter.
  */
+import * as Effect from "effect/Effect";
 import {
   API_VERSION,
   DEFAULT_API_URL,
@@ -567,45 +568,48 @@ const IBANS: Record<string, string> = {
  * weren't there the day before and one still pending, the same however often it's asked.
  */
 const madeUpBank: BankProvider = {
-  banks: async (country) => (BANKS[country] ?? []).map((name) => ({ name, country, logo: null })),
-  startConsent: async ({ bank }) => ({ code: bank.name }),
-  finishConsent: async (bank) => ({
-    session: `made-up-${bank}`,
-    validUntil: Date.now() + 90 * DAY,
-    accounts: [
-      {
-        uid: bank,
-        hash: `made-up-${bank}`,
-        iban: IBANS[bank] ?? null,
-        name: `${bank} account`,
-        currency: "EUR",
-        kind: "bank",
-      },
-    ],
-  }),
-  lines: async ({ account }) => {
-    const today = iso(Date.now());
-    const rand = random([...`${account}${today}`].reduce((sum, c) => sum + c.charCodeAt(0), 0));
-    const amount = () => -Math.round(300 + rand() * 4200);
-    const shops = ["DELHAIZE IXELLES", "OR COFFEE BRUSSELS", "STIB-MIVB BRUXELLES", "BOL.COM"];
-    return {
-      booked: [0, 1].map((i) => ({
-        bookedOn: today,
-        amountMinor: amount(),
-        description: shops[Math.floor(rand() * shops.length)]!,
-        externalId: `made-up-${account}-${today}-${i}`,
-      })),
-      pending: [
+  banks: (country) =>
+    Effect.succeed((BANKS[country] ?? []).map((name) => ({ name, country, logo: null }))),
+  startConsent: ({ bank }) => Effect.succeed({ code: bank.name }),
+  finishConsent: (bank) =>
+    Effect.sync(() => ({
+      session: `made-up-${bank}`,
+      validUntil: Date.now() + 90 * DAY,
+      accounts: [
         {
-          bookedOn: today,
-          amountMinor: amount(),
+          uid: bank,
+          hash: `made-up-${bank}`,
+          iban: IBANS[bank] ?? null,
+          name: `${bank} account`,
           currency: "EUR",
-          description: "Card payment, pending",
+          kind: "bank" as const,
         },
       ],
-    };
-  },
-  endConsent: async () => {},
+    })),
+  lines: ({ account }) =>
+    Effect.sync(() => {
+      const today = iso(Date.now());
+      const rand = random([...`${account}${today}`].reduce((sum, c) => sum + c.charCodeAt(0), 0));
+      const amount = () => -Math.round(300 + rand() * 4200);
+      const shops = ["DELHAIZE IXELLES", "OR COFFEE BRUSSELS", "STIB-MIVB BRUXELLES", "BOL.COM"];
+      return {
+        booked: [0, 1].map((i) => ({
+          bookedOn: today,
+          amountMinor: amount(),
+          description: shops[Math.floor(rand() * shops.length)]!,
+          externalId: `made-up-${account}-${today}-${i}`,
+        })),
+        pending: [
+          {
+            bookedOn: today,
+            amountMinor: amount(),
+            currency: "EUR",
+            description: "Card payment, pending",
+          },
+        ],
+      };
+    }),
+  endConsent: () => Effect.void,
 };
 
 const applicationOf = (s: State, owner: string): StoredBankApplication | null =>
@@ -614,8 +618,8 @@ const applicationOf = (s: State, owner: string): StoredBankApplication | null =>
 /** Any application is accepted, and none is asked of Enable Banking: the bank is made up. */
 const madeUpHost: BankHost = {
   redirectUrl: `${DEFAULT_API_URL}/api/feeds/callback`,
-  seal: async () => "made-up",
-  provider: async () => madeUpBank,
+  seal: () => Effect.succeed("made-up"),
+  provider: () => Effect.succeed(madeUpBank),
 };
 
 const json = (body: unknown, status = 200) =>
@@ -640,13 +644,17 @@ async function answer(
     const s = await load();
     if (method === "PUT")
       try {
-        s.application = (await acceptBankApplication(madeUpHost, user.id, body)).appId;
+        s.application = (
+          await Effect.runPromise(acceptBankApplication(madeUpHost, user.id, body))
+        ).appId;
       } catch (error) {
         return fail(400, "invalid", error instanceof Error ? error.message : "Invalid request.");
       }
     if (method === "DELETE") {
       const kept = applicationOf(s, user.id);
-      if (kept) for (const w of s.workspaces) await endFeeds(ledgerOf(w.n), madeUpHost, kept);
+      if (kept)
+        for (const w of s.workspaces)
+          await Effect.runPromise(endFeeds(ledgerOf(w.n), madeUpHost, kept));
       delete s.application;
     }
     if (method !== "GET") await save();
@@ -715,12 +723,14 @@ async function answer(
     workspace,
   };
   const answered =
-    (await handleFeedRequest(ledgerOf(workspace.n), madeUpHost, {
-      ...asked,
-      state: "made-up",
-      now: Date.now(),
-      application: applicationOf(s, user.id),
-    })) ?? handleLedgerRequest(ledgerOf(workspace.n), asked);
+    (await Effect.runPromise(
+      handleFeedRequest(ledgerOf(workspace.n), madeUpHost, {
+        ...asked,
+        state: "made-up",
+        now: Date.now(),
+        application: applicationOf(s, user.id),
+      }),
+    )) ?? handleLedgerRequest(ledgerOf(workspace.n), asked);
   if ("file" in answered)
     return new Response(answered.file.text, {
       headers: {

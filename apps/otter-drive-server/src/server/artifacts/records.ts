@@ -1,5 +1,7 @@
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { type Artifact, type ArtifactFile, type ArtifactVersion } from "@otter/contracts/drive";
-import { canReadWithKey } from "../actor";
+import { assertCanWrite, canReadWithKey } from "../actor";
 import { signContentGrant, signThumbnailGrant } from "../content";
 import { artifactAccess } from "../access";
 import { HttpError } from "../http";
@@ -122,13 +124,16 @@ export function mapFile(row: FileRow): ArtifactFile {
   };
 }
 
-async function versionById(env: Env, id: string | null): Promise<ArtifactVersion | null> {
+const versionById = Effect.fnUntraced(function* (
+  env: Env,
+  id: string | null,
+): Effect.fn.Return<ArtifactVersion | null, Error | HttpError> {
   if (!id) return null;
-  const row = await env.DB.prepare("SELECT * FROM artifact_version WHERE id = ?")
-    .bind(id)
-    .first<VersionRow>();
+  const row = yield* attempt(() =>
+    env.DB.prepare("SELECT * FROM artifact_version WHERE id = ?").bind(id).first<VersionRow>(),
+  );
   return row ? mapVersion(row) : null;
-}
+});
 
 export function mapArtifactRecord(
   env: Env,
@@ -166,13 +171,13 @@ export function mapArtifactRecord(
 type PreviewLink = { url: string; expiresAt: string };
 
 /** A link that opens a version on the content host, as you: good for five minutes. */
-export async function previewLink(
+export const previewLink = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   artifactId: string,
   version: { id: string; entry_path: string },
-): Promise<PreviewLink> {
-  const token = await signContentGrant(env, {
+): Effect.fn.Return<PreviewLink, Error | HttpError> {
+  const token = yield* signContentGrant(env, {
     principal: {
       userId: actor.userId!,
       ...(actor.type === "api_key" ? { keyId: actor.id } : {}),
@@ -185,36 +190,47 @@ export async function previewLink(
     url: new URL(`/raw/session/${token}`, env.CONTENT_URL).toString(),
     expiresAt: new Date(Date.now() + 5 * 60 * 1_000).toISOString(),
   };
-}
+});
 
-export async function mapArtifact(env: Env, row: AccessibleArtifactRow): Promise<Artifact> {
+export const mapArtifact = Effect.fnUntraced(function* (
+  env: Env,
+  row: AccessibleArtifactRow,
+): Effect.fn.Return<Artifact, Error | HttpError> {
   return mapArtifactRecord(
     env,
     row,
-    await versionById(env, row.current_version_id),
-    await folderSlug(env, row.folder_id),
-    { role: row.role, shared: await isShared(env, row.id) },
+    yield* versionById(env, row.current_version_id),
+    yield* folderSlug(env, row.folder_id),
+    { role: row.role, shared: yield* isShared(env, row.id) },
   );
-}
+});
 
 /** Shared with anyone outside its drive, by name or by link. */
-export async function isShared(env: Env, artifactId: string): Promise<boolean> {
-  const row = await env.DB.prepare(
-    `SELECT EXISTS(SELECT 1 FROM share WHERE artifact_id = ?)
+export const isShared = Effect.fnUntraced(function* (
+  env: Env,
+  artifactId: string,
+): Effect.fn.Return<boolean, Error | HttpError> {
+  const row = yield* attempt(() =>
+    env.DB.prepare(
+      `SELECT EXISTS(SELECT 1 FROM share WHERE artifact_id = ?)
          OR EXISTS(SELECT 1 FROM share_link WHERE artifact_id = ?) AS shared`,
-  )
-    .bind(artifactId, artifactId)
-    .first<{ shared: number }>();
+    )
+      .bind(artifactId, artifactId)
+      .first<{ shared: number }>(),
+  );
   return Boolean(row?.shared);
-}
+});
 
-export async function folderSlug(env: Env, folderId: string): Promise<string> {
-  const row = await env.DB.prepare("SELECT slug FROM folder WHERE id = ?")
-    .bind(folderId)
-    .first<{ slug: string }>();
-  if (!row) throw new HttpError(404, "folder_not_found", "Folder not found.");
+export const folderSlug = Effect.fnUntraced(function* (
+  env: Env,
+  folderId: string,
+): Effect.fn.Return<string, Error | HttpError> {
+  const row = yield* attempt(() =>
+    env.DB.prepare("SELECT slug FROM folder WHERE id = ?").bind(folderId).first<{ slug: string }>(),
+  );
+  if (!row) return yield* Effect.fail(new HttpError(404, "folder_not_found", "Folder not found."));
   return row.slug;
-}
+});
 
 /** The current version's columns, for list queries joining it as `v`. */
 export const CURRENT_VERSION_COLUMNS = `v.id AS cv_id, v.number AS cv_number, v.label AS cv_label,
@@ -226,14 +242,17 @@ export const CURRENT_VERSION_COLUMNS = `v.id AS cv_id, v.number AS cv_number, v.
             v.content_hash AS cv_content_hash,
             v.preview_r2_key AS cv_preview_r2_key`;
 
-export async function thumbnailUrl(env: Env, row: ArtifactListRow): Promise<string | null> {
+export const thumbnailUrl = Effect.fnUntraced(function* (
+  env: Env,
+  row: ArtifactListRow,
+): Effect.fn.Return<string | null, Error | HttpError> {
   return row.cv_preview_r2_key
     ? new URL(
-        `/raw/thumbnail/${await signThumbnailGrant(env, row.cv_preview_r2_key)}`,
+        `/raw/thumbnail/${yield* signThumbnailGrant(env, row.cv_preview_r2_key)}`,
         env.CONTENT_URL,
       ).toString()
     : null;
-}
+});
 
 export function joinedCurrentVersion(row: ArtifactListRow): ArtifactVersion | null {
   if (!row.cv_id) return null;
@@ -260,24 +279,24 @@ export function joinedCurrentVersion(row: ArtifactListRow): ArtifactVersion | nu
  * can open, is reached by its id; folder-scoped API keys never leave their
  * folder.
  */
-export async function artifactRow(
+export const artifactRow = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   reference: string,
   options: { requireModify?: boolean; includeDraft?: boolean } = {},
-): Promise<AccessibleArtifactRow> {
-  let row = await env.DB.prepare(
-    "SELECT * FROM artifact WHERE folder_id = ? AND (id = ? OR slug = ?) LIMIT 1",
-  )
-    .bind(actor.folderId, reference, reference)
-    .first<ArtifactRow>();
+): Effect.fn.Return<AccessibleArtifactRow, Error | HttpError> {
+  let row = yield* attempt(() =>
+    env.DB.prepare("SELECT * FROM artifact WHERE folder_id = ? AND (id = ? OR slug = ?) LIMIT 1")
+      .bind(actor.folderId, reference, reference)
+      .first<ArtifactRow>(),
+  );
   if (!row && !actor.keyScopeId)
-    row = await env.DB.prepare("SELECT * FROM artifact WHERE id = ?")
-      .bind(reference)
-      .first<ArtifactRow>();
+    row = yield* attempt(() =>
+      env.DB.prepare("SELECT * FROM artifact WHERE id = ?").bind(reference).first<ArtifactRow>(),
+    );
   const role =
     row && actor.userId
-      ? await artifactAccess(
+      ? yield* artifactAccess(
           env,
           { userId: actor.userId, keyScopeId: actor.keyScopeId },
           row,
@@ -293,34 +312,47 @@ export async function artifactRow(
     (!options.includeDraft && row.state !== "published") ||
     (options.requireModify && !canModify(row, actor))
   ) {
-    throw new HttpError(404, "artifact_not_found", "Document not found.");
+    return yield* Effect.fail(new HttpError(404, "artifact_not_found", "Document not found."));
   }
   return { ...row, role };
-}
+});
 
-export async function audit(
+/** The document, once the actor may change its content. */
+export const editableArtifact = Effect.fnUntraced(function* (
+  env: Env,
+  actor: AuthenticatedActor,
+  reference: string,
+): Effect.fn.Return<AccessibleArtifactRow, Error | HttpError> {
+  const row = yield* artifactRow(env, actor, reference, { requireModify: true });
+  yield* evaluate(() => assertCanWrite(onDocument(actor, row), "update"));
+  return row;
+});
+
+export const audit = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
   action: string,
   resourceId: string,
   metadata: unknown,
   folderId: string,
-): Promise<void> {
-  await env.DB.prepare(
-    `INSERT INTO audit_event
+): Effect.fn.Return<void, Error | HttpError> {
+  yield* attempt(() =>
+    env.DB.prepare(
+      `INSERT INTO audit_event
       (id, folder_id, actor_type, actor_id, actor_name, action, resource_type, resource_id, metadata_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, 'artifact', ?, ?, ?)`,
-  )
-    .bind(
-      crypto.randomUUID(),
-      folderId,
-      actor.type,
-      actor.id,
-      actor.name,
-      action,
-      resourceId,
-      JSON.stringify(metadata),
-      new Date().toISOString(),
     )
-    .run();
-}
+      .bind(
+        crypto.randomUUID(),
+        folderId,
+        actor.type,
+        actor.id,
+        actor.name,
+        action,
+        resourceId,
+        JSON.stringify(metadata),
+        new Date().toISOString(),
+      )
+      .run(),
+  );
+});

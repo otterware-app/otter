@@ -3,6 +3,9 @@
  * and who may reach each as what. It holds no line of any ledger.
  */
 
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
+import { z } from "zod";
 import type { Actor, Workspace, WorkspaceKind, WorkspaceRole } from "@otter/contracts/accounting";
 import type { StoredBankApplication } from "@otter/ledger";
 
@@ -28,238 +31,273 @@ const toWorkspace = (row: WorkspaceRow): Workspace => ({
   createdAt: new Date(row.created_at).toISOString(),
 });
 
-async function sha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+const sha256 = Effect.fnUntraced(function* (text: string) {
+  const digest = yield* attempt(() =>
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+  );
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
+});
 
 /** A session for the Otter account `user`, until `until` at the latest. Only its hash is kept. */
-export async function startSession(
+export const startSession = Effect.fnUntraced(function* (
   db: D1Database,
   user: Actor & { email: string },
   until: number,
-): Promise<{ token: string; expiresAt: number }> {
+) {
   const now = Date.now();
   const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
   const expiresAt = Math.min(until, now + SESSION_MS);
-  await db.batch([
+  const hash = yield* sha256(token);
+  yield* attempt(() =>
+    db.batch([
+      db
+        .prepare(
+          `INSERT INTO user (id, email, name, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET email = excluded.email, name = excluded.name`,
+        )
+        .bind(user.id, user.email, user.name, now),
+      db.prepare("DELETE FROM session WHERE user_id = ? AND expires_at < ?").bind(user.id, now),
+      db
+        .prepare("INSERT INTO session (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
+        .bind(hash, user.id, expiresAt),
+    ]),
+  );
+  return { token, expiresAt };
+});
+
+export const sessionActor = Effect.fnUntraced(function* (db: D1Database, token: string) {
+  const hash = yield* sha256(token);
+  return yield* attempt(() =>
     db
       .prepare(
-        `INSERT INTO user (id, email, name, created_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET email = excluded.email, name = excluded.name`,
-      )
-      .bind(user.id, user.email, user.name, now),
-    db.prepare("DELETE FROM session WHERE user_id = ? AND expires_at < ?").bind(user.id, now),
-    db
-      .prepare("INSERT INTO session (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
-      .bind(await sha256(token), user.id, expiresAt),
-  ]);
-  return { token, expiresAt };
-}
-
-export async function sessionActor(db: D1Database, token: string): Promise<Actor | null> {
-  return db
-    .prepare(
-      `SELECT u.id, u.name FROM session s JOIN user u ON u.id = s.user_id
+        `SELECT u.id, u.name FROM session s JOIN user u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.expires_at > ?`,
-    )
-    .bind(await sha256(token), Date.now())
-    .first<Actor>();
-}
+      )
+      .bind(hash, Date.now())
+      .first<Actor>(),
+  );
+});
 
 const MINE = `SELECT w.*, m.role FROM workspace w JOIN member m ON m.workspace_id = w.id WHERE m.user_id = ?`;
 
 /** The user's workspaces. Someone new starts with a Personal one. */
-export async function workspaces(db: D1Database, userId: string): Promise<Workspace[]> {
-  const list = async () =>
-    (await db.prepare(`${MINE} ORDER BY w.created_at`).bind(userId).all<WorkspaceRow>()).results;
-  let rows = await list();
+export const workspaces = Effect.fnUntraced(function* (db: D1Database, userId: string) {
+  const list = attempt(() =>
+    db.prepare(`${MINE} ORDER BY w.created_at`).bind(userId).all<WorkspaceRow>(),
+  ).pipe(Effect.map((answer) => answer.results));
+  let rows = yield* list;
   if (!rows.length) {
     const id = crypto.randomUUID();
     const now = Date.now();
     // Both only when they still have none: asked twice at once, one Personal is made.
-    await db.batch([
-      db
-        .prepare(
-          `INSERT INTO workspace (id, name, kind, currency, created_at)
+    yield* attempt(() =>
+      db.batch([
+        db
+          .prepare(
+            `INSERT INTO workspace (id, name, kind, currency, created_at)
            SELECT ?, 'Personal', 'personal', 'EUR', ?
            WHERE NOT EXISTS (SELECT 1 FROM member WHERE user_id = ?)`,
-        )
-        .bind(id, now, userId),
-      db
-        .prepare(
-          `INSERT INTO member (workspace_id, user_id, role, created_at)
+          )
+          .bind(id, now, userId),
+        db
+          .prepare(
+            `INSERT INTO member (workspace_id, user_id, role, created_at)
            SELECT ?, ?, 'owner', ? WHERE EXISTS (SELECT 1 FROM workspace WHERE id = ?)`,
-        )
-        .bind(id, userId, now, id),
-    ]);
-    rows = await list();
+          )
+          .bind(id, userId, now, id),
+      ]),
+    );
+    rows = yield* list;
   }
   return rows.map(toWorkspace);
-}
+});
 
-export async function workspace(
-  db: D1Database,
-  userId: string,
-  id: string,
-): Promise<Workspace | null> {
-  const row = await db.prepare(`${MINE} AND w.id = ?`).bind(userId, id).first<WorkspaceRow>();
+export const workspace = Effect.fnUntraced(function* (db: D1Database, userId: string, id: string) {
+  const row = yield* attempt(() =>
+    db.prepare(`${MINE} AND w.id = ?`).bind(userId, id).first<WorkspaceRow>(),
+  );
   return row && toWorkspace(row);
-}
+});
 
-export async function createWorkspace(
+export const createWorkspace = Effect.fnUntraced(function* (
   db: D1Database,
   userId: string,
   input: { name: string; kind: WorkspaceKind; currency: string },
-): Promise<Workspace | null> {
+) {
   const id = crypto.randomUUID();
   const now = Date.now();
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO workspace (id, name, kind, currency, created_at)
+  yield* attempt(() =>
+    db.batch([
+      db
+        .prepare(
+          `INSERT INTO workspace (id, name, kind, currency, created_at)
          SELECT ?, ?, ?, ?, ?
          WHERE (SELECT COUNT(*) FROM member WHERE user_id = ? AND role = 'owner') < ?`,
-      )
-      .bind(id, input.name, input.kind, input.currency, now, userId, MAX_WORKSPACES),
-    db
-      .prepare(
-        `INSERT INTO member (workspace_id, user_id, role, created_at)
+        )
+        .bind(id, input.name, input.kind, input.currency, now, userId, MAX_WORKSPACES),
+      db
+        .prepare(
+          `INSERT INTO member (workspace_id, user_id, role, created_at)
          SELECT ?, ?, 'owner', ? WHERE EXISTS (SELECT 1 FROM workspace WHERE id = ?)`,
-      )
-      .bind(id, userId, now, id),
-  ]);
-  return workspace(db, userId, id);
-}
+        )
+        .bind(id, userId, now, id),
+    ]),
+  );
+  return yield* workspace(db, userId, id);
+});
 
 /** A consent being given at a bank: what the user asked for, until the bank sends them back. */
 export type Consent = { workspaceId: string; actor: Actor; request: unknown };
 const CONSENT_MS = 30 * 60_000;
 
-export async function keepConsent(db: D1Database, state: string, consent: Consent): Promise<void> {
+export const keepConsent = Effect.fnUntraced(function* (
+  db: D1Database,
+  state: string,
+  consent: Consent,
+) {
   const now = Date.now();
-  await db.batch([
-    db.prepare("DELETE FROM consent WHERE expires_at < ?").bind(now),
-    db
-      .prepare(
-        "INSERT INTO consent (state, workspace_id, user_id, request, expires_at) VALUES (?, ?, ?, ?, ?)",
-      )
-      .bind(
-        state,
-        consent.workspaceId,
-        consent.actor.id,
-        JSON.stringify(consent.request),
-        now + CONSENT_MS,
-      ),
-  ]);
-}
+  yield* attempt(() =>
+    db.batch([
+      db.prepare("DELETE FROM consent WHERE expires_at < ?").bind(now),
+      db
+        .prepare(
+          "INSERT INTO consent (state, workspace_id, user_id, request, expires_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(
+          state,
+          consent.workspaceId,
+          consent.actor.id,
+          JSON.stringify(consent.request),
+          now + CONSENT_MS,
+        ),
+    ]),
+  );
+});
 
 /** The consent a bank's `state` names, once: it can't be completed twice. */
-export async function takeConsent(db: D1Database, state: string): Promise<Consent | null> {
-  const row = await db
-    .prepare(
-      `DELETE FROM consent WHERE state = ? AND expires_at > ?
+export const takeConsent = Effect.fnUntraced(function* (db: D1Database, state: string) {
+  const row = yield* attempt(() =>
+    db
+      .prepare(
+        `DELETE FROM consent WHERE state = ? AND expires_at > ?
        RETURNING workspace_id, user_id, request, (SELECT name FROM user WHERE id = user_id) AS user_name`,
-    )
-    .bind(state, Date.now())
-    .first<{ workspace_id: string; user_id: string; request: string; user_name: string }>();
+      )
+      .bind(state, Date.now())
+      .first<{ workspace_id: string; user_id: string; request: string; user_name: string }>(),
+  );
   return (
     row && {
       workspaceId: row.workspace_id,
       actor: { id: row.user_id, name: row.user_name },
-      request: JSON.parse(row.request) as unknown,
+      request: yield* evaluate(() =>
+        z.record(z.string(), z.unknown()).catch({}).parse(JSON.parse(row.request)),
+      ),
     }
   );
-}
+});
 
 type ApplicationRow = { user_id: string; app_id: string; sealed_key: string };
 const toApplication = (row: ApplicationRow | null): StoredBankApplication | null =>
   row && { appId: row.app_id, sealedKey: row.sealed_key, owner: row.user_id };
 
 /** The account's own Enable Banking application: one, for every workspace it owns. */
-export async function bankApplication(
-  db: D1Database,
-  userId: string,
-): Promise<StoredBankApplication | null> {
+export const bankApplication = Effect.fnUntraced(function* (db: D1Database, userId: string) {
   return toApplication(
-    await db
-      .prepare("SELECT user_id, app_id, sealed_key FROM bank_application WHERE user_id = ?")
-      .bind(userId)
-      .first<ApplicationRow>(),
+    yield* attempt(() =>
+      db
+        .prepare("SELECT user_id, app_id, sealed_key FROM bank_application WHERE user_id = ?")
+        .bind(userId)
+        .first<ApplicationRow>(),
+    ),
   );
-}
+});
 
 /** The application a workspace's banks are reached through: its owner's. */
-export async function ownerApplication(
-  db: D1Database,
-  workspaceId: string,
-): Promise<StoredBankApplication | null> {
+export const ownerApplication = Effect.fnUntraced(function* (db: D1Database, workspaceId: string) {
   return toApplication(
-    await db
-      .prepare(
-        `SELECT b.user_id, b.app_id, b.sealed_key FROM member m
+    yield* attempt(() =>
+      db
+        .prepare(
+          `SELECT b.user_id, b.app_id, b.sealed_key FROM member m
          JOIN bank_application b ON b.user_id = m.user_id
          WHERE m.workspace_id = ? AND m.role = 'owner'`,
-      )
-      .bind(workspaceId)
-      .first<ApplicationRow>(),
+        )
+        .bind(workspaceId)
+        .first<ApplicationRow>(),
+    ),
   );
-}
+});
 
-export async function setBankApplication(
+export const setBankApplication = Effect.fnUntraced(function* (
   db: D1Database,
   application: StoredBankApplication,
-): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO bank_application (user_id, app_id, sealed_key, created_at) VALUES (?, ?, ?, ?)
+) {
+  yield* attempt(() =>
+    db
+      .prepare(
+        `INSERT INTO bank_application (user_id, app_id, sealed_key, created_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (user_id) DO UPDATE SET app_id = excluded.app_id, sealed_key = excluded.sealed_key`,
-    )
-    .bind(application.owner, application.appId, application.sealedKey, Date.now())
-    .run();
-}
+      )
+      .bind(application.owner, application.appId, application.sealedKey, Date.now())
+      .run(),
+  );
+});
 
-export async function removeBankApplication(db: D1Database, userId: string): Promise<void> {
-  await db.prepare("DELETE FROM bank_application WHERE user_id = ?").bind(userId).run();
-}
+export const removeBankApplication = Effect.fnUntraced(function* (db: D1Database, userId: string) {
+  yield* attempt(() =>
+    db.prepare("DELETE FROM bank_application WHERE user_id = ?").bind(userId).run(),
+  );
+});
 
 /** The workspaces an account owns that have bank connections. */
-export async function ownedWithFeeds(db: D1Database, userId: string): Promise<string[]> {
-  const { results } = await db
-    .prepare(
-      `SELECT w.id FROM workspace w JOIN member m ON m.workspace_id = w.id
+export const ownedWithFeeds = Effect.fnUntraced(function* (db: D1Database, userId: string) {
+  const { results } = yield* attempt(() =>
+    db
+      .prepare(
+        `SELECT w.id FROM workspace w JOIN member m ON m.workspace_id = w.id
        WHERE m.user_id = ? AND m.role = 'owner' AND w.feeds = 1`,
-    )
-    .bind(userId)
-    .all<{ id: string }>();
+      )
+      .bind(userId)
+      .all<{ id: string }>(),
+  );
   return results.map((row) => row.id);
-}
+});
 
 /** Whether the workspace has bank connections: what the schedule syncs. */
-export async function setFeeds(db: D1Database, id: string, has: boolean): Promise<void> {
-  await db
-    .prepare("UPDATE workspace SET feeds = ? WHERE id = ?")
-    .bind(has ? 1 : 0, id)
-    .run();
-}
+export const setFeeds = Effect.fnUntraced(function* (db: D1Database, id: string, has: boolean) {
+  yield* attempt(() =>
+    db
+      .prepare("UPDATE workspace SET feeds = ? WHERE id = ?")
+      .bind(has ? 1 : 0, id)
+      .run(),
+  );
+});
 
-export async function workspacesWithFeeds(db: D1Database): Promise<string[]> {
-  const { results } = await db
-    .prepare("SELECT id FROM workspace WHERE feeds = 1")
-    .all<{ id: string }>();
+export const workspacesWithFeeds = Effect.fnUntraced(function* (db: D1Database) {
+  const { results } = yield* attempt(() =>
+    db.prepare("SELECT id FROM workspace WHERE feeds = 1").all<{ id: string }>(),
+  );
   return results.map((row) => row.id);
-}
+});
 
-export async function renameWorkspace(db: D1Database, id: string, name: string): Promise<void> {
-  await db.prepare("UPDATE workspace SET name = ? WHERE id = ?").bind(name, id).run();
-}
+export const renameWorkspace = Effect.fnUntraced(function* (
+  db: D1Database,
+  id: string,
+  name: string,
+) {
+  yield* attempt(() =>
+    db.prepare("UPDATE workspace SET name = ? WHERE id = ?").bind(name, id).run(),
+  );
+});
 
-export async function deleteWorkspace(db: D1Database, id: string): Promise<void> {
-  await db.batch([
-    db.prepare("DELETE FROM member WHERE workspace_id = ?").bind(id),
-    db.prepare("DELETE FROM workspace WHERE id = ?").bind(id),
-  ]);
-}
+export const deleteWorkspace = Effect.fnUntraced(function* (db: D1Database, id: string) {
+  yield* attempt(() =>
+    db.batch([
+      db.prepare("DELETE FROM member WHERE workspace_id = ?").bind(id),
+      db.prepare("DELETE FROM workspace WHERE id = ?").bind(id),
+    ]),
+  );
+});

@@ -1,31 +1,40 @@
+import { z } from "zod";
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { env } from "cloudflare:workers";
 import { createFileRoute } from "@tanstack/react-router";
 import { authenticate } from "#/server/actor";
 import { listFolders } from "#/server/folders";
-import { errorResponse } from "#/server/http";
+import { respond, parse } from "#/server/http";
 import { createAuth } from "#/server/auth";
 import { browserAuth } from "#/server/browser-auth";
 import { preflight, withCors } from "#/server/cors";
 
-async function handler({ request }: { request: Request }) {
-  return withCors(request, await answer(request));
+function handler({ request }: { request: Request }) {
+  return Effect.runPromise(
+    answer(request).pipe(Effect.map((response) => withCors(request, response))),
+  );
 }
 
-async function answer(request: Request): Promise<Response> {
+const answer = Effect.fnUntraced(function* (request: Request) {
   const auth = createAuth(env);
-  const browser = await browserAuth(request, env, auth);
+  const browser = yield* browserAuth(request, env, auth);
   if (browser) return browser;
   // Older installed CLIs can still discover/select their existing drives.
   if (new URL(request.url).pathname === "/api/auth/organization/list" && request.method === "GET") {
-    try {
-      const result = await listFolders(env, await authenticate(request, env, auth));
-      return Response.json(((await result.json()) as { data: unknown[] }).data);
-    } catch (error) {
-      return errorResponse(error);
-    }
+    return yield* respond(
+      Effect.gen(function* () {
+        const result = yield* listFolders(env, yield* authenticate(request, env, auth));
+        const { data } = yield* parse(
+          z.object({ data: z.array(z.unknown()) }),
+          yield* attempt(() => result.json()),
+        );
+        return Response.json(data);
+      }),
+    );
   }
-  return auth.handler(request);
-}
+  return yield* attempt(() => auth.handler(request));
+});
 
 export const Route = createFileRoute("/api/auth/$")({
   server: {

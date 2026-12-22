@@ -1,12 +1,14 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import type { OtterDriveAuth } from "./auth";
 import type { Env } from "./types";
 
 /** Front-channel logout clears this browser's cookie, including legacy sessions. */
-export async function browserAuth(
+export const browserAuth = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   auth: OtterDriveAuth,
-): Promise<Response | null> {
+): Effect.fn.Return<Response | null, Error> {
   const path = new URL(request.url).pathname;
   const accounts = new URL(env.OTTER_AUTH_URL).origin;
   if (path === "/api/auth/browser-session" && request.method === "GET")
@@ -88,7 +90,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
       { headers },
     );
   }
-  const app = (await request.formData()).get("app");
+  const app = (yield* attempt(() => request.formData())).get("app");
   if (app !== "mail" && app !== "drive" && app !== "accounts")
     return new Response("Unknown app.", { status: 400 });
   const authHeaders = new Headers(request.headers);
@@ -96,12 +98,14 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
   authHeaders.set("content-type", "application/json");
   authHeaders.delete("content-length");
   authHeaders.delete("authorization");
-  const result = await auth.handler(
-    new Request(`${env.APP_URL}/api/auth/sign-out`, {
-      method: "POST",
-      headers: authHeaders,
-      body: "{}",
-    }),
+  const result = yield* attempt(() =>
+    auth.handler(
+      new Request(`${env.APP_URL}/api/auth/sign-out`, {
+        method: "POST",
+        headers: authHeaders,
+        body: "{}",
+      }),
+    ),
   );
   if (!result.ok)
     return new Response("Could not sign out. Please try again.", {
@@ -118,4 +122,4 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
         : `${accounts}/otter/sign-in?signed_out=1`,
   );
   return new Response(null, { status: 303, headers });
-}
+});

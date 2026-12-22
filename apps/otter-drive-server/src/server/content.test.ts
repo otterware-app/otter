@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 import {
   requestedRange,
@@ -30,16 +31,16 @@ function testEnv(): Env {
 describe("content grants", () => {
   it("creates a scoped content session with a host-only cookie", async () => {
     const env = testEnv();
-    const token = await signContentGrant(env, {
-      principal: { service: true },
-      artifactId: "artifact-1",
-      versionId: "version-1",
-      entryPath: "index.html",
-    });
-    const response = await startContentSession(
-      new Request(`http://localhost:3000/raw/session/${token}`),
-      env,
-      token,
+    const token = await Effect.runPromise(
+      signContentGrant(env, {
+        principal: { service: true },
+        artifactId: "artifact-1",
+        versionId: "version-1",
+        entryPath: "index.html",
+      }),
+    );
+    const response = await Effect.runPromise(
+      startContentSession(new Request(`http://localhost:3000/raw/session/${token}`), env, token),
     );
 
     expect(response.status).toBe(302);
@@ -52,16 +53,16 @@ describe("content grants", () => {
 
   it("limits internal thumbnail renderer sessions to five minutes", async () => {
     const env = testEnv();
-    const token = await signContentGrant(env, {
-      principal: { service: true },
-      artifactId: "artifact-1",
-      versionId: "version-1",
-      entryPath: "demo.webm",
-    });
-    const response = await startContentSession(
-      new Request(`http://localhost:3000/raw/session/${token}`),
-      env,
-      token,
+    const token = await Effect.runPromise(
+      signContentGrant(env, {
+        principal: { service: true },
+        artifactId: "artifact-1",
+        versionId: "version-1",
+        entryPath: "demo.webm",
+      }),
+    );
+    const response = await Effect.runPromise(
+      startContentSession(new Request(`http://localhost:3000/raw/session/${token}`), env, token),
     );
     const cookie = response.headers.get("set-cookie") ?? "";
 
@@ -71,8 +72,8 @@ describe("content grants", () => {
 
   it("reuses thumbnail grants within a cache window", async () => {
     const env = testEnv();
-    expect(await signThumbnailGrant(env, "previews/artifact/version.jpg")).toBe(
-      await signThumbnailGrant(env, "previews/artifact/version.jpg"),
+    expect(await Effect.runPromise(signThumbnailGrant(env, "previews/artifact/version.jpg"))).toBe(
+      await Effect.runPromise(signThumbnailGrant(env, "previews/artifact/version.jpg")),
     );
   });
 });
@@ -137,24 +138,28 @@ describe("content ranges", () => {
         return { body: bytes.slice(offset, offset + length) };
       },
     } as unknown as R2Bucket;
-    const token = await signContentGrant(env, {
-      principal: revoked ? { userId: "user-1" } : { service: true },
-      artifactId: "artifact-1",
-      versionId: "version-1",
-      entryPath: "demo.webm",
-    });
-    const response = await serveRawContent(
-      new Request("http://localhost:3000/raw/a/artifact-1/version-1/demo.webm", {
-        headers: {
-          cookie: `otw_content=${token}`,
-          ...(range ? { range } : {}),
-          ...(ifNoneMatch ? { "if-none-match": ifNoneMatch } : {}),
-        },
+    const token = await Effect.runPromise(
+      signContentGrant(env, {
+        principal: revoked ? { userId: "user-1" } : { service: true },
+        artifactId: "artifact-1",
+        versionId: "version-1",
+        entryPath: "demo.webm",
       }),
-      env,
-      "artifact-1",
-      "version-1",
-      "demo.webm",
+    );
+    const response = await Effect.runPromise(
+      serveRawContent(
+        new Request("http://localhost:3000/raw/a/artifact-1/version-1/demo.webm", {
+          headers: {
+            cookie: `otw_content=${token}`,
+            ...(range ? { range } : {}),
+            ...(ifNoneMatch ? { "if-none-match": ifNoneMatch } : {}),
+          },
+        }),
+        env,
+        "artifact-1",
+        "version-1",
+        "demo.webm",
+      ),
     );
     return { response, gets };
   }

@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/shared/effects";
 import * as Sentry from "@sentry/cloudflare";
 import type { MailProviderKind } from "@otter/contracts/mail";
 import { NotificationFailure, type Connection } from "./notification-connections.ts";
@@ -34,14 +36,14 @@ export type CheckResult = { cursor: MailCursor; messages: IncomingMessage[]; cle
  * from a page that isn't all of it is asked after on its own, ten a check. Best effort: a failure
  * clears nothing, and never holds up new mail.
  */
-export async function cleared(
+export const cleared = Effect.fnUntraced(function* (
   alerted: Alert[],
-  unread: (since: number) => Promise<{ ids: Set<string>; complete: boolean }>,
-  stillUnread: (id: string) => Promise<boolean>,
-): Promise<string[]> {
+  unread: (since: number) => Effect.Effect<{ ids: Set<string>; complete: boolean }, Error>,
+  stillUnread: (id: string) => Effect.Effect<boolean, Error>,
+): Effect.fn.Return<string[]> {
   if (!alerted.length) return [];
-  try {
-    const { ids, complete } = await unread(
+  return yield* Effect.gen(function* () {
+    const { ids, complete } = yield* unread(
       Math.min(...alerted.map((alert) => alert.at)) - 86_400_000,
     );
     const missing = alerted.filter((alert) => !ids.has(alert.id)).map((alert) => alert.id);
@@ -49,36 +51,40 @@ export async function cleared(
     const gone: string[] = [];
     // Ten at random, so the same unread ones can't keep a read one from ever being asked after.
     const asked = missing.sort(() => Math.random() - 0.5).slice(0, 10);
-    for (const id of asked) if (!(await stillUnread(id))) gone.push(id);
+    for (const id of asked) if (!(yield* stillUnread(id))) gone.push(id);
     return gone;
-  } catch {
-    return [];
-  }
-}
-
+  }).pipe(Effect.orElseSucceed(() => []));
+});
 /** Gmail's watch or Graph's subscription, made again before it lapses; a lapsed one means no push. */
-export async function renewWatch(row: Connection, cursor: MailCursor, renew: () => Promise<void>) {
+export const renewWatch = Effect.fnUntraced(function* (
+  row: Connection,
+  cursor: MailCursor,
+  renew: () => Effect.Effect<void, Error>,
+) {
   const fields = { provider: row.provider, userId: row.user_id, email: row.email };
-  try {
-    await Sentry.startSpan(
+  yield* attempt((signal) =>
+    Sentry.startSpan(
       { name: "watch.renew", op: "watch.renew", attributes: { provider: row.provider } },
-      renew,
-    );
-    log("watch.renewed", { ...fields, until: cursor.watchedUntil });
-  } catch (error) {
-    const failure = error instanceof NotificationFailure ? error : undefined;
-    log(
-      "watch.failed",
-      { ...fields, reason: failure?.reason ?? "unexpected", detail: failure?.detail },
-      "warn",
-    );
-    // Revoked or missing consent is the user's to fix; the app asks them to reauthorize.
-    if (!failure?.reauthorize)
-      Sentry.captureException(error, {
-        tags: { provider: row.provider, reason: failure?.reason ?? "unexpected" },
-        extra: { detail: failure?.detail },
-        user: { id: row.user_id, email: row.email },
-      });
-    throw error;
-  }
-}
+      () => Effect.runPromise(renew(), { signal }),
+    ),
+  ).pipe(
+    Effect.tapError((error) =>
+      Effect.sync(() => {
+        const failure = error instanceof NotificationFailure ? error : undefined;
+        log(
+          "watch.failed",
+          { ...fields, reason: failure?.reason ?? "unexpected", detail: failure?.detail },
+          "warn",
+        );
+        // Revoked or missing consent is the user's to fix; the app asks them to reauthorize.
+        if (!failure?.reauthorize)
+          Sentry.captureException(error, {
+            tags: { provider: row.provider, reason: failure?.reason ?? "unexpected" },
+            extra: { detail: failure?.detail },
+            user: { id: row.user_id, email: row.email },
+          });
+      }),
+    ),
+  );
+  log("watch.renewed", { ...fields, until: cursor.watchedUntil });
+});

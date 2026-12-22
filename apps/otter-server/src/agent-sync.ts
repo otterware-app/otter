@@ -1,5 +1,7 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/shared/effects";
+import { z } from "zod";
+
+import { attempt, evaluate } from "@otter/shared/effects";
 /**
  * The account's store (contracts' agent-sync.ts: preferences, mailboxes, agents and chats), in its
  * UserHub's SQLite: an entry per
@@ -29,23 +31,35 @@ const PAGE_BYTES = 2_000_000;
 
 const sealKey = (secret: string) => derivedKey(secret, "otter agent secrets");
 
-async function seal(secret: string, userId: string, value: string): Promise<string> {
-  return new EncryptJWT({ value })
-    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
-    .setSubject(userId)
-    .encrypt(await sealKey(secret));
-}
+const seal = Effect.fnUntraced(function* (
+  secret: string,
+  userId: string,
+  value: string,
+): Effect.fn.Return<string, Error> {
+  const secretKey = yield* sealKey(secret);
+  return yield* attempt(() =>
+    new EncryptJWT({ value })
+      .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+      .setSubject(userId)
+      .encrypt(secretKey),
+  );
+});
 
-async function open(secret: string, userId: string, sealed: string): Promise<string | null> {
-  try {
-    const { payload } = await jwtDecrypt<{ value: string }>(sealed, await sealKey(secret), {
-      subject: userId,
-    });
-    return payload.value;
-  } catch {
-    return null;
-  }
-}
+const open = Effect.fnUntraced(function* (
+  secret: string,
+  userId: string,
+  sealed: string,
+): Effect.fn.Return<string | null, Error> {
+  return yield* Effect.gen(function* () {
+    const secretKey = yield* sealKey(secret);
+    const { payload } = yield* attempt(() =>
+      jwtDecrypt(sealed, secretKey, {
+        subject: userId,
+      }),
+    );
+    return z.string().safeParse(payload.value).data ?? null;
+  }).pipe(Effect.orElseSucceed(() => null));
+});
 
 const isSecret = (key: string) => key.startsWith("secret/");
 
@@ -111,71 +125,75 @@ export class AgentData {
   }
 
   /** The secrets sealed before anything is written: the writes themselves don't wait. */
-  private async sealed(userId: string, mutation: AgentMutation): Promise<AgentMutation> {
-    if (mutation.op !== "secret.set" || mutation.value === null) return mutation;
-    return { ...mutation, value: await seal(this.secret, userId, mutation.value) };
+  private sealed(userId: string, mutation: AgentMutation) {
+    return Effect.gen({ self: this }, function* () {
+      if (mutation.op !== "secret.set" || mutation.value === null) return mutation;
+      return { ...mutation, value: yield* seal(this.secret, userId, mutation.value) };
+    });
   }
 
-  async sync(userId: string, request: AgentSyncRequest): Promise<AgentSyncResponse> {
-    const last = () =>
-      Number(
-        this.sql.exec("SELECT last FROM agent_clients WHERE id = ?", request.client).toArray()[0]
-          ?.last ?? 0,
-      );
-    const applied = last();
-    const fresh = request.mutations.filter((m) => m.id > applied);
-    const sealed = await Effect.runPromise(
-      Effect.forEach(fresh, (m) => attempt(() => this.sealed(userId, m.mutation)), {
-        concurrency: 6,
-      }),
-    );
-    // Sealing waited: another request may have applied some of these since.
-    const already = last();
-    const store = this.store();
-    this.storage.transactionSync(() => {
-      fresh.forEach((m, i) => {
-        if (m.id > already) applyMutation(store, sealed[i]);
-      });
-      const newest = Math.max(already, ...request.mutations.map((m) => m.id));
-      if (newest > already)
-        this.sql.exec(
-          `INSERT INTO agent_clients (id, last) VALUES (?, ?)
-           ON CONFLICT(id) DO UPDATE SET last = excluded.last`,
-          request.client,
-          newest,
+  sync(userId: string, request: AgentSyncRequest): Effect.Effect<AgentSyncResponse, Error> {
+    return Effect.gen({ self: this }, function* () {
+      const last = () =>
+        Number(
+          this.sql.exec("SELECT last FROM agent_clients WHERE id = ?", request.client).toArray()[0]
+            ?.last ?? 0,
         );
+      const applied = yield* evaluate(last);
+      const fresh = request.mutations.filter((m) => m.id > applied);
+      const sealed = yield* Effect.forEach(fresh, (m) => this.sealed(userId, m.mutation), {
+        concurrency: 6,
+      });
+      // Sealing waited: another request may have applied some of these since.
+      const { lastMutationId, rows, head } = yield* evaluate(() => {
+        const already = last();
+        const store = this.store();
+        this.storage.transactionSync(() => {
+          fresh.forEach((m, i) => {
+            if (m.id > already) applyMutation(store, sealed[i]);
+          });
+          const newest = Math.max(already, ...request.mutations.map((m) => m.id));
+          if (newest > already)
+            this.sql.exec(
+              `INSERT INTO agent_clients (id, last) VALUES (?, ?)
+           ON CONFLICT(id) DO UPDATE SET last = excluded.last`,
+              request.client,
+              newest,
+            );
+        });
+        const lastMutationId = last();
+        const rows = this.sql
+          .exec(
+            "SELECT key, version, value FROM agent_data WHERE version > ? ORDER BY version LIMIT ?",
+            request.since,
+            AGENT_SYNC_PAGE + 1,
+          )
+          .toArray();
+        // Read with the rows: opening secrets waits, and a write meanwhile isn't in them.
+        return { lastMutationId, rows, head: this.head() };
+      });
+      const changes: AgentChange[] = [];
+      let size = 0;
+      let version = request.since;
+      for (const row of rows.slice(0, AGENT_SYNC_PAGE)) {
+        if (changes.length && size > PAGE_BYTES) break;
+        const key = String(row.key);
+        const raw = row.value === null ? null : String(row.value);
+        size += key.length + (raw?.length ?? 4);
+        let value: unknown = raw === null ? null : yield* evaluate(() => JSON.parse(raw));
+        if (isSecret(key) && typeof value === "string")
+          value = yield* open(this.secret, userId, value);
+        changes.push({ key, value });
+        version = Number(row.version);
+      }
+      const more = changes.length < rows.length;
+      return {
+        version: more ? version : Math.max(version, head),
+        lastMutationId,
+        changes,
+        more,
+      };
     });
-    const lastMutationId = last();
-    const rows = this.sql
-      .exec(
-        "SELECT key, version, value FROM agent_data WHERE version > ? ORDER BY version LIMIT ?",
-        request.since,
-        AGENT_SYNC_PAGE + 1,
-      )
-      .toArray();
-    // Read with the rows: opening secrets waits, and a write meanwhile isn't in them.
-    const head = this.head();
-    const changes: AgentChange[] = [];
-    let size = 0;
-    let version = request.since;
-    for (const row of rows.slice(0, AGENT_SYNC_PAGE)) {
-      if (changes.length && size > PAGE_BYTES) break;
-      const key = String(row.key);
-      const raw = row.value === null ? null : String(row.value);
-      size += key.length + (raw?.length ?? 4);
-      let value: unknown = raw === null ? null : JSON.parse(raw);
-      if (isSecret(key) && typeof value === "string")
-        value = await open(this.secret, userId, value);
-      changes.push({ key, value });
-      version = Number(row.version);
-    }
-    const more = changes.length < rows.length;
-    return {
-      version: more ? version : Math.max(version, head),
-      lastMutationId,
-      changes,
-      more,
-    };
   }
 
   /** What the relay kept apart before the store held everything, once: see `oldAccountData`. */
@@ -221,11 +239,25 @@ type OldMailbox = {
   linked_at: number;
 };
 
-const record = (value: unknown): Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-
+const object = z.custom<Record<string, unknown>>(
+  (value) => typeof value === "object" && value !== null && !Array.isArray(value),
+);
+const record = (value: unknown) => object.safeParse(value).data ?? {};
+// Import these opaque fields once, including formats used by other app versions.
+const settings = z.custom<MailboxRecord["imap"]>((value) => object.safeParse(value).success);
+const pictures = z.custom<MailboxRecord["aliasPictures"]>(
+  (value) => object.safeParse(value).success,
+);
+const readable = <T>(schema: z.ZodType<T>) =>
+  z
+    .array(schema.nullable().catch(null))
+    .transform((items) => items.filter((item) => item !== null));
+const senders = readable(z.string());
+const aliases = readable(
+  z.custom<NonNullable<MailboxRecord["aliasMailboxes"]>[number]>(
+    (value) => z.object({ address: z.string() }).safeParse(value).success,
+  ),
+);
 /**
  * The account's preferences document (D1 `preferences`: sections each device replaced whole) and
  * its mailboxes' profiles (D1 `linked_accounts`), as the store's entries.
@@ -244,33 +276,29 @@ export function oldAccountData(preferences: unknown, mailboxes: OldMailbox[]): A
   const signatures = record(old.signatures);
   const sendAs = record(old.sendAs);
   const aliasMailboxes = record(old.aliasMailboxes);
-  const json = (text: string | null) => (text ? (JSON.parse(text) as unknown) : undefined);
+  const json = (text: string | null): unknown => (text ? JSON.parse(text) : undefined);
   for (const row of mailboxes) {
     const email = row.email.toLowerCase();
     const provider = row.provider === "imap" || row.provider === "outlook" ? row.provider : "gmail";
     const signature = signatures[email];
     const fields: Partial<MailboxRecord> = {
-      imap: json(row.imap) as MailboxRecord["imap"],
+      imap: settings.safeParse(json(row.imap)).data,
       name: row.name ?? undefined,
       picture: row.picture ?? undefined,
       displayName: row.display_name ?? undefined,
       color: row.color ?? undefined,
       customPicture: row.custom_picture ?? undefined,
-      aliasPictures: json(row.alias_pictures) as MailboxRecord["aliasPictures"],
+      aliasPictures: pictures.safeParse(json(row.alias_pictures)).data,
       ...(provider !== "gmail" && typeof signature === "string" && signature && { signature }),
       ...(provider === "imap" && {
-        sendAs: Array.isArray(sendAs[email]) ? (sendAs[email] as string[]) : undefined,
-        aliasMailboxes: Array.isArray(aliasMailboxes[email])
-          ? (aliasMailboxes[email] as MailboxRecord["aliasMailboxes"])
-          : undefined,
+        sendAs: senders.safeParse(sendAs[email]).data,
+        aliasMailboxes: aliases.safeParse(aliasMailboxes[email]).data,
       }),
     };
     mutations.push({
       op: "mailbox.add",
       mailbox: {
-        ...(Object.fromEntries(
-          Object.entries(fields).filter(([, value]) => value !== undefined),
-        ) as Partial<MailboxRecord>),
+        ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)),
         email,
         provider,
         addedAt: row.linked_at,

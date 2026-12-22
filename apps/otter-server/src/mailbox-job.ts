@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Sentry from "@sentry/cloudflare";
 import { attempt } from "@otter/shared/effects";
-import { retryingResetEffect } from "./durable-objects.ts";
+import { retryingReset } from "./durable-objects.ts";
 import type { Env } from "./env.ts";
 import { log } from "./log.ts";
 import { connection, NotificationFailure, type Connection } from "./notification-connections.ts";
@@ -13,11 +13,14 @@ type Arrival = providers.IncomingMessage &
   Pick<Connection, "generation" | "provider"> & { sequence: string };
 type Hub = ReturnType<Env["USER_HUB"]["get"]>;
 
-export async function scheduleEarlier(storage: DurableObjectStorage, delay: number) {
+export const scheduleEarlier = Effect.fnUntraced(function* (
+  storage: DurableObjectStorage,
+  delay: number,
+) {
   const due = Date.now() + delay;
-  const alarm = await storage.getAlarm();
-  if (!alarm || alarm > due) await storage.setAlarm(due);
-}
+  const alarm = yield* attempt(() => storage.getAlarm());
+  if (!alarm || alarm > due) yield* attempt(() => storage.setAlarm(due));
+});
 
 // A cursor never advances without the arrivals needed to resume delivery after a restart.
 function commit(storage: DurableObjectStorage, row: Connection, result: providers.CheckResult) {
@@ -93,7 +96,7 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
   const identity = yield* attempt(() => storage.get<{ userId: string; email: string }>("identity"));
   if (!identity) return;
   const { userId, email } = identity;
-  const row = yield* attempt(() => connection(env, userId, email));
+  const row = yield* connection(env, userId, email);
   if (!row) {
     yield* attempt(() => storage.deleteAll());
     yield* attempt(() => storage.deleteAlarm());
@@ -101,15 +104,15 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
   }
   if (background && row.status === "reauthorize") return;
   const id = env.USER_HUB.idFromName(userId);
-  const { hub, modes } = yield* retryingResetEffect(
+  const { hub, modes } = yield* retryingReset(
     () => env.USER_HUB.get(id),
     async (hub) => ({ hub, modes: await hub.notificationModes(userId) }),
     { retryStorageStartup: true },
   );
-  const phones = yield* attempt(() => devices(env, userId, email, modes));
+  const phones = yield* devices(env, userId, email, modes);
   if (background && !phones.length) return;
-  const current = attempt(
-    async () => (await connection(env, userId, email))?.generation === row.generation,
+  const current = connection(env, userId, email).pipe(
+    Effect.map((latest) => latest?.generation === row.generation),
   );
   let stage = "enqueue";
   const cycle = Effect.gen(function* () {
@@ -117,7 +120,7 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
     stage = "provider-read";
     const cursor = yield* attempt(() => storage.get<providers.MailCursor>("cursor"));
     const alerted = row.provider === "imap" ? [] : yield* attempt(() => hub.mailAlerts(email));
-    const result = yield* attempt((signal) => {
+    const read = () => {
       switch (row.provider) {
         case "gmail":
           return providers.gmailCheck(env, row, cursor, alerted);
@@ -130,10 +133,10 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
             cursor,
             phones.some((d) => d.notification_mode === "all"),
             background,
-            signal,
           );
       }
-    });
+    };
+    const result = yield* read();
     if (!(yield* current)) return;
     stage = "commit";
     if (result.messages.length)
@@ -171,5 +174,5 @@ export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (
     yield* attempt(() => storage.put("failures", count));
     delay = Math.min(300_000, 10_000 * 2 ** Math.min(count, 5));
   }
-  yield* attempt(() => scheduleEarlier(storage, delay));
+  yield* scheduleEarlier(storage, delay);
 });

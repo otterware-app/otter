@@ -1,3 +1,6 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
+import { z } from "zod";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Env } from "./types";
 
@@ -13,9 +16,9 @@ function otterKeys(env: Env) {
   return value;
 }
 
-async function verify(env: Env, token: string, maxTokenAge?: string) {
-  return (
-    await jwtVerify(token, otterKeys(env), {
+const verify = Effect.fnUntraced(function* (env: Env, token: string, maxTokenAge?: string) {
+  return (yield* attempt(() =>
+    jwtVerify(token, otterKeys(env), {
       // Existing Mail sessions may send a final logout during issuer cutover.
       // Keys always come from the configured Accounts service, never the token.
       issuer:
@@ -26,20 +29,23 @@ async function verify(env: Env, token: string, maxTokenAge?: string) {
       algorithms: ["RS256"],
       clockTolerance: 5,
       ...(maxTokenAge ? { maxTokenAge } : {}),
-    })
-  ).payload;
-}
+    }),
+  )).payload;
+});
 
-export async function identityRequest(request: Request, env: Env): Promise<Response> {
+export const identityRequest = Effect.fnUntraced(function* (
+  request: Request,
+  env: Env,
+): Effect.fn.Return<Response, Error> {
   const path = new URL(request.url).pathname;
   if (request.method !== "POST") return new Response(null, { status: 405 });
-  try {
+  const verified = yield* Effect.gen(function* () {
     if (path.endsWith("/logout")) {
-      const form = await request.formData();
+      const form = yield* attempt(() => request.formData());
       const token = form.get("logout_token");
       if (typeof token !== "string") return new Response(null, { status: 400 });
-      const claims = await verify(env, token, "2 minutes");
-      const events = claims.events as Record<string, unknown> | undefined;
+      const claims = yield* verify(env, token, "2 minutes");
+      const events = z.record(z.string(), z.unknown()).safeParse(claims.events).data;
       if (
         !claims.sub ||
         typeof claims.sid !== "string" ||
@@ -48,56 +54,64 @@ export async function identityRequest(request: Request, env: Env): Promise<Respo
         !events?.["http://schemas.openid.net/event/backchannel-logout"]
       )
         return new Response(null, { status: 400 });
-      const results = await env.DB.batch([
-        env.DB.prepare("DELETE FROM otter_logout_token WHERE expiresAt < ?").bind(Date.now()),
-        env.DB.prepare(
-          "INSERT OR IGNORE INTO otter_logout_token (id, expiresAt) VALUES (?, ?)",
-        ).bind(claims.jti, Date.now() + 180_000),
-      ]);
+      const results = yield* attempt(() =>
+        env.DB.batch([
+          env.DB.prepare("DELETE FROM otter_logout_token WHERE expiresAt < ?").bind(Date.now()),
+          env.DB.prepare(
+            "INSERT OR IGNORE INTO otter_logout_token (id, expiresAt) VALUES (?, ?)",
+          ).bind(claims.jti, Date.now() + 180_000),
+        ]),
+      );
       if (!results[1]?.meta.changes) return new Response(null, { status: 400 });
-      await env.DB.prepare(
-        "DELETE FROM session WHERE otterSessionId = ? AND userId IN (SELECT userId FROM account WHERE providerId = 'otter' AND accountId = ?)",
-      )
-        .bind(claims.sid, claims.sub)
-        .run();
+      yield* attempt(() =>
+        env.DB.prepare(
+          "DELETE FROM session WHERE otterSessionId = ? AND userId IN (SELECT userId FROM account WHERE providerId = 'otter' AND accountId = ?)",
+        )
+          .bind(claims.sid, claims.sub)
+          .run(),
+      );
       return new Response(null, { status: 204 });
     }
     if (!path.endsWith("/delete")) return new Response(null, { status: 404 });
     const token = request.headers.get("authorization")?.replace(/^Bearer /, "");
     if (!token) return new Response(null, { status: 401 });
-    const claims = await verify(env, token, "90 seconds");
+    const claims = yield* verify(env, token, "90 seconds");
     if (claims.event !== "otter.account.delete" || !claims.sub || !claims.jti || !claims.exp)
       return new Response(null, { status: 400 });
-    return deleteIdentity(env, claims.sub);
-  } catch {
-    return new Response(null, { status: 401 });
-  }
-}
+    return claims.sub;
+  }).pipe(Effect.catch(() => Effect.succeed(new Response(null, { status: 401 }))));
+  return typeof verified === "string" ? yield* deleteIdentity(env, verified) : verified;
+});
 
 /** D1 executes the guard, tombstone, and deletion as one transaction. */
-export async function deleteIdentity(env: Env, subject: string): Promise<Response> {
-  const account = await env.DB.prepare(
-    "SELECT userId FROM account WHERE providerId = 'otter' AND accountId = ?",
-  )
-    .bind(subject)
-    .first<{ userId: string }>();
+export const deleteIdentity = Effect.fnUntraced(function* (
+  env: Env,
+  subject: string,
+): Effect.fn.Return<Response, Error> {
+  const account = yield* attempt(() =>
+    env.DB.prepare("SELECT userId FROM account WHERE providerId = 'otter' AND accountId = ?")
+      .bind(subject)
+      .first<{ userId: string }>(),
+  );
   if (!account) return new Response(null, { status: 204 });
-  const result = await env.DB.batch([
-    env.DB.prepare(
-      `INSERT OR IGNORE INTO otter_identity_deleted(subject,deletedAt)
+  const result = yield* attempt(() =>
+    env.DB.batch([
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO otter_identity_deleted(subject,deletedAt)
       SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM artifact WHERE owner_user_id=?)
       AND NOT EXISTS(SELECT 1 FROM folder WHERE owner_user_id=? AND kind='shared')`,
-    ).bind(subject, new Date().toISOString(), account.userId, account.userId),
-    env.DB.prepare(
-      `DELETE FROM folder WHERE owner_user_id=? AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=?)`,
-    ).bind(account.userId, subject),
-    env.DB.prepare(
-      `DELETE FROM apikey WHERE referenceId=? AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=?)`,
-    ).bind(account.userId, subject),
-    env.DB.prepare(
-      `DELETE FROM user WHERE id=? AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=?)`,
-    ).bind(account.userId, subject),
-  ]);
+      ).bind(subject, new Date().toISOString(), account.userId, account.userId),
+      env.DB.prepare(
+        `DELETE FROM folder WHERE owner_user_id=? AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=?)`,
+      ).bind(account.userId, subject),
+      env.DB.prepare(
+        `DELETE FROM apikey WHERE referenceId=? AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=?)`,
+      ).bind(account.userId, subject),
+      env.DB.prepare(
+        `DELETE FROM user WHERE id=? AND EXISTS(SELECT 1 FROM otter_identity_deleted WHERE subject=?)`,
+      ).bind(account.userId, subject),
+    ]),
+  );
   if (!result[3]?.meta.changes)
     return Response.json(
       {
@@ -107,4 +121,4 @@ export async function deleteIdentity(env: Env, subject: string): Promise<Respons
       { status: 409 },
     );
   return new Response(null, { status: 204 });
-}
+});

@@ -1,3 +1,5 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { ORIGIN_TTL_MS } from "@otter/contracts/relay";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { PushDevice } from "./push.ts";
@@ -28,42 +30,51 @@ vi.mock("./agent-sync.ts", () => ({
   },
 }));
 vi.mock("./push.ts", () => ({
-  devices: async () => {
-    log("devices");
-    return world.devices.map((device) => ({ ...device }));
-  },
-  agentDevices: async () => [],
-  invalidate: async (_env: unknown, device: PushDevice) => log("invalidate", device.session_id),
+  devices: () =>
+    Effect.sync(() => {
+      log("devices");
+      return world.devices.map((device) => ({ ...device }));
+    }),
+  agentDevices: () =>
+    Effect.sync(() => {
+      return [];
+    }),
+  invalidate: (_env: unknown, device: PushDevice) =>
+    Effect.sync(() => {
+      log("invalidate", device.session_id);
+    }),
 }));
 vi.mock("./apns.ts", async (original) => ({
   newer: (await original<typeof import("./apns.ts")>()).newer,
   configured: () => true,
-  send: async (_env: unknown, device: PushDevice, metadata: unknown) => {
+  send: Effect.fnUntraced(function* (_env: unknown, device: PushDevice, metadata: unknown) {
     log("send", device.session_id, metadata);
-    return world.send();
-  },
+    return yield* Effect.promise(() => world.send());
+  }),
 }));
 vi.mock("./notification-connections.ts", () => ({
   NotificationFailure: class extends Error {
+    readonly _tag = "NotificationFailure";
     constructor(readonly reauthorize: boolean) {
       super();
     }
   },
-  connection: async () => {
-    log("connection");
-    return world.generation ? { generation: world.generation } : null;
-  },
+  connection: () =>
+    Effect.sync(() => {
+      log("connection");
+      return world.generation ? { generation: world.generation } : null;
+    }),
 }));
 vi.mock("./notification-providers.ts", () => ({
-  stillEligible: async (
+  stillEligible: Effect.fnUntraced(function* (
     _env: unknown,
     _row: unknown,
     message: { messageId: string },
     mode: string,
-  ) => {
+  ) {
     log("eligible", message.messageId, mode);
-    return world.eligible();
-  },
+    return yield* attempt(() => world.eligible());
+  }),
 }));
 
 const { NotificationFailure } = await import("./notification-connections.ts");

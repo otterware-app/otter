@@ -1,3 +1,5 @@
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import {
   linkPreviewResponseSchema,
   sharedLinkResponseSchema,
@@ -68,152 +70,176 @@ function mapFolder(row: Pick<FolderRow, "id" | "name">): LinkFolder {
   return { id: row.id, name: row.name };
 }
 
-async function linkByToken(env: Env, token: string): Promise<LinkRow> {
-  const link = await env.DB.prepare(
-    "SELECT id, folder_id, artifact_id FROM share_link WHERE token = ?",
-  )
-    .bind(token)
-    .first<LinkRow>();
-  if (!link) throw linkGone();
+const linkByToken = Effect.fnUntraced(function* (
+  env: Env,
+  token: string,
+): Effect.fn.Return<LinkRow, Error | HttpError> {
+  const link = yield* attempt(() =>
+    env.DB.prepare("SELECT id, folder_id, artifact_id FROM share_link WHERE token = ?")
+      .bind(token)
+      .first<LinkRow>(),
+  );
+  if (!link) return yield* Effect.fail(linkGone());
   return link;
-}
+});
 
 /** A document the link opens, at its current version. */
-async function linkDocument(env: Env, link: LinkRow, id: string): Promise<DocumentRow> {
-  const row = (await linkOpensDocument(env, link.id, id))
-    ? await env.DB.prepare(
-        `SELECT ${DOCUMENT_COLUMNS} FROM artifact a
+const linkDocument = Effect.fnUntraced(function* (
+  env: Env,
+  link: LinkRow,
+  id: string,
+): Effect.fn.Return<DocumentRow, Error | HttpError> {
+  const row = (yield* linkOpensDocument(env, link.id, id))
+    ? yield* attempt(() =>
+        env.DB.prepare(
+          `SELECT ${DOCUMENT_COLUMNS} FROM artifact a
            JOIN artifact_version v ON v.id = a.current_version_id
           WHERE a.id = ?`,
+        )
+          .bind(id)
+          .first<DocumentRow>(),
       )
-        .bind(id)
-        .first<DocumentRow>()
     : null;
   if (!row)
-    throw new HttpError(
-      404,
-      "artifact_not_found",
-      "This document was removed or is no longer shared.",
+    return yield* Effect.fail(
+      new HttpError(404, "artifact_not_found", "This document was removed or is no longer shared."),
     );
   return row;
-}
+});
 
 /** A folder link's folder, or one inside it, with the path down to it. */
-async function linkFolder(env: Env, link: LinkRow, folderId: string) {
-  const chain = await folderChain(env, folderId).catch(() => []);
+const linkFolder = Effect.fnUntraced(function* (env: Env, link: LinkRow, folderId: string) {
+  const chain = yield* folderChain(env, folderId).pipe(Effect.catch(() => Effect.succeed([])));
   const top = chain.findIndex((folder) => folder.id === link.folder_id);
-  if (top < 0) throw new HttpError(404, "folder_not_found", "This folder isn’t shared.");
+  if (top < 0)
+    return yield* Effect.fail(new HttpError(404, "folder_not_found", "This folder isn’t shared."));
   const path = chain.slice(0, top + 1).toReversed();
   const folder = path.at(-1)!;
-  const [folders, documents] = await Promise.all([
-    env.DB.prepare(
-      `SELECT id, name FROM folder WHERE parent_id = ?
+  const [folders, documents] = yield* Effect.all(
+    [
+      attempt(() =>
+        env.DB.prepare(
+          `SELECT id, name FROM folder WHERE parent_id = ?
         ORDER BY name COLLATE NOCASE`,
-    )
-      .bind(folder.id)
-      .all<Pick<FolderRow, "id" | "name">>(),
-    env.DB.prepare(
-      `SELECT ${DOCUMENT_COLUMNS} FROM artifact a
+        )
+          .bind(folder.id)
+          .all<Pick<FolderRow, "id" | "name">>(),
+      ),
+      attempt(() =>
+        env.DB.prepare(
+          `SELECT ${DOCUMENT_COLUMNS} FROM artifact a
          JOIN artifact_version v ON v.id = a.current_version_id
         WHERE a.folder_id = ? AND a.state = 'published'
           AND a.archived_at IS NULL
         ORDER BY a.updated_at DESC LIMIT ?`,
-    )
-      .bind(folder.id, FOLDER_LIMIT)
-      .all<DocumentRow>(),
-  ]);
+        )
+          .bind(folder.id, FOLDER_LIMIT)
+          .all<DocumentRow>(),
+      ),
+    ],
+    { concurrency: "unbounded" },
+  );
   return {
     ...mapFolder(folder),
     path: path.map(mapFolder),
     folders: folders.results.map(mapFolder),
     documents: documents.results.map(mapDocument),
   };
-}
+});
 
 /** What a link shares; `?folder=` opens a folder inside a folder link. */
-async function describeLink(request: Request, env: Env, link: LinkRow) {
+const describeLink = Effect.fnUntraced(function* (request: Request, env: Env, link: LinkRow) {
   if (link.artifact_id) {
-    const document = await linkDocument(env, link, link.artifact_id);
+    const document = yield* linkDocument(env, link, link.artifact_id);
     return json(
-      sharedLinkResponseSchema.parse({
-        data: {
-          type: "artifact",
-          name: document.title,
-          folder: null,
-          document: mapDocument(document),
-        },
-      }),
+      yield* evaluate(() =>
+        sharedLinkResponseSchema.parse({
+          data: {
+            type: "artifact",
+            name: document.title,
+            folder: null,
+            document: mapDocument(document),
+          },
+        }),
+      ),
     );
   }
-  const folder = await linkFolder(
+  const folder = yield* linkFolder(
     env,
     link,
     new URL(request.url).searchParams.get("folder") ?? link.folder_id!,
   );
   return json(
-    sharedLinkResponseSchema.parse({
-      data: {
-        type: "folder",
-        name: folder.path[0]!.name,
-        folder,
-        document: null,
-      },
-    }),
+    yield* evaluate(() =>
+      sharedLinkResponseSchema.parse({
+        data: {
+          type: "folder",
+          name: folder.path[0]!.name,
+          folder,
+          document: null,
+        },
+      }),
+    ),
   );
-}
+});
 
 /**
  * A preview grant for a document the link opens. It names the link, so
  * turning the link off ends it too.
  */
-async function previewDocument(env: Env, link: LinkRow, id: string) {
-  const document = await linkDocument(env, link, id);
-  const entry = await env.DB.prepare(
-    "SELECT content_type FROM artifact_file WHERE version_id = ? AND path = ?",
-  )
-    .bind(document.version_id, document.entry_path)
-    .first<{ content_type: string }>();
-  if (!entry) throw new HttpError(404, "file_not_found", "Document entry file not found.");
-  const token = await signContentGrant(env, {
+const previewDocument = Effect.fnUntraced(function* (env: Env, link: LinkRow, id: string) {
+  const document = yield* linkDocument(env, link, id);
+  const entry = yield* attempt(() =>
+    env.DB.prepare("SELECT content_type FROM artifact_file WHERE version_id = ? AND path = ?")
+      .bind(document.version_id, document.entry_path)
+      .first<{ content_type: string }>(),
+  );
+  if (!entry)
+    return yield* Effect.fail(
+      new HttpError(404, "file_not_found", "Document entry file not found."),
+    );
+  const token = yield* signContentGrant(env, {
     principal: { linkId: link.id },
     artifactId: document.id,
     versionId: document.version_id,
     entryPath: document.entry_path,
   });
   return json(
-    linkPreviewResponseSchema.parse({
-      data: {
-        document: mapDocument(document),
-        url: new URL(`/raw/session/${token}`, env.CONTENT_URL).toString(),
-        expiresAt: new Date(Date.now() + 5 * 60 * 1_000).toISOString(),
-        contentType: entry.content_type,
-        resourceBaseUrl: new URL(
-          `/raw/a/${document.id}/${document.version_id}/`,
-          env.CONTENT_URL,
-        ).toString(),
-      },
-    }),
+    yield* evaluate(() =>
+      linkPreviewResponseSchema.parse({
+        data: {
+          document: mapDocument(document),
+          url: new URL(`/raw/session/${token}`, env.CONTENT_URL).toString(),
+          expiresAt: new Date(Date.now() + 5 * 60 * 1_000).toISOString(),
+          contentType: entry.content_type,
+          resourceBaseUrl: new URL(
+            `/raw/a/${document.id}/${document.version_id}/`,
+            env.CONTENT_URL,
+          ).toString(),
+        },
+      }),
+    ),
   );
-}
+});
 
 /**
  * `GET /links/:token[/documents/:id[/content|/download]]`, open to anyone:
  * no session or API key is needed or used.
  */
-export async function openLink(
+export const openLink = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
   token: string,
   rest: string[],
-): Promise<Response> {
-  const link = await linkByToken(env, token);
-  if (!rest.length) return describeLink(request, env, link);
+): Effect.fn.Return<Response, Error | HttpError> {
+  const link = yield* linkByToken(env, token);
+  if (!rest.length) return yield* describeLink(request, env, link);
   const [section, id, action] = rest;
   if (section === "documents" && id && rest.length <= 3) {
-    if (!action) return previewDocument(env, link, id);
-    const document = await linkDocument(env, link, id);
+    if (!action) return yield* previewDocument(env, link, id);
+    const document = yield* linkDocument(env, link, id);
     if (action === "content") {
-      const response = await versionFile(
+      const response = yield* versionFile(
         env,
         document.version_id,
         new URL(request.url).searchParams.get("path") ?? document.entry_path,
@@ -223,10 +249,10 @@ export async function openLink(
       return response;
     }
     if (action === "download")
-      return versionArchive(env, document.slug, {
+      return yield* versionArchive(env, document.slug, {
         id: document.version_id,
         number: document.version_number,
       });
   }
-  throw new HttpError(404, "not_found", "API endpoint not found.");
-}
+  return yield* Effect.fail(new HttpError(404, "not_found", "API endpoint not found."));
+});

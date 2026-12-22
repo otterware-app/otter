@@ -1,3 +1,7 @@
+import * as Data from "effect/Data";
+import { z } from "zod";
+import { attempt, evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 // Only the relay can unseal refresh tokens; the browser keeps the sealed value and the relay stores none.
 
 import { gmailScopes, grantedServices, type ResourceKind } from "@otter/contracts";
@@ -19,17 +23,20 @@ export const callbackUrl = (env: Env) => `${env.BETTER_AUTH_URL}/v1/gmail/callba
 const key = (env: Env, purpose: "state" | "seal") =>
   derivedKey(env.BETTER_AUTH_SECRET, `otter-mail gmail ${purpose}`);
 
-export async function authorizeUrl(
+export const authorizeUrl = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   loginHint?: string,
   services?: ResourceKind[],
-): Promise<string> {
-  const state = await new SignJWT({})
-    .setProtectedHeader({ alg: "HS256" })
-    .setSubject(userId)
-    .setExpirationTime("10m")
-    .sign(await key(env, "state"));
+): Effect.fn.Return<string, Error> {
+  const secretKey = yield* key(env, "state");
+  const state = yield* attempt(() =>
+    new SignJWT({})
+      .setProtectedHeader({ alg: "HS256" })
+      .setSubject(userId)
+      .setExpirationTime("10m")
+      .sign(secretKey),
+  );
   const url = new URL(AUTHORIZE_URL);
   url.search = new URLSearchParams({
     client_id: clientId(env),
@@ -43,39 +50,61 @@ export async function authorizeUrl(
     ...(loginHint ? { login_hint: loginHint } : {}),
   }).toString();
   return url.toString();
-}
+});
 
-export async function stateUser(env: Env, state: string): Promise<string> {
-  const { payload } = await jwtVerify(state, await key(env, "state"), { algorithms: ["HS256"] });
+export const stateUser = Effect.fnUntraced(function* (
+  env: Env,
+  state: string,
+): Effect.fn.Return<string, Error> {
+  const secretKey = yield* key(env, "state");
+  const { payload } = yield* attempt(() => jwtVerify(state, secretKey, { algorithms: ["HS256"] }));
   return payload.sub!;
-}
+});
 
-type GoogleTokens = {
-  access_token: string;
-  expires_in: number;
-  refresh_token?: string;
-  id_token?: string;
-  scope?: string;
-  error?: string;
-};
-
-async function tokenRequest(env: Env, params: Record<string, string>): Promise<GoogleTokens> {
-  const response = await fetch(tokenUrl(env), {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: clientId(env),
-      client_secret: env.GOOGLE_GMAIL_CLIENT_SECRET,
-      ...params,
+const oauthTokens = z
+  .object({
+    access_token: z.string(),
+    expires_in: z.number(),
+    refresh_token: z.string().nullish(),
+    id_token: z.string().nullish(),
+    scope: z.string().nullish(),
+  })
+  .transform((t) => ({
+    ...t,
+    refresh_token: t.refresh_token ?? undefined,
+    id_token: t.id_token ?? undefined,
+    scope: t.scope ?? undefined,
+  }));
+type GoogleTokens = z.infer<typeof oauthTokens>;
+export const requestTokens = Effect.fnUntraced(function* <E extends Error>(
+  url: string,
+  params: Record<string, string>,
+  failure: (message: string) => E,
+): Effect.fn.Return<GoogleTokens, Error | E> {
+  const response = yield* attempt((signal) =>
+    fetch(url, {
+      signal,
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(params),
     }),
-  });
-  const body = (await response.json().catch(() => ({}))) as GoogleTokens;
-  if (!response.ok || body.error)
-    throw new GoogleTokenError(body.error ?? `HTTP ${response.status}`);
-  return body;
-}
-
-export class GoogleTokenError extends Error {
+  );
+  const body = yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null));
+  const error = z.object({ error: z.string() }).safeParse(body).data?.error;
+  if (!response.ok || error) return yield* Effect.fail(failure(error ?? `HTTP ${response.status}`));
+  return yield* evaluate(() => oauthTokens.parse(body));
+});
+const tokenRequest = (env: Env, params: Record<string, string>) =>
+  requestTokens(
+    tokenUrl(env),
+    { client_id: clientId(env), client_secret: env.GOOGLE_GMAIL_CLIENT_SECRET, ...params },
+    (message) => new GoogleTokenError(message),
+  );
+export class GoogleTokenError extends Data.TaggedError("GoogleTokenError")<{ message: string }> {
+  constructor(message: string) {
+    super({ message });
+    this.name = "Error";
+  }
   get revoked() {
     return this.message === "invalid_grant";
   }
@@ -92,51 +121,57 @@ export type SignInResult = {
   granted?: ResourceKind[];
 };
 
-export async function completeSignIn(
+export const completeSignIn = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   code: string,
-): Promise<SignInResult> {
-  const tokens = await tokenRequest(env, {
+): Effect.fn.Return<SignInResult, Error | GoogleTokenError> {
+  const tokens = yield* tokenRequest(env, {
     grant_type: "authorization_code",
     code,
     redirect_uri: callbackUrl(env),
   });
   if (!tokens.refresh_token || !tokens.id_token) {
-    throw new GoogleTokenError("Google did not return a refresh token.");
+    return yield* Effect.fail(new GoogleTokenError("Google did not return a refresh token."));
   }
-  return sealSignIn(env, userId, tokens.refresh_token, tokens);
-}
+  return yield* sealSignIn(env, userId, tokens.refresh_token, tokens);
+});
 
-export async function demoSignIn(
+export const demoSignIn = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   refreshToken: string,
-): Promise<SignInResult> {
-  const tokens = await tokenRequest(env, {
+): Effect.fn.Return<SignInResult, Error | GoogleTokenError> {
+  const tokens = yield* tokenRequest(env, {
     grant_type: "refresh_token",
     refresh_token: refreshToken,
   });
-  if (!tokens.id_token) throw new GoogleTokenError("Google did not return an ID token.");
-  return sealSignIn(env, userId, refreshToken, tokens);
-}
+  if (!tokens.id_token)
+    return yield* Effect.fail(new GoogleTokenError("Google did not return an ID token."));
+  return yield* sealSignIn(env, userId, refreshToken, tokens);
+});
 
-async function sealSignIn(
+const sealSignIn = Effect.fnUntraced(function* (
   env: Env,
   userId: string,
   refreshToken: string,
   tokens: GoogleTokens,
-): Promise<SignInResult> {
-  const claims = await verifyGoogleJwt(tokens.id_token!, clientId(env), googleKeys(env));
-  const sealed = await new EncryptJWT({
-    email: claims.email,
-    refreshToken,
-    clientId: clientId(env),
-  })
-    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
-    .setSubject(userId)
-    .setIssuedAt()
-    .encrypt(await key(env, "seal"));
+): Effect.fn.Return<SignInResult, Error | GoogleTokenError> {
+  const claims = yield* attempt(() =>
+    verifyGoogleJwt(tokens.id_token!, clientId(env), googleKeys(env)),
+  );
+  const secretKey = yield* key(env, "seal");
+  const sealed = yield* attempt(() =>
+    new EncryptJWT({
+      email: claims.email,
+      refreshToken,
+      clientId: clientId(env),
+    })
+      .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+      .setSubject(userId)
+      .setIssuedAt()
+      .encrypt(secretKey),
+  );
   return {
     email: claims.email,
     name: claims.name ?? claims.email,
@@ -146,28 +181,36 @@ async function sealSignIn(
     expiresIn: tokens.expires_in,
     granted: grantedServices(tokens.scope),
   };
-}
+});
 
-export async function refresh(env: Env, userId: string, sealed: string) {
-  const { payload } = await jwtDecrypt<{ refreshToken: string; clientId?: string }>(
-    sealed,
-    await key(env, "seal"),
-    {
+export const refresh = Effect.fnUntraced(function* (
+  env: Env,
+  userId: string,
+  sealed: string,
+): Effect.fn.Return<
+  { accessToken: string; expiresIn: number; idToken: string | null },
+  Error | GoogleTokenError
+> {
+  const secretKey = yield* key(env, "seal");
+  const { payload } = yield* attempt(() =>
+    jwtDecrypt(sealed, secretKey, {
       subject: userId,
-    },
+    }),
   );
   // A grant sealed for another client can't be refreshed: sign in again.
-  if (payload.clientId !== clientId(env)) throw new GoogleTokenError("invalid_grant");
-  const tokens = await tokenRequest(env, {
+  if (payload.clientId !== clientId(env))
+    return yield* Effect.fail(new GoogleTokenError("invalid_grant"));
+  const refreshToken = yield* evaluate(() => z.string().parse(payload.refreshToken));
+  const tokens = yield* tokenRequest(env, {
     grant_type: "refresh_token",
-    refresh_token: payload.refreshToken,
+    refresh_token: refreshToken,
   });
   return {
     accessToken: tokens.access_token,
     expiresIn: tokens.expires_in,
     idToken: tokens.id_token ?? null,
   };
-}
+});
 
 export function popupResponse(env: Env, message: { result?: SignInResult; error?: string }) {
   return popupPage(env, "gmail", message);

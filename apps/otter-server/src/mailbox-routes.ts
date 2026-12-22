@@ -1,6 +1,8 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
-import { HTTPException } from "hono/http-exception";
+
 import { z } from "zod";
 import {
   isAliasPictures,
@@ -14,36 +16,31 @@ import { MICROSOFT_JWKS_URL, provesMailbox, verifyMicrosoftJwt } from "./microso
 import * as store from "./store.ts";
 import * as notificationConnections from "./notification-connections.ts";
 import { type Env, type App } from "./env.ts";
-import { rejectInvalid, mailbox, mailServer, hub } from "./route-input.ts";
+import { respond, Refused, rejectInvalid, mailbox, mailServer, hub } from "./route-input.ts";
 export const mailboxRoutes = new Hono<App>();
 
-async function verifyIdToken(env: Env, idToken: string) {
-  try {
-    return await verifyGoogleJwt(idToken, googleClientIds(env), googleKeys(env));
-  } catch (err) {
-    if (err instanceof InvalidTokenError) {
-      throw new HTTPException(401, { message: `Invalid ID token (${err.message}).` });
-    }
-    throw err;
-  }
-}
-
-async function provesOutlook(env: Env, idToken: string, email: string) {
+const tokenFailure = (err: Error) =>
+  err instanceof InvalidTokenError
+    ? new Refused({ status: 401, message: `Invalid ID token (${err.message}).` })
+    : err;
+const verifyIdToken = (env: Env, idToken: string) =>
+  attempt(() => verifyGoogleJwt(idToken, googleClientIds(env), googleKeys(env))).pipe(
+    Effect.mapError(tokenFailure),
+  );
+const provesOutlook = (env: Env, idToken: string, email: string) => {
   const audiences = [
     env.MICROSOFT_CLIENT_ID,
     ...(env.MICROSOFT_DESKTOP_CLIENT_IDS ?? "").split(","),
   ].filter((id): id is string => Boolean(id));
-  try {
-    const keys = remoteKeys(env.MICROSOFT_JWKS_URL || MICROSOFT_JWKS_URL);
-    return provesMailbox(await verifyMicrosoftJwt(idToken, audiences, keys), email);
-  } catch (err) {
-    if (err instanceof InvalidTokenError) {
-      throw new HTTPException(401, { message: `Invalid ID token (${err.message}).` });
-    }
-    throw err;
-  }
-}
-
+  return verifyMicrosoftJwt(
+    idToken,
+    audiences,
+    remoteKeys(env.MICROSOFT_JWKS_URL || MICROSOFT_JWKS_URL),
+  ).pipe(
+    Effect.mapError(tokenFailure),
+    Effect.map((claims) => provesMailbox(claims, email)),
+  );
+};
 const profileField = z.string().max(2048).nullable().optional();
 
 /**
@@ -62,11 +59,15 @@ const providersQuery = z.object({
     ),
 });
 
-mailboxRoutes.get("/accounts", zValidator("query", providersQuery, rejectInvalid), async (c) => {
-  const { providers } = c.req.valid("query");
-  const accounts = await store.listAccounts(c.var.db, c.var.session.user.id, providers);
-  return c.json({ accounts } satisfies ListAccountsResponse);
-});
+mailboxRoutes.get("/accounts", zValidator("query", providersQuery, rejectInvalid), (c) =>
+  respond(
+    Effect.gen(function* () {
+      const { providers } = c.req.valid("query");
+      const accounts = yield* store.listAccounts(c.var.db, c.var.session.user.id, providers);
+      return c.json({ accounts } satisfies ListAccountsResponse);
+    }),
+  ),
+);
 
 /**
  * Link a mailbox. Linking a Gmail or Outlook account needs an ID token (Google's, Microsoft's)
@@ -95,51 +96,74 @@ mailboxRoutes.put(
     }),
     rejectInvalid,
   ),
-  async (c) => {
-    const { email } = c.req.valid("param");
-    const { idToken, ...patch } = c.req.valid("json");
-    const { db, session } = c.var;
-    const linked = await store.linkedProvider(db, session.user.id, email);
-    const provider = patch.provider ?? linked ?? "gmail";
-    if (linked && linked !== provider) {
-      throw new HTTPException(409, { message: `Linked as ${linked}: unlink it first.` });
-    }
-    if (provider !== "imap" && patch.imap) {
-      throw new HTTPException(400, { message: "IMAP settings are for IMAP mailboxes." });
-    }
-    if (!linked && provider === "imap" && !patch.imap) {
-      throw new HTTPException(400, { message: "Linking an IMAP mailbox needs its settings." });
-    }
-    if (!linked && provider === "gmail") {
-      if (!idToken) throw new HTTPException(403, { message: "Linking needs an ID token." });
-      if ((await verifyIdToken(c.env, idToken)).email !== email) {
-        throw new HTTPException(403, { message: "The ID token is for another address." });
-      }
-    }
-    if (!linked && provider === "outlook") {
-      if (!idToken) throw new HTTPException(403, { message: "Linking needs an ID token." });
-      if (!(await provesOutlook(c.env, idToken, email))) {
-        throw new HTTPException(403, { message: "The ID token doesn't prove this address." });
-      }
-    }
-    await store.putAccount(db, session.user.id, email, patch);
-    await hub(c.env, session.user.id).publish({ type: "accounts" });
-    return c.body(null, 204);
-  },
+  (c) =>
+    respond(
+      Effect.gen(function* () {
+        const { email } = c.req.valid("param");
+        const { idToken, ...patch } = c.req.valid("json");
+        const { db, session } = c.var;
+        const linked = yield* store.linkedProvider(db, session.user.id, email);
+        const provider = patch.provider ?? linked ?? "gmail";
+        if (linked && linked !== provider) {
+          return yield* new Refused({
+            status: 409,
+            message: `Linked as ${linked}: unlink it first.`,
+          });
+        }
+        if (provider !== "imap" && patch.imap) {
+          return yield* new Refused({
+            status: 400,
+            message: "IMAP settings are for IMAP mailboxes.",
+          });
+        }
+        if (!linked && provider === "imap" && !patch.imap) {
+          return yield* new Refused({
+            status: 400,
+            message: "Linking an IMAP mailbox needs its settings.",
+          });
+        }
+        if (!linked && provider === "gmail") {
+          if (!idToken)
+            return yield* new Refused({ status: 403, message: "Linking needs an ID token." });
+          if ((yield* verifyIdToken(c.env, idToken)).email !== email) {
+            return yield* new Refused({
+              status: 403,
+              message: "The ID token is for another address.",
+            });
+          }
+        }
+        if (!linked && provider === "outlook") {
+          if (!idToken)
+            return yield* new Refused({ status: 403, message: "Linking needs an ID token." });
+          if (!(yield* provesOutlook(c.env, idToken, email))) {
+            return yield* new Refused({
+              status: 403,
+              message: "The ID token doesn't prove this address.",
+            });
+          }
+        }
+        yield* store.putAccount(db, session.user.id, email, patch);
+        yield* attempt(() => hub(c.env, session.user.id).publish({ type: "accounts" }));
+        return c.body(null, 204);
+      }),
+    ),
 );
 
 mailboxRoutes.delete(
   "/accounts/:email",
   zValidator("param", z.object({ email: mailbox }), rejectInvalid),
   zValidator("query", providersQuery, rejectInvalid),
-  async (c) => {
-    const userId = c.var.session.user.id;
-    const { email } = c.req.valid("param");
-    if (await store.deleteAccount(c.var.db, userId, email, c.req.valid("query").providers)) {
-      await notificationConnections.remove(c.env, userId, email);
-      await hub(c.env, userId).forgetPush(email);
-      await hub(c.env, userId).publish({ type: "accounts" });
-    }
-    return c.body(null, 204);
-  },
+  (c) =>
+    respond(
+      Effect.gen(function* () {
+        const userId = c.var.session.user.id;
+        const { email } = c.req.valid("param");
+        if (yield* store.deleteAccount(c.var.db, userId, email, c.req.valid("query").providers)) {
+          yield* notificationConnections.remove(c.env, userId, email);
+          yield* attempt(() => hub(c.env, userId).forgetPush(email));
+          yield* attempt(() => hub(c.env, userId).publish({ type: "accounts" }));
+        }
+        return c.body(null, 204);
+      }),
+    ),
 );
