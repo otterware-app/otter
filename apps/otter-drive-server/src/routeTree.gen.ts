@@ -9,39 +9,33 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as ResetPasswordRouteImport } from './routes/reset-password'
-import { Route as LoginRouteImport } from './routes/login'
-import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
-import { Route as DeviceRouteImport } from './routes/device'
-import { Route as AppRouteImport } from './routes/_app'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as STokenRouteImport } from './routes/s.$token'
-import { Route as InviteInvitationIdRouteImport } from './routes/invite.$invitationId'
+import { Route as AppRouteImport } from './routes/_app'
+import { Route as DeviceRouteImport } from './routes/device'
+import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
+import { Route as LoginRouteImport } from './routes/login'
+import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as AppHomeRouteImport } from './routes/_app.home'
+import { Route as InviteInvitationIdRouteImport } from './routes/invite.$invitationId'
+import { Route as STokenRouteImport } from './routes/s.$token'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app.settings.index'
-import { Route as RawThumbnailTokenRouteImport } from './routes/raw.thumbnail.$token'
-import { Route as RawSessionTokenRouteImport } from './routes/raw.session.$token'
-import { Route as ApiV1SplatRouteImport } from './routes/api.v1.$'
-import { Route as ApiIdentitySplatRouteImport } from './routes/api.identity.$'
-import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
 import { Route as AppSettingsPaneRouteImport } from './routes/_app.settings.$pane'
+import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
+import { Route as ApiIdentitySplatRouteImport } from './routes/api.identity.$'
+import { Route as ApiV1SplatRouteImport } from './routes/api.v1.$'
+import { Route as RawSessionTokenRouteImport } from './routes/raw.session.$token'
+import { Route as RawThumbnailTokenRouteImport } from './routes/raw.thumbnail.$token'
 import { Route as AppFolderSlugASlugRouteImport } from './routes/_app.$folderSlug.a.$slug'
-import { Route as RawAArtifactIdVersionIdSplatRouteImport } from './routes/raw.a.$artifactId.$versionId.$'
 import { Route as AppFolderSlugASlugVersionRouteImport } from './routes/_app.$folderSlug.a.$slug_.$version'
+import { Route as RawAArtifactIdVersionIdSplatRouteImport } from './routes/raw.a.$artifactId.$versionId.$'
 
-const ResetPasswordRoute = ResetPasswordRouteImport.update({
-  id: '/reset-password',
-  path: '/reset-password',
+const IndexRoute = IndexRouteImport.update({
+  id: '/',
+  path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
-const LoginRoute = LoginRouteImport.update({
-  id: '/login',
-  path: '/login',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
-  id: '/forgot-password',
-  path: '/forgot-password',
+const AppRoute = AppRouteImport.update({
+  id: '/_app',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DeviceRoute = DeviceRouteImport.update({
@@ -49,23 +43,19 @@ const DeviceRoute = DeviceRouteImport.update({
   path: '/device',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AppRoute = AppRouteImport.update({
-  id: '/_app',
+const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
+  id: '/forgot-password',
+  path: '/forgot-password',
   getParentRoute: () => rootRouteImport,
 } as any)
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
-const STokenRoute = STokenRouteImport.update({
-  id: '/s/$token',
-  path: '/s/$token',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const InviteInvitationIdRoute = InviteInvitationIdRouteImport.update({
-  id: '/invite/$invitationId',
-  path: '/invite/$invitationId',
+const ResetPasswordRoute = ResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AppHomeRoute = AppHomeRouteImport.update({
@@ -73,24 +63,29 @@ const AppHomeRoute = AppHomeRouteImport.update({
   path: '/home',
   getParentRoute: () => AppRoute,
 } as any)
+const InviteInvitationIdRoute = InviteInvitationIdRouteImport.update({
+  id: '/invite/$invitationId',
+  path: '/invite/$invitationId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const STokenRoute = STokenRouteImport.update({
+  id: '/s/$token',
+  path: '/s/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppSettingsIndexRoute = AppSettingsIndexRouteImport.update({
   id: '/settings/',
   path: '/settings/',
   getParentRoute: () => AppRoute,
 } as any)
-const RawThumbnailTokenRoute = RawThumbnailTokenRouteImport.update({
-  id: '/raw/thumbnail/$token',
-  path: '/raw/thumbnail/$token',
-  getParentRoute: () => rootRouteImport,
+const AppSettingsPaneRoute = AppSettingsPaneRouteImport.update({
+  id: '/settings/$pane',
+  path: '/settings/$pane',
+  getParentRoute: () => AppRoute,
 } as any)
-const RawSessionTokenRoute = RawSessionTokenRouteImport.update({
-  id: '/raw/session/$token',
-  path: '/raw/session/$token',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiV1SplatRoute = ApiV1SplatRouteImport.update({
-  id: '/api/v1/$',
-  path: '/api/v1/$',
+const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
+  id: '/api/auth/$',
+  path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiIdentitySplatRoute = ApiIdentitySplatRouteImport.update({
@@ -98,32 +93,37 @@ const ApiIdentitySplatRoute = ApiIdentitySplatRouteImport.update({
   path: '/api/identity/$',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
-  id: '/api/auth/$',
-  path: '/api/auth/$',
+const ApiV1SplatRoute = ApiV1SplatRouteImport.update({
+  id: '/api/v1/$',
+  path: '/api/v1/$',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AppSettingsPaneRoute = AppSettingsPaneRouteImport.update({
-  id: '/settings/$pane',
-  path: '/settings/$pane',
-  getParentRoute: () => AppRoute,
+const RawSessionTokenRoute = RawSessionTokenRouteImport.update({
+  id: '/raw/session/$token',
+  path: '/raw/session/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RawThumbnailTokenRoute = RawThumbnailTokenRouteImport.update({
+  id: '/raw/thumbnail/$token',
+  path: '/raw/thumbnail/$token',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const AppFolderSlugASlugRoute = AppFolderSlugASlugRouteImport.update({
   id: '/$folderSlug/a/$slug',
   path: '/$folderSlug/a/$slug',
   getParentRoute: () => AppRoute,
 } as any)
-const RawAArtifactIdVersionIdSplatRoute =
-  RawAArtifactIdVersionIdSplatRouteImport.update({
-    id: '/raw/a/$artifactId/$versionId/$',
-    path: '/raw/a/$artifactId/$versionId/$',
-    getParentRoute: () => rootRouteImport,
-  } as any)
 const AppFolderSlugASlugVersionRoute =
   AppFolderSlugASlugVersionRouteImport.update({
     id: '/$folderSlug/a/$slug_/$version',
     path: '/$folderSlug/a/$slug/$version',
     getParentRoute: () => AppRoute,
+  } as any)
+const RawAArtifactIdVersionIdSplatRoute =
+  RawAArtifactIdVersionIdSplatRouteImport.update({
+    id: '/raw/a/$artifactId/$versionId/$',
+    path: '/raw/a/$artifactId/$versionId/$',
+    getParentRoute: () => rootRouteImport,
   } as any)
 
 export interface FileRoutesByFullPath {
@@ -271,32 +271,11 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/reset-password': {
-      id: '/reset-password'
-      path: '/reset-password'
-      fullPath: '/reset-password'
-      preLoaderRoute: typeof ResetPasswordRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/login': {
-      id: '/login'
-      path: '/login'
-      fullPath: '/login'
-      preLoaderRoute: typeof LoginRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/forgot-password': {
-      id: '/forgot-password'
-      path: '/forgot-password'
-      fullPath: '/forgot-password'
-      preLoaderRoute: typeof ForgotPasswordRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/device': {
-      id: '/device'
-      path: '/device'
-      fullPath: '/device'
-      preLoaderRoute: typeof DeviceRouteImport
+    '/': {
+      id: '/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app': {
@@ -306,25 +285,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/': {
-      id: '/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+    '/device': {
+      id: '/device'
+      path: '/device'
+      fullPath: '/device'
+      preLoaderRoute: typeof DeviceRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/s/$token': {
-      id: '/s/$token'
-      path: '/s/$token'
-      fullPath: '/s/$token'
-      preLoaderRoute: typeof STokenRouteImport
+    '/forgot-password': {
+      id: '/forgot-password'
+      path: '/forgot-password'
+      fullPath: '/forgot-password'
+      preLoaderRoute: typeof ForgotPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/invite/$invitationId': {
-      id: '/invite/$invitationId'
-      path: '/invite/$invitationId'
-      fullPath: '/invite/$invitationId'
-      preLoaderRoute: typeof InviteInvitationIdRouteImport
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reset-password': {
+      id: '/reset-password'
+      path: '/reset-password'
+      fullPath: '/reset-password'
+      preLoaderRoute: typeof ResetPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/home': {
@@ -334,6 +320,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppHomeRouteImport
       parentRoute: typeof AppRoute
     }
+    '/invite/$invitationId': {
+      id: '/invite/$invitationId'
+      path: '/invite/$invitationId'
+      fullPath: '/invite/$invitationId'
+      preLoaderRoute: typeof InviteInvitationIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/s/$token': {
+      id: '/s/$token'
+      path: '/s/$token'
+      fullPath: '/s/$token'
+      preLoaderRoute: typeof STokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_app/settings/': {
       id: '/_app/settings/'
       path: '/settings'
@@ -341,25 +341,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsIndexRouteImport
       parentRoute: typeof AppRoute
     }
-    '/raw/thumbnail/$token': {
-      id: '/raw/thumbnail/$token'
-      path: '/raw/thumbnail/$token'
-      fullPath: '/raw/thumbnail/$token'
-      preLoaderRoute: typeof RawThumbnailTokenRouteImport
-      parentRoute: typeof rootRouteImport
+    '/_app/settings/$pane': {
+      id: '/_app/settings/$pane'
+      path: '/settings/$pane'
+      fullPath: '/settings/$pane'
+      preLoaderRoute: typeof AppSettingsPaneRouteImport
+      parentRoute: typeof AppRoute
     }
-    '/raw/session/$token': {
-      id: '/raw/session/$token'
-      path: '/raw/session/$token'
-      fullPath: '/raw/session/$token'
-      preLoaderRoute: typeof RawSessionTokenRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/v1/$': {
-      id: '/api/v1/$'
-      path: '/api/v1/$'
-      fullPath: '/api/v1/$'
-      preLoaderRoute: typeof ApiV1SplatRouteImport
+    '/api/auth/$': {
+      id: '/api/auth/$'
+      path: '/api/auth/$'
+      fullPath: '/api/auth/$'
+      preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/identity/$': {
@@ -369,19 +362,26 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiIdentitySplatRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/auth/$': {
-      id: '/api/auth/$'
-      path: '/api/auth/$'
-      fullPath: '/api/auth/$'
-      preLoaderRoute: typeof ApiAuthSplatRouteImport
+    '/api/v1/$': {
+      id: '/api/v1/$'
+      path: '/api/v1/$'
+      fullPath: '/api/v1/$'
+      preLoaderRoute: typeof ApiV1SplatRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/_app/settings/$pane': {
-      id: '/_app/settings/$pane'
-      path: '/settings/$pane'
-      fullPath: '/settings/$pane'
-      preLoaderRoute: typeof AppSettingsPaneRouteImport
-      parentRoute: typeof AppRoute
+    '/raw/session/$token': {
+      id: '/raw/session/$token'
+      path: '/raw/session/$token'
+      fullPath: '/raw/session/$token'
+      preLoaderRoute: typeof RawSessionTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/raw/thumbnail/$token': {
+      id: '/raw/thumbnail/$token'
+      path: '/raw/thumbnail/$token'
+      fullPath: '/raw/thumbnail/$token'
+      preLoaderRoute: typeof RawThumbnailTokenRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_app/$folderSlug/a/$slug': {
       id: '/_app/$folderSlug/a/$slug'
@@ -390,19 +390,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppFolderSlugASlugRouteImport
       parentRoute: typeof AppRoute
     }
-    '/raw/a/$artifactId/$versionId/$': {
-      id: '/raw/a/$artifactId/$versionId/$'
-      path: '/raw/a/$artifactId/$versionId/$'
-      fullPath: '/raw/a/$artifactId/$versionId/$'
-      preLoaderRoute: typeof RawAArtifactIdVersionIdSplatRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/_app/$folderSlug/a/$slug_/$version': {
       id: '/_app/$folderSlug/a/$slug_/$version'
       path: '/$folderSlug/a/$slug/$version'
       fullPath: '/$folderSlug/a/$slug/$version'
       preLoaderRoute: typeof AppFolderSlugASlugVersionRouteImport
       parentRoute: typeof AppRoute
+    }
+    '/raw/a/$artifactId/$versionId/$': {
+      id: '/raw/a/$artifactId/$versionId/$'
+      path: '/raw/a/$artifactId/$versionId/$'
+      fullPath: '/raw/a/$artifactId/$versionId/$'
+      preLoaderRoute: typeof RawAArtifactIdVersionIdSplatRouteImport
+      parentRoute: typeof rootRouteImport
     }
   }
 }

@@ -16,7 +16,7 @@
     "@otter/contracts": "workspace:*",
     "@otter/shared": "workspace:*",
     "@otterware/sdk": "workspace:*",
-    "better-auth": "^1.7.6",
+    "better-auth": "^1.7.31",
     "effect": "catalog:"
   },
   "devDependencies": {

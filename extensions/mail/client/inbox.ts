@@ -65,7 +65,7 @@ export function useSearchMessages(
   return useInfiniteQuery<
     ListMessagesResult,
     Error,
-    InfiniteData<ListMessagesResult>,
+    InfiniteData<ListMessagesResult, string | undefined>,
     typeof queryKey,
     string | undefined
   >({
@@ -122,7 +122,7 @@ export function useCombinedMessages(rules: CombinedRule[], enabled = true) {
   return useInfiniteQuery<
     ListMessagesResult,
     Error,
-    InfiniteData<ListMessagesResult>,
+    InfiniteData<ListMessagesResult, string | undefined>,
     ReturnType<typeof queryKeys.combinedMessages>,
     string | undefined
   >({

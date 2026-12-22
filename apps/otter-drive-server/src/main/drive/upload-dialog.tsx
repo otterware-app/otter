@@ -154,7 +154,6 @@ function UploadDialog({
         ref={folderInput}
         type="file"
         hidden
-        // @ts-expect-error non-standard attribute understood by browsers
         webkitdirectory=""
         onChange={(event) => pick(event.target.files)}
       />

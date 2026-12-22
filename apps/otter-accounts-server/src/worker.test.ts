@@ -318,21 +318,31 @@ it("preserves the account and existing sessions across Google OAuth projects", a
   expect(await session.json()).toMatchObject({ user: { id: original.user.id } });
 });
 
-it("publishes the neutral issuer with isolated cookies and no public RPC routes", async () => {
+it("publishes the neutral issuer without public RPC routes", async () => {
   const config = await (await request("/v1/auth/.well-known/openid-configuration")).json();
   expect(config).toMatchObject({
     issuer: `${accounts}/v1/auth`,
     code_challenge_methods_supported: ["S256"],
   });
-  const user = await signIn();
-  expect(user.response.headers.get("set-cookie")).not.toContain("Domain=");
-  expect(user.cookie).toContain("__Host-otter-accounts.session_token=");
   expect((await request("/mail/start", json({}))).status).toBe(404);
 });
 
-it("keeps native Mail credentials, cookie names, and user IDs compatible", async () => {
+it.each([
+  [accounts, "__Host-otter-accounts.session_token", undefined],
+  [mail, "__Secure-better-auth.session_token", "Domain=mail.otterware.app"],
+  [otterRelay, "__Secure-better-auth.session_token", undefined],
+] as const)("keeps the session cookie scoped to %s for 90 days", async (host, name, domain) => {
+  const { response } = await signIn(host === accounts ? false : host);
+  const cookie = response.headers.getSetCookie().find((value) => value.startsWith(name + "="));
+  const attributes = cookie?.split("; ").slice(1);
+  expect(attributes).toEqual(
+    expect.arrayContaining(["Max-Age=7776000", "Path=/", "HttpOnly", "Secure", "SameSite=Lax"]),
+  );
+  expect(attributes?.find((value) => value.startsWith("Domain="))).toBe(domain);
+});
+
+it("keeps native Mail credentials and user IDs compatible", async () => {
   const native = await signIn(true, "existing@otter.example");
-  expect(native.response.headers.get("set-cookie")).toContain("Domain=mail.otterware.app");
   const session = await request(
     "/session",
     { headers: { authorization: `Bearer ${native.token}` } },
@@ -480,9 +490,12 @@ it("issues Drive tokens under the central issuer and rejects invalid redirects a
     headers: { cookie: signed.cookie },
   });
   const callback = new URL(await redirect(authorization));
+  const keys = (await (await request("/v1/auth/jwks")).json()) as Parameters<
+    typeof createLocalJWKSet
+  >[0];
   const response = await request("/v1/auth/oauth2/token", {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
+    headers: { "content-type": "application/x-www-form-urlencoded", "x-test-plain": "1" },
     body: new URLSearchParams({
       client_id: "otter-drive",
       redirect_uri: query.get("redirect_uri")!,
@@ -493,9 +506,6 @@ it("issues Drive tokens under the central issuer and rejects invalid redirects a
   });
   expect(response.status, await response.clone().text()).toBe(200);
   const { id_token } = (await response.json()) as { id_token: string };
-  const keys = (await (await request("/v1/auth/jwks")).json()) as Parameters<
-    typeof createLocalJWKSet
-  >[0];
   expect(
     (
       await jwtVerify(id_token, createLocalJWKSet(keys), {
@@ -503,7 +513,14 @@ it("issues Drive tokens under the central issuer and rejects invalid redirects a
         audience: "otter-drive",
       })
     ).payload,
-  ).toMatchObject({ sub: signed.user.id, nonce: "nonce" });
+  ).toMatchObject({
+    sub: signed.user.id,
+    nonce: "nonce",
+    email: signed.user.email,
+    email_verified: true,
+    name: "Example",
+    sid: expect.any(String),
+  });
   const oldDelete = await request(
     "/v1/auth/delete-user",
     json({}, { authorization: `Bearer ${signed.token}` }),

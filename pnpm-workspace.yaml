@@ -15,53 +15,50 @@ allowBuilds:
 
 catalog:
   "@expo/dom-webview": ~58.0.2
-  "@expo/metro-runtime": ~58.0.17
+  "@expo/metro-runtime": ~58.0.19
   "@sentry/react-native": 8.28.1
-  "@tanstack/react-query": 5.103.2
-  "@types/node": 24.12.4
-  "@types/react": 19.3.0
+  "@tanstack/react-query": 5.108.9
+  "@types/node": 24.19.5
+  "@types/react": 19.3.4
   "@types/react-dom": 19.3.0
   effect: 4.2.1
-  expo: ~58.0.26
-  expo-glass-effect: ~58.0.5
+  expo: ~58.1.4
+  expo-glass-effect: ~58.0.6
   expo-haptics: ~58.0.8
-  expo-image: ~58.0.18
+  expo-image: ~58.0.19
   expo-symbols: ~58.0.5
-  "@tailwindcss/vite": 4.3.3
+  "@tailwindcss/vite": 4.3.5
   react: 19.3.0
   react-dom: 19.3.0
-  react-native: 0.88.1
+  react-native: 0.88.2
   react-native-gesture-handler: ~3.3.0
-  react-native-reanimated: 4.8.1
+  react-native-reanimated: 4.7.1
   react-native-safe-area-context: ~5.11.1
   react-native-svg: 15.16.0
-  react-native-worklets: 0.14.1
-  tailwindcss: 4.3.3
+  react-native-worklets: 0.13.3
+  tailwindcss: 4.3.5
   typescript: 5.9.3
   vite: npm:@voidzero-dev/vite-plus-core@0.3.3
   vite-plus: 0.3.3
-  zustand: 5.0.15
-
-minimumReleaseAgeExclude:
-  - "@cloudflare/workerd-darwin-64@1.20260925.1"
-  - "@cloudflare/workerd-darwin-arm64@1.20260925.1"
-  - "@cloudflare/workerd-linux-64@1.20260925.1"
-  - "@cloudflare/workerd-linux-arm64@1.20260925.1"
-  - "@cloudflare/workerd-windows-64@1.20260925.1"
-  - miniflare@5.20260925.0-alpha
-  - workerd@1.20260925.1
-  - wrangler@4.141.0
-  - "@generalpursuit/varys@0.4.0"
+  zustand: 5.1.0
 
 patchedDependencies:
-  "@better-auth/oauth-provider@1.7.6": patches/@better-auth__oauth-provider@1.7.6.patch
+  "@better-auth/oauth-provider@1.7.31": patches/@better-auth__oauth-provider@1.7.31.patch
   "@expo/dom-webview@58.0.2": patches/@expo__dom-webview@58.0.2.patch
-  "@shopify/flash-list@2.3.2": patches/@shopify__flash-list@2.3.2.patch
-  expo-dev-launcher@58.0.21: patches/expo-dev-launcher@58.0.21.patch
+  "@shopify/flash-list@2.3.3": patches/@shopify__flash-list@2.3.3.patch
+  expo-dev-launcher@58.1.1: patches/expo-dev-launcher@58.1.1.patch
   expo-symbols@58.0.5: patches/expo-symbols@58.0.5.patch
-  postal-mime@4.0.0: patches/postal-mime@4.0.0.patch
+  postal-mime@4.2.2: patches/postal-mime@4.2.2.patch
 
 overrides:
   # One copy of the native module: an optional peer of Expo's, which pnpm would otherwise resolve
   # to its newest version where an app's pinned one isn't in reach.
   react-native-worklets: "catalog:"
+  # Remove when Vite+ bundles Vitest 4.1.12+.
+  "@vitest/mocker@4.1.11": 4.1.12
+  # Remove when Univer, Chord and electron-updater loosen their exact or tilde pins.
+  "@univerjs/core>nanoid": 5.1.16
+  "@earendil-works/chord>ws": 8.23.4
+  "electron-updater>semver": 7.8.6
+  # Remove when electron-chrome-web-store accepts the fixed ZIP extractor.
+  "electron-chrome-web-store>adm-zip": 0.6.1

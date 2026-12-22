@@ -52,9 +52,9 @@ describe("parseMessage", () => {
         mimeType: "text/plain",
         contentId: null,
         disposition: "attachment",
-        size: 6, // "hello" and its line end
+        size: 5,
       },
     ]);
-    expect(utf8Decode(parsed.attachments[1]!.bytes).trimEnd()).toBe("hello");
+    expect(utf8Decode(parsed.attachments[1]!.bytes)).toBe("hello");
   });
 });

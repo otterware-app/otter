@@ -1,0 +1,85 @@
+diff --git a/dist/authorize-J-KKLn2h.mjs b/dist/authorize-J-KKLn2h.mjs
+index 0338aed..cde8d66 100644
+--- a/dist/authorize-J-KKLn2h.mjs
++++ b/dist/authorize-J-KKLn2h.mjs
+@@ -1792,35 +1792,30 @@ function grantRevokedDuringIssuance() {
+ *
+ * @internal
+ */
+-async function invalidateRefreshFamily(ctx, clientId, userId) {
++async function invalidateRefreshFamily(ctx, clientId, refreshToken) {
++	// Otter: a replay ends only the sign-in it came from, not every device using this client.
++	const family = [{
++		field: "clientId",
++		value: clientId
++	}, {
++		field: "userId",
++		value: refreshToken.userId
++	}, ...refreshToken.authorizationCodeId ? [{
++		field: "authorizationCodeId",
++		value: refreshToken.authorizationCodeId
++	}] : []];
+ 	const deleteLinkedAccessTokens = () => ctx.context.adapter.deleteMany({
+ 		model: "oauthAccessToken",
+-		where: [
+-			{
+-				field: "clientId",
+-				value: clientId
+-			},
+-			{
+-				field: "userId",
+-				value: userId
+-			},
+-			{
+-				field: "refreshId",
+-				operator: "ne",
+-				value: null
+-			}
+-		]
++		where: [...family, {
++			field: "refreshId",
++			operator: "ne",
++			value: null
++		}]
+ 	});
+ 	await deleteLinkedAccessTokens();
+ 	await ctx.context.adapter.deleteMany({
+ 		model: "oauthRefreshToken",
+-		where: [{
+-			field: "clientId",
+-			value: clientId
+-		}, {
+-			field: "userId",
+-			value: userId
+-		}]
++		where: family
+ 	});
+ 	await deleteLinkedAccessTokens();
+ }
+@@ -2540,7 +2535,7 @@ async function handleRefreshTokenGrant(ctx, opts) {
+ 			grantIssuance: { dpopBoundAccessTokensRequired: false },
+ 			refreshToken
+ 		});
+-		await invalidateRefreshFamily(ctx, client_id, refreshToken.userId);
++		await invalidateRefreshFamily(ctx, client_id, refreshToken);
+ 		throw new APIError("BAD_REQUEST", {
+ 			error_description: "invalid refresh token",
+ 			error: "invalid_grant"
+@@ -7204,7 +7199,7 @@ async function revokeRefreshToken(ctx, opts, token, clientId) {
+ 		error: "invalid_request"
+ 	});
+ 	if (refreshToken.revoked) {
+-		if (refreshToken.clientId === clientId) await invalidateRefreshFamily(ctx, clientId, refreshToken.userId);
++		if (refreshToken.clientId === clientId) await invalidateRefreshFamily(ctx, clientId, refreshToken);
+ 		throw new APIError$1("BAD_REQUEST", {
+ 			error_description: "refresh token revoked",
+ 			error: "invalid_request"
+@@ -7225,7 +7220,7 @@ async function revokeRefreshToken(ctx, opts, token, clientId) {
+ 		increment: {},
+ 		set: { revoked: /* @__PURE__ */ new Date(iat * 1e3) }
+ 	})) {
+-		await invalidateRefreshFamily(ctx, clientId, refreshToken.userId);
++		await invalidateRefreshFamily(ctx, clientId, refreshToken);
+ 		throw new APIError$1("BAD_REQUEST", {
+ 			error_description: "refresh token revoked",
+ 			error: "invalid_request"

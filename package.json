@@ -47,13 +47,13 @@
     "design:tokens": "node scripts/design-tokens.ts"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.13",
-    "@sentry/cli": "3.8.0",
+    "@babel/core": "^7.29.21",
+    "@sentry/cli": "3.8.4",
     "@types/node": "catalog:",
     "effect": "catalog:",
-    "jscpd": "5.4.3",
-    "knip": "6.54.0",
-    "playwright-core": "1.60.0",
+    "jscpd": "5.4.4",
+    "knip": "6.57.0",
+    "playwright-core": "1.66.1",
     "typescript": "catalog:",
     "vite-plus": "catalog:"
   },
