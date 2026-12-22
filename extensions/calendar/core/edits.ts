@@ -1,36 +1,37 @@
 import type { CalendarEvent, EventInput } from "@otter/contracts/calendar";
 import * as Effect from "effect/Effect";
 import { providerKindOf } from "@otter/runtime/connections/account-store";
-import { attempt } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import * as store from "./calendar-store.ts";
 import { calendarOf } from "./windows.ts";
 import { syncAccountSoon } from "./calendar-sync.ts";
 import { calendarSession, calendarState, changed, type CalendarSession } from "./session.ts";
 
-async function editing<T>(
+const editing = Effect.fnUntraced(function* <A>(
   session: CalendarSession,
   calendarId: string,
-  work: () => Promise<T>,
-): Promise<T> {
-  session.assertActive();
-  calendarOf(session.accountId);
+  work: Effect.Effect<A, Error>,
+) {
+  yield* evaluate(session.assertActive);
+  yield* evaluate(() => calendarOf(session.accountId));
   const state = calendarState(session, calendarId);
   state.editing++;
   state.revision++;
-  try {
-    return await work();
-  } finally {
-    state.editing--;
-    state.revision++;
-    changed(session);
-    syncAccountSoon(session);
-  }
-}
-
+  return yield* work.pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        state.editing--;
+        state.revision++;
+        changed(session);
+        syncAccountSoon(session);
+      }),
+    ),
+  );
+});
 export function changeEvent<A extends CalendarEvent | void>(
   target: { accountId: string; eventId: string; calendarId?: string },
   preview: (before: CalendarEvent) => CalendarEvent | null,
-  write: () => Promise<A>,
+  write: () => Effect.Effect<A, Error>,
   committed?: (before: CalendarEvent | null) => void,
 ) {
   const { accountId, eventId } = target;
@@ -42,36 +43,44 @@ export function changeEvent<A extends CalendarEvent | void>(
     target.calendarId ??
     (providerKindOf(accountId) === "gmail" ? "primary" : store.calendarHolding(accountId, eventId));
 
-  const save = attempt(async () => {
-    session.assertActive();
+  const save = Effect.gen(function* () {
+    yield* evaluate(session.assertActive);
     if (!calendarId) {
-      try {
-        return await write();
-      } finally {
-        syncAccountSoon(session);
-      }
+      return yield* evaluate(write).pipe(
+        Effect.flatten,
+        Effect.ensuring(Effect.sync(() => syncAccountSoon(session))),
+      );
     }
-    return editing(session, calendarId, async () => {
-      const before = store.getEvent(accountId, calendarId, eventId);
-      if (before) {
-        const next = preview(before);
-        if (next) store.putEvent(accountId, calendarId, next);
-        else store.deleteEvent(accountId, calendarId, eventId);
-        changed(session);
-      }
-      let done: A;
-      try {
-        done = await write();
-      } catch (error) {
-        if (before && session.current()) store.putEvent(accountId, calendarId, before);
-        throw error;
-      }
-      if (session.current()) {
-        if (done) store.putEvent(accountId, calendarId, done);
-        committed?.(before);
-      }
-      return done;
-    });
+    return yield* editing(
+      session,
+      calendarId,
+      Effect.gen(function* () {
+        const before = yield* evaluate(() => store.getEvent(accountId, calendarId, eventId));
+        if (before) {
+          const next = yield* evaluate(() => preview(before));
+          yield* evaluate(() =>
+            next
+              ? store.putEvent(accountId, calendarId, next)
+              : store.deleteEvent(accountId, calendarId, eventId),
+          );
+          changed(session);
+        }
+        const done = yield* evaluate(write).pipe(
+          Effect.flatten,
+          Effect.tapError(() =>
+            evaluate(() => {
+              if (before && session.current()) store.putEvent(accountId, calendarId, before);
+            }),
+          ),
+        );
+        if (session.current())
+          yield* evaluate(() => {
+            if (done) store.putEvent(accountId, calendarId, done);
+            committed?.(before);
+          });
+        return done;
+      }),
+    );
   });
   return calendarState(session, calendarId ?? "").writes(eventId, Effect.uninterruptible(save));
 }
@@ -79,19 +88,23 @@ export function changeEvent<A extends CalendarEvent | void>(
 export function createEvent(
   accountId: string,
   calendarId: string,
-  write: () => Promise<CalendarEvent>,
+  write: () => Effect.Effect<CalendarEvent, Error>,
 ) {
   const session = calendarSession(accountId);
-  return attempt(async () => {
-    const made = await editing(session, calendarId, async () => {
-      const event = await write();
-      if (session.current() && event.seriesId !== event.id)
-        store.putEvent(accountId, calendarId, event);
-      return event;
-    });
+  return Effect.gen(function* () {
+    const made = yield* editing(
+      session,
+      calendarId,
+      Effect.gen(function* () {
+        const event = yield* evaluate(write).pipe(Effect.flatten);
+        if (session.current() && event.seriesId !== event.id)
+          yield* evaluate(() => store.putEvent(accountId, calendarId, event));
+        return event;
+      }),
+    );
     if (made.seriesId === made.id) syncAccountSoon(session, 0);
     return made;
-  });
+  }).pipe(Effect.uninterruptible);
 }
 
 export function answeredSeries(

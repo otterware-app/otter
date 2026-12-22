@@ -1,8 +1,9 @@
+import { z } from "zod";
 import type * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
 import { onShutdown, periodic, subscribe, supervised } from "@otter/runtime/background";
-import { attempt } from "@otter/runtime/effects";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { accountDataId, captureAccount } from "@otter/runtime/account-copy";
 import { captureBackend } from "@otter/runtime/cache";
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -20,11 +21,11 @@ import { manifest } from "../manifest.ts";
 import { onCalendarChanged, turnedOffCalendars } from "./calendar-sync.ts";
 
 import {
-  getUiPreferences,
+  readUiPreferences,
   onUiPreferencesChanged,
   type UiPreferences,
 } from "@otter/runtime/preferences/preferences";
-import { getSettings, onSettingsChanged } from "@otter/runtime/preferences/settings-store";
+import { readSettings, onSettingsChanged } from "@otter/runtime/preferences/settings-store";
 
 const CHECK_MS = 5 * 60_000;
 /** A reminder missed by this much (asleep, or the event just added) still shows. */
@@ -35,7 +36,7 @@ const FURTHEST_MS = 28 * 86_400_000;
 export const startCalendarReminders = Effect.gen(function* () {
   const active = captureBackend();
   const runtime = calendarRuntime();
-  const check = attempt((signal) => checkReminders(Date.now(), signal));
+  const check = checkReminders();
   const refresh = yield* FiberHandle.makeRuntime<never>();
   const request = (delay = 0) => {
     if (!active() || runtime.stopped || !isUserExtensionEnabled(manifest)) return;
@@ -81,7 +82,7 @@ const SHOWN = "calendar:shown";
 function shownOf(ui: UiPreferences): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(ui[SHOWN] ?? "{}");
-    return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+    return z.record(z.string(), z.unknown()).parse(value);
   } catch {
     return {};
   }
@@ -94,43 +95,50 @@ function source(account: MailAccount, owner: () => boolean) {
 }
 
 /** Reminders due before the next check, as each event (or its calendar) says, from the calendars shown. */
-export async function checkReminders(now = Date.now(), signal?: AbortSignal): Promise<void> {
+export const checkReminders = Effect.fnUntraced(function* (
+  now = Date.now(),
+): Effect.fn.Return<void, Error> {
   const runtime = calendarRuntime();
-  if (signal?.aborted || runtime.stopped || !isUserExtensionEnabled(manifest)) return;
+  if (runtime.stopped || !isUserExtensionEnabled(manifest)) return;
   const { reminders } = runtime;
   const owner = captureAccount();
   const generation = ++reminders.generation;
-  const current = () =>
-    !signal?.aborted && owner() && !runtime.stopped && generation === reminders.generation;
-  try {
-    const reminding = (await getSettings()).calendarReminders;
+  const current = () => owner() && !runtime.stopped && generation === reminders.generation;
+  yield* Effect.gen(function* () {
+    const reminding = (yield* readSettings).calendarReminders;
     if (!current()) return;
-    const accounts = await listAccounts();
+    const accounts = yield* attempt(() => listAccounts());
     if (!current()) return;
     const off = turnedOffCalendars();
     const sources = accounts
       .filter((a) => calendarProvider(a) && !off.has(a.id))
       .map((a) => source(a, owner));
-    const shown = shownOf(await getUiPreferences());
+    const shown = shownOf(yield* readUiPreferences());
     if (!current()) return;
 
-    // Copies of one meeting in several mailboxes should still produce one notice.
-    const copy = accountDataId();
-    if (reminders.owner !== copy) {
-      reminders.owner = copy;
-      reminders.fired.clear();
-    }
-    for (const [key, at] of reminders.fired) if (at <= now - LATE_MS) reminders.fired.delete(key);
-    for (const session of runtime.accounts.values()) clearReminders(session);
-    const upcoming = new Map<string, UpcomingEvent>();
-    for (const target of sources) {
-      if (target.current()) checkAccount(target, now, shown, reminding, upcoming);
-    }
-    platform().showUpcoming?.([...upcoming.values()].sort((a, b) => a.startMs - b.startMs));
-  } catch (err) {
-    if (current()) logger.failure("calendar-reminders", "checking for reminders failed", err);
-  }
-}
+    yield* evaluate(() => {
+      // Copies of one meeting in several mailboxes should still produce one notice.
+      const copy = accountDataId();
+      if (reminders.owner !== copy) {
+        reminders.owner = copy;
+        reminders.fired.clear();
+      }
+      for (const [key, at] of reminders.fired) if (at <= now - LATE_MS) reminders.fired.delete(key);
+      for (const session of runtime.accounts.values()) clearReminders(session);
+      const upcoming = new Map<string, UpcomingEvent>();
+      for (const target of sources) {
+        if (target.current()) checkAccount(target, now, shown, reminding, upcoming);
+      }
+      platform().showUpcoming?.([...upcoming.values()].sort((a, b) => a.startMs - b.startMs));
+    });
+  }).pipe(
+    Effect.catch((err) =>
+      Effect.sync(() => {
+        if (current()) logger.failure("calendar-reminders", "checking for reminders failed", err);
+      }),
+    ),
+  );
+});
 
 type Target = ReturnType<typeof source>;
 type SyncedCalendar = NonNullable<ReturnType<typeof calendarStore.getList>>["calendars"][number];

@@ -3,8 +3,9 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
 import { calendarProvider } from "./providers/index.ts";
-import { CalendarSyncExpired, NoCalendarAccess } from "./providers/provider.ts";
-import { attempt } from "@otter/runtime/effects";
+import { NoCalendarAccess } from "./providers/provider.ts";
+import { CurrentLane } from "@otter/runtime/connections/requests";
+import { evaluate } from "@otter/runtime/effects";
 import * as store from "./calendar-store.ts";
 import {
   type CalendarSession,
@@ -50,15 +51,16 @@ function protectWindow(session: CalendarSession, calendarId: string) {
   };
 }
 
-async function listWindow(
+const listWindow = Effect.fnUntraced(function* (
   session: CalendarSession,
   calendarId: string,
   window: { fromMs: number; toMs: number },
-): Promise<void> {
+): Effect.fn.Return<void, Error | NoCalendarAccess | Superseded> {
   const { accountId } = session;
-  const check = protectWindow(session, calendarId);
-  check();
-  const found = await calendarOf(accountId).syncEvents(
+  const check = yield* evaluate(() => protectWindow(session, calendarId));
+  yield* evaluate(check);
+  const calendar = yield* evaluate(() => calendarOf(accountId));
+  const found = yield* calendar.syncEvents(
     accountId,
     calendarId,
     {
@@ -68,26 +70,28 @@ async function listWindow(
     },
     check,
   );
-  check();
-  store.replaceWindow(accountId, calendarId, { ...window, token: found.token }, found.events);
-}
+  yield* evaluate(check);
+  yield* evaluate(() =>
+    store.replaceWindow(accountId, calendarId, { ...window, token: found.token }, found.events),
+  );
+});
 
-async function cover(
+const cover = Effect.fnUntraced(function* (
   session: CalendarSession,
   calendarId: string,
   fromMs: number,
   toMs: number,
-): Promise<boolean> {
+): Effect.fn.Return<boolean, Error | NoCalendarAccess | Superseded> {
   const { accountId } = session;
   const state = calendarState(session, calendarId);
   const { covering } = calendarRuntime();
   for (;;) {
-    session.assertActive();
-    const current = store.windowOf(accountId, calendarId);
+    yield* evaluate(session.assertActive);
+    const current = yield* evaluate(() => store.windowOf(accountId, calendarId));
     if (current && current.fromMs <= fromMs && current.toMs >= toMs) return false;
     const pending = covering.get(state);
     if (pending) {
-      await Effect.runPromise(Fiber.await(pending));
+      yield* Fiber.await(pending);
       continue;
     }
     const base = current ?? defaultWindow();
@@ -95,16 +99,19 @@ async function cover(
       fromMs: fromMs < base.fromMs ? startOfMonth(fromMs, -1) : base.fromMs,
       toMs: toMs > base.toMs ? startOfMonth(toMs, 2) : base.toMs,
     };
-    const load = attempt(async () => {
-      session.assertActive();
-      await listWindow(session, calendarId, wanted);
+    const lane = yield* CurrentLane;
+    const load = Effect.gen(function* () {
+      yield* evaluate(session.assertActive);
+      yield* listWindow(session, calendarId, wanted);
       state.failure = undefined;
       changed(session);
-    }).pipe(Effect.withSpan("Calendar.cover"));
-    await Effect.runPromise(Fiber.join(covering.start(state, load)));
+    }).pipe(Effect.withSpan("Calendar.cover"), Effect.provideService(CurrentLane, lane));
+    const exit = yield* Fiber.await(covering.start(state, load));
+    yield* evaluate(session.assertActive);
+    yield* exit;
     return true;
   }
-}
+});
 
 export function noteFailure(session: CalendarSession, calendarId: string, error: unknown) {
   if (error instanceof Superseded || !session.current()) return;
@@ -114,20 +121,18 @@ export function noteFailure(session: CalendarSession, calendarId: string, error:
   };
 }
 
-async function events(
+const events = Effect.fnUntraced(function* (
   session: CalendarSession,
   calendarId: string,
   fromMs: number,
   toMs: number,
-): Promise<CalendarRange> {
+): Effect.fn.Return<CalendarRange, Error> {
   const { accountId } = session;
-  try {
-    await cover(session, calendarId, fromMs, toMs);
-  } catch (error) {
-    noteFailure(session, calendarId, error);
-  }
-  session.assertActive();
-  const window = store.windowOf(accountId, calendarId);
+  yield* cover(session, calendarId, fromMs, toMs).pipe(
+    Effect.catch((error) => Effect.sync(() => noteFailure(session, calendarId, error))),
+  );
+  yield* evaluate(session.assertActive);
+  const window = yield* evaluate(() => store.windowOf(accountId, calendarId));
   if (!window || window.fromMs > fromMs || window.toMs < toMs) {
     const failure = calendarState(session, calendarId).failure;
     return {
@@ -140,11 +145,11 @@ async function events(
   return {
     accountId,
     calendarId,
-    events: store
-      .eventsIn(accountId, calendarId, fromMs, toMs)
-      .filter((e) => e.status !== "cancelled"),
+    events: (yield* evaluate(() => store.eventsIn(accountId, calendarId, fromMs, toMs))).filter(
+      (e) => e.status !== "cancelled",
+    ),
   };
-}
+});
 
 export function eventsInRange(
   calendars: { accountId: string; calendarId: string }[],
@@ -161,27 +166,30 @@ export function eventsInRange(
   }));
   return Effect.forEach(
     requests,
-    ({ session, calendarId }) => attempt(() => events(session, calendarId, fromMs, toMs)),
+    ({ session, calendarId }) => events(session, calendarId, fromMs, toMs),
     { concurrency: 4 },
   );
 }
 
-export async function syncCalendar(session: CalendarSession, calendarId: string): Promise<boolean> {
+export const syncCalendar = Effect.fnUntraced(function* (
+  session: CalendarSession,
+  calendarId: string,
+): Effect.fn.Return<boolean, Error | NoCalendarAccess | Superseded> {
   const { accountId } = session;
   const today = defaultWindow();
-  if (await cover(session, calendarId, today.fromMs, today.toMs)) return true;
-  session.assertActive();
-  const window = store.windowOf(accountId, calendarId);
-  if (!window) throw new Superseded();
+  if (yield* cover(session, calendarId, today.fromMs, today.toMs)) return true;
+  yield* evaluate(session.assertActive);
+  const window = yield* evaluate(() => store.windowOf(accountId, calendarId));
+  if (!window) return yield* Effect.fail(new Superseded());
   if (!window.token) {
-    await listWindow(session, calendarId, window);
+    yield* listWindow(session, calendarId, window);
     return true;
   }
-  const check = protectWindow(session, calendarId);
-  check();
-  let found;
-  try {
-    found = await calendarOf(accountId).syncEvents(
+  const check = yield* evaluate(() => protectWindow(session, calendarId));
+  yield* evaluate(check);
+  const calendar = yield* evaluate(() => calendarOf(accountId));
+  const found = yield* calendar
+    .syncEvents(
       accountId,
       calendarId,
       {
@@ -190,20 +198,22 @@ export async function syncCalendar(session: CalendarSession, calendarId: string)
         token: window.token,
       },
       check,
-    );
-  } catch (error) {
-    if (!(error instanceof CalendarSyncExpired)) throw error;
-    check();
-    await listWindow(session, calendarId, window);
+    )
+    .pipe(Effect.catchTag("CalendarSyncExpired", () => Effect.succeed(null)));
+  if (!found) {
+    yield* evaluate(check);
+    yield* listWindow(session, calendarId, window);
     return true;
   }
-  check();
-  store.applyChanges(
-    accountId,
-    calendarId,
-    { ...window, token: found.token },
-    found.events,
-    found.removed,
+  yield* evaluate(check);
+  yield* evaluate(() =>
+    store.applyChanges(
+      accountId,
+      calendarId,
+      { ...window, token: found.token },
+      found.events,
+      found.removed,
+    ),
   );
   return found.events.length > 0 || found.removed.length > 0;
-}
+});

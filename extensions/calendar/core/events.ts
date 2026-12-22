@@ -5,7 +5,7 @@ import type {
   RsvpResponse,
 } from "@otter/contracts/calendar";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { answeredSeries, changeEvent, createEvent, patched } from "./edits.ts";
 import { calendarSession } from "./session.ts";
 import { calendarOf } from "./windows.ts";
@@ -32,13 +32,13 @@ function eventInput(value: EventInput): EventInput {
 
 function readCalendar<A>(
   accountId: string,
-  read: (provider: ReturnType<typeof calendarOf>) => Promise<A>,
+  read: (provider: ReturnType<typeof calendarOf>) => Effect.Effect<A, Error>,
 ) {
-  return attempt(async () => {
-    const provider = calendarOf(accountId);
+  return Effect.gen(function* () {
+    const provider = yield* evaluate(() => calendarOf(accountId));
     const owner = calendarSession(accountId);
-    const result = await read(provider);
-    owner.assertActive();
+    const result = yield* read(provider);
+    yield* evaluate(owner.assertActive);
     return result;
   });
 }

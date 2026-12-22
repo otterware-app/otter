@@ -301,11 +301,13 @@ it("drops a Calendar result from before a resource switch while Mail remains act
   const old = getEvent(accountId, "primary", "event")!;
   const started = gate(),
     release = gate();
-  vi.spyOn(calendarProvider(accountId)!, "getEvent").mockImplementation(async () => {
-    started.resolve();
-    await release.promise;
-    return old;
-  });
+  vi.spyOn(calendarProvider(accountId)!, "getEvent").mockImplementation(
+    answering(async () => {
+      started.resolve();
+      await release.promise;
+      return old;
+    }),
+  );
   const result = Effect.runPromise(events.get({ accountId, eventId: "event" }));
   await started.promise;
   await setUi("calendar:off", [accountId]);

@@ -1,3 +1,4 @@
+import { answering } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { MailAccount } from "@otter/contracts/mail-model";
@@ -18,7 +19,7 @@ vi.mock("@otter/runtime/events", () => ({ broadcast: mocks.broadcast }));
 vi.mock("@otter/runtime/logger", () => ({ logger: { info: () => {} } }));
 vi.mock("@otter/runtime/connections/sign-in-state", () => ({ isSignedIn: () => true }));
 vi.mock("@otter/extension-calendar/core/providers/index", () => ({
-  calendarProvider: () => ({ listCalendars: mocks.listCalendars }),
+  calendarProvider: () => ({ listCalendars: answering(mocks.listCalendars) }),
 }));
 
 const { NoCalendarAccess } = await import("@otter/extension-calendar/core/providers/provider");

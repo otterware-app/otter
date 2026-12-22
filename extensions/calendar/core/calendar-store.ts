@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { SqlDatabase } from "@otter/runtime/platform";
 import { databaseFor, stmt, transaction as sqliteTransaction } from "@otter/runtime/sqlite";
 import type { CalendarEvent, CalendarInfo } from "./providers/provider.ts";
@@ -95,7 +96,28 @@ export function timesOf(event: CalendarEvent): { startMs: number; endMs: number 
   return { startMs, endMs };
 }
 
-const parse = (row: Record<string, unknown>) => JSON.parse(String(row.event)) as CalendarEvent;
+const response = z.enum(["accepted", "declined", "tentative", "needsAction"]);
+const nullableText = z.string().nullable();
+const storedEvent = z.object({
+  id: z.string(),
+  title: z.string(),
+  start: z.string(),
+  end: z.string(),
+  allDay: z.boolean(),
+  location: nullableText,
+  description: nullableText,
+  status: z.enum(["confirmed", "tentative", "cancelled"]),
+  organizer: nullableText,
+  attendees: z.array(z.object({ email: z.string(), name: z.string().optional(), response })),
+  response: response.nullable(),
+  meetingLink: nullableText,
+  htmlLink: nullableText,
+  recurring: z.boolean(),
+  seriesId: nullableText,
+  reminders: z.array(z.number()).nullable(),
+});
+const parse = (row: Record<string, unknown>): CalendarEvent =>
+  storedEvent.parse(JSON.parse(String(row.event)));
 
 function put(d: SqlDatabase, accountId: string, calendarId: string, event: CalendarEvent): void {
   const { startMs, endMs } = timesOf(event);
@@ -163,7 +185,7 @@ export function eventsIn(
   }[];
   const out: CalendarEvent[] = [];
   for (const row of rows) {
-    const event = JSON.parse(row.event) as CalendarEvent;
+    const event = parse(row);
     if (event.allDay) {
       const { startMs, endMs } = timesOf(event);
       if (startMs < toMs && endMs > fromMs) out.push(event);
@@ -240,9 +262,27 @@ export function windowOf(accountId: string, calendarId: string): Window | null {
     : null;
 }
 
+const storedList = z.object({
+  syncedAt: z.number(),
+  needsAccess: z.boolean().optional(),
+  calendars: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      color: nullableText,
+      primary: z.boolean(),
+      writable: z.boolean(),
+      hiddenByDefault: z.boolean(),
+      owned: z.boolean(),
+      meetings: z.enum(["googleMeet", "teams"]).nullable(),
+      reminders: z.array(z.number()),
+      reminderLimit: z.number(),
+    }),
+  ),
+});
 export function getList(accountId: string): StoredList | null {
   const row = getDb().prepare("SELECT list FROM calendar_lists WHERE accountId = ?").get(accountId);
-  return row ? (JSON.parse(String(row.list)) as StoredList) : null;
+  return row ? (storedList.safeParse(JSON.parse(String(row.list))).data ?? null) : null;
 }
 
 /**

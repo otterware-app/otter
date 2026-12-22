@@ -2,7 +2,7 @@ import { mailboxPrincipal, type ImapSettings } from "@otter/contracts/mail";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { reconfigureMailbox } from "@otter/runtime/connections/account-store";
 import { bindAccountEvents } from "@otter/runtime/account-copy";
-import { gate as makeGate } from "@otter/runtime/testing";
+import { answering, gate as makeGate } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -335,10 +335,10 @@ it("never rolls back a late calendar edit into a new backend", async () => {
     changeEvent(
       { accountId: account, calendarId: "primary", eventId: original.id },
       () => null,
-      async () => {
+      answering(async () => {
         await finish.promise;
         throw new Error("Update refused");
-      },
+      }),
     ),
   );
   expect(getEvent(account, "primary", original.id)).toBeNull();

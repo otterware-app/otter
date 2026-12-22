@@ -1,3 +1,4 @@
+import { answering } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { NoCalendarAccess } from "../providers/provider.ts";
@@ -78,6 +79,9 @@ beforeEach(() => {
     const initialTarget = targetMailbox;
     return {
       ...calendar,
+      find: answering(calendar.find),
+      respond: answering(calendar.respond),
+      add: answering(calendar.add),
       available: true,
       assertActive() {
         if (initial !== mailbox || (target && initialTarget !== targetMailbox))
@@ -90,6 +94,8 @@ beforeEach(() => {
   kit.hasCachedAttachment.mockResolvedValue(true);
   kit.getAttachmentData.mockResolvedValue(attachment());
   calendar.find.mockResolvedValue(undefined);
+  calendar.add.mockResolvedValue(undefined);
+  calendar.respond.mockResolvedValue(undefined);
   calendar.added.mockReturnValue(null);
 });
 
