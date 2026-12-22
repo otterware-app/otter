@@ -377,3 +377,24 @@ test("unreleased checks stop at both native build tags and OTA update tags", () 
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test("every check runs when GitHub's list of changed files is incomplete", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "otter-ci-files-"));
+  const file = path.join(tmp, "files.json");
+  const run = (content: string) => {
+    fs.writeFileSync(file, content);
+    const script = path.join(import.meta.dirname, "release-plan.ts");
+    return execFileSync(process.execPath, [script, "--ci-files", file], {
+      encoding: "utf8",
+      stdio: "pipe",
+    });
+  };
+  try {
+    const all = run("null");
+    for (const check of ["code", "core", "relay", "accounts", "mobile_licenses", "package"])
+      assert.match(all, new RegExp(`^${check}=true$`, "m"));
+    assert.throws(() => run('{"files":[]}'), /Invalid CI file list/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
