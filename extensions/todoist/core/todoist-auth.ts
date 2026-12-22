@@ -21,7 +21,7 @@ const TOKEN = "todoist-token";
 const sessionSchema = z.looseObject({
   clientId: z.string(),
   accessToken: z.string(),
-  refreshToken: z.string().optional(),
+  refreshToken: z.string().nullish(),
   expiresAt: z.number(),
 });
 type Session = z.infer<typeof sessionSchema>;
@@ -161,7 +161,8 @@ const oauth = Effect.fnUntraced(
     path: string,
     body: URLSearchParams | Record<string, unknown>,
   ) {
-    const response = yield* attempt((signal) =>
+    const signal = yield* Effect.abortSignal;
+    const response = yield* attempt(() =>
       fetch(`https://api.todoist.com/oauth/${path}`, {
         method: "POST",
         credentials: "omit",
@@ -192,6 +193,7 @@ const oauth = Effect.fnUntraced(
     const value: unknown = yield* attempt(() => response.json());
     return yield* evaluate(() => schema.parse(value));
   },
+  Effect.scoped,
   Effect.timeoutOrElse({
     duration: 20_000,
     orElse: () =>

@@ -143,3 +143,63 @@ it("clears saved lists after already accepted writes finish", async () => {
   expect(writesUnderway()).toBe(false);
   expect(files.remove).toHaveBeenCalledWith("otter-accounting/lists/private.json");
 });
+
+it("reads totals larger than the per-entry limit without dropping the account", async () => {
+  const balanceMinor = 1e13 + 1;
+  const data = {
+    accounts: [
+      {
+        id: "cash",
+        name: "Cash",
+        kind: "cash",
+        currency: "EUR",
+        institution: null,
+        number: null,
+        openingMinor: 1e13,
+        balanceMinor,
+        archived: false,
+        entryCount: 1,
+        lastBookedOn: "2026-03-03",
+      },
+    ],
+    balances: [{ currency: "EUR", balanceMinor }],
+    uncategorized: 1,
+    transfersToPair: 0,
+    proofsToMatch: 0,
+  };
+  fetch.mockResolvedValueOnce(Response.json({ data }));
+  await expect(
+    Effect.runPromise(extension.operations["otterAccounting:overview"]({ workspace: "one" })),
+  ).resolves.toEqual(data);
+});
+
+it("does not queue a refused entry when the error body times out", async () => {
+  vi.useFakeTimers();
+  try {
+    fetch.mockResolvedValueOnce(
+      Object.assign(new Response(null, { status: 403 }), {
+        json: () => new Promise<never>(() => {}),
+      }),
+    );
+    const result = expect(
+      Effect.runPromise(
+        extension.operations["otterAccounting:addEntry"]({
+          workspace: "one",
+          input: {
+            accountId: "cash",
+            bookedOn: "2026-03-03",
+            amountMinor: 123,
+            description: "Lunch",
+            key: "lunch123",
+          },
+        }),
+      ),
+    ).rejects.toThrow("Otter Accounting answered 403.");
+    await vi.advanceTimersByTimeAsync(60_001);
+    await result;
+    expect(files.write).not.toHaveBeenCalled();
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});

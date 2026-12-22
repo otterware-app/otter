@@ -82,7 +82,6 @@ export class CodexAppServer {
 
   private constructor(child: ChildProcessWithoutNullStreams) {
     this.child = child;
-    child.once("exit", (code) => this.disconnected(code));
     child.on("error", (error) => this.disconnected(null, error));
     child.stdin.on("error", (error) => {
       this.disconnected(null, error);
@@ -125,11 +124,13 @@ export class CodexAppServer {
       ),
     );
     const server = new CodexAppServer(child);
-    yield* lines(child.stdout).pipe(
+    const stdout = yield* lines(child.stdout).pipe(
       Stream.runForEach((line) => evaluate(() => server.dispatch(line))),
       Effect.catch((error) => Effect.sync(() => server.disconnected(null, error))),
       Effect.forkScoped({ startImmediately: true }),
     );
+    // The process may exit before the stream has dispatched its last reply.
+    child.once("exit", (code) => stdout.addObserver(() => server.disconnected(code)));
     yield* lines(child.stderr).pipe(
       Stream.runForEach((line) =>
         Effect.sync(() => {

@@ -56,9 +56,11 @@ const request = Effect.fnUntraced(function* <T>(
   const token = options.token ?? (yield* todoistAccessToken(undefined, owner));
   yield* assertConnection(owner);
   if (!token) return yield* Effect.fail(new Error("Connect Todoist in Settings → Accounts first."));
+  let readingBody = false;
   const ask = Effect.fnUntraced(
     function* (token: string) {
-      const response = yield* attempt((signal) =>
+      const signal = yield* Effect.abortSignal;
+      const response = yield* attempt(() =>
         fetch(`${API}${path}`, {
           method: options.form === undefined ? "GET" : "POST",
           headers: {
@@ -75,6 +77,7 @@ const request = Effect.fnUntraced(function* <T>(
       ).pipe(Effect.mapError(unreachable));
       yield* assertConnection(owner);
       if (!response.ok) return { status: response.status };
+      readingBody = true;
       const body =
         response.status === 204
           ? ""
@@ -85,7 +88,11 @@ const request = Effect.fnUntraced(function* <T>(
       );
       return { value };
     },
-    Effect.timeoutOrElse({ duration: 20_000, orElse: () => Effect.fail(unreachable()) }),
+    Effect.scoped,
+    Effect.timeoutOrElse({
+      duration: 20_000,
+      orElse: () => Effect.fail(readingBody ? unreadable() : unreachable()),
+    }),
   );
   let response = yield* ask(token);
   if (response.status === 401 && !options.token) {

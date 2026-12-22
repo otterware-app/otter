@@ -436,3 +436,24 @@ it("aborts an unanswered task write at its deadline without replaying it", async
     vi.useRealTimers();
   }
 });
+
+it("reports a stalled response body as unreadable without repeating the command", async () => {
+  await connect();
+  vi.useFakeTimers();
+  try {
+    fetchMock.mockResolvedValueOnce(
+      Object.assign(success(), {
+        text: () => new Promise<string>(() => {}),
+      }),
+    );
+    const failed = expect(Effect.runPromise(completeTodoistTask("one", requestId))).rejects.toThrow(
+      "unreadable response",
+    );
+    await vi.advanceTimersByTimeAsync(20_001);
+    await failed;
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});

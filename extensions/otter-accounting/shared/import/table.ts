@@ -83,21 +83,24 @@ function cellText(value: unknown): string {
 /** A workbook's sheets as rows of text, first sheet first. Dates become YYYY-MM-DD, numbers plain decimals with "." (never scientific notation or locale formatting). */
 export function readWorkbook(bytes: Uint8Array): Promise<{ name: string; rows: string[][] }[]> {
   return Effect.runPromise(
-    Effect.tryPromise(() => import("@e965/xlsx")).pipe(
+    Effect.tryPromise({ try: () => import("@e965/xlsx"), catch: (error) => error }).pipe(
       Effect.flatMap((XLSX) =>
-        Effect.try(() => {
-          const book = XLSX.read(bytes, { type: "array", cellDates: true });
-          return book.SheetNames.map((name) => ({
-            name,
-            rows: XLSX.utils
-              .sheet_to_json<unknown[]>(book.Sheets[name]!, {
-                header: 1,
-                defval: "",
-                blankrows: false,
-                raw: true,
-              })
-              .map((row) => row.map(cellText)),
-          }));
+        Effect.try({
+          try: () => {
+            const book = XLSX.read(bytes, { type: "array", cellDates: true });
+            return book.SheetNames.map((name) => ({
+              name,
+              rows: XLSX.utils
+                .sheet_to_json<unknown[]>(book.Sheets[name]!, {
+                  header: 1,
+                  defval: "",
+                  blankrows: false,
+                  raw: true,
+                })
+                .map((row) => row.map(cellText)),
+            }));
+          },
+          catch: (error) => error,
         }),
       ),
     ),

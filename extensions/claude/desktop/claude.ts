@@ -190,6 +190,7 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
             steers: 0,
             settle: null,
             finish: () => {
+              if (session.turn?.requestId === requestId) session.turn = null;
               Deferred.doneUnsafe(finished, Effect.void);
             },
           };

@@ -69,6 +69,12 @@ describe("readDelimited", () => {
 });
 
 describe("readWorkbook", () => {
+  it("preserves the workbook reader's explanation for a truncated file", async () => {
+    await expect(readWorkbook(new Uint8Array([80, 75, 3, 4, 0, 0]))).rejects.toThrow(
+      "Unsupported ZIP file",
+    );
+  });
+
   it("reads dates as days and numbers as plain decimals", async () => {
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(

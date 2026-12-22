@@ -241,3 +241,17 @@ it("drops a pending token exchange at an account switch", async () => {
   expect(await Effect.runPromise(todoistAccessToken())).toBe("another");
   expect([...secrets.values()].some((value) => value.includes("stale"))).toBe(false);
 });
+
+it("uses a still-valid stored token when the original exchange returned a null refresh token", async () => {
+  secrets.set(
+    "todoist-oauth",
+    JSON.stringify({
+      clientId: "client",
+      accessToken: "access",
+      refreshToken: null,
+      expiresAt: Date.now() + 3600_000,
+    }),
+  );
+  expect(await Effect.runPromise(todoistAccessToken())).toBe("access");
+  expect(fetchMock).not.toHaveBeenCalled();
+});

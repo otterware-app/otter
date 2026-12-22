@@ -235,10 +235,10 @@ export function createCodex(): ChatProvider<CodexSettings> {
             return emit({ requestId, type: "error", message });
           }
           const session = opened.success;
+          let interrupted = false;
           yield* Effect.addFinalizer((exit) =>
             Effect.sync(() => {
               turnsByRequest.delete(requestId);
-              const interrupted = session.turn?.cancelRequested;
               if (session.turn?.requestId === requestId) session.turn = null;
               if (interrupted || exit._tag === "Failure") stopSession(sessions, session);
               else armIdle(sessions, session);
@@ -259,6 +259,10 @@ export function createCodex(): ChatProvider<CodexSettings> {
             error: null,
             approvals: new Map(),
             finish: () => {
+              if (session.turn?.requestId === requestId) {
+                interrupted = session.turn.cancelRequested;
+                session.turn = null;
+              }
               Deferred.doneUnsafe(finished, Effect.void);
             },
           };

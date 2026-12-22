@@ -48,6 +48,12 @@ const success = <T>(data: z.ZodType<T>) => z.object({ data });
 const changed = <T>(data: z.ZodType<T>) => z.object({ data, batch: z.string().nullable() });
 const changedEntry = changed(api.entrySchema);
 const refusal = z.object({ error: z.object({ message: z.string() }) });
+const refused = (status: number, body?: unknown) =>
+  new Error(
+    status === 401
+      ? "Otter Accounting didn't accept your Otter account. Try again."
+      : (refusal.safeParse(body).data?.error.message ?? `Otter Accounting answered ${status}.`),
+  );
 const signedOut = () => Effect.fail(new Error(SIGN_IN));
 
 const state = backendCache(() => ({
@@ -80,8 +86,10 @@ const call = Effect.fnUntraced(function* <T>(
   const auth = renewed ?? (yield* host.credentials.get());
   const current = () => host === state() && auth.user === user && getOtterUser()?.id === user;
   if (!current()) return yield* signedOut();
+  let received: Response | undefined;
   const exchange = Effect.gen(function* () {
-    const response = yield* attempt((signal) =>
+    const signal = yield* Effect.abortSignal;
+    const response = yield* attempt(() =>
       fetch(`${DEFAULT_API_URL}${path}`, {
         ...init,
         headers: {
@@ -94,6 +102,7 @@ const call = Effect.fnUntraced(function* <T>(
         signal,
       }),
     ).pipe(Effect.mapError(() => (current() ? offline() : new Error(SIGN_IN))));
+    received = response;
     if (!current() || (response.status === 401 && !renewed)) {
       if (response.body) yield* attempt(() => response.body!.cancel());
       if (!current()) return yield* signedOut();
@@ -102,16 +111,7 @@ const call = Effect.fnUntraced(function* <T>(
     if (!response.ok) {
       const body = yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null));
       if (!current()) return yield* signedOut();
-      if (response.status === 401)
-        return yield* Effect.fail(
-          new Error("Otter Accounting didn't accept your Otter account. Try again."),
-        );
-      return yield* Effect.fail(
-        new Error(
-          refusal.safeParse(body).data?.error.message ??
-            `Otter Accounting answered ${response.status}.`,
-        ),
-      );
+      return yield* Effect.fail(refused(response.status, body));
     }
     const value = yield* decode(response);
     if (!current()) return yield* signedOut();
@@ -119,9 +119,18 @@ const call = Effect.fnUntraced(function* <T>(
     return { renew: false as const, value };
   });
   const result = yield* exchange.pipe(
+    Effect.scoped,
     Effect.timeoutOrElse({
       duration: 60_000,
-      orElse: () => Effect.fail(current() ? offline() : new Error(SIGN_IN)),
+      orElse: () => {
+        if (!current()) return signedOut();
+        if (!received) return Effect.fail(offline());
+        return Effect.fail(
+          received.ok
+            ? new DOMException("The operation was aborted due to timeout", "TimeoutError")
+            : refused(received.status),
+        );
+      },
     }),
   );
   if (!result.renew) return result.value;
@@ -183,11 +192,37 @@ const records = <T>(item: z.ZodType<T>) =>
       return parsed.success ? [parsed.data] : [];
     }),
   );
+// Ledger sums can exceed the limit for an individual entry.
+const sum = z.number().int();
+const account = api.accountSchema.extend({ balanceMinor: sum });
+const balances = z.array(z.object({ currency: api.currencySchema, balanceMinor: sum }));
+const tab = api.tabSchema.extend({ balances });
+const forecastAnswer = api.forecastSchema.extend({
+  expected: api.expectedSchema.extend({ balanceMinor: sum }).array(),
+  accounts: api.accountForecastSchema
+    .extend({
+      balanceMinor: sum,
+      lowestMinor: sum,
+      leftMinor: sum.nullable(),
+    })
+    .array(),
+  month: api.monthExpectedSchema
+    .extend({
+      seenInMinor: sum,
+      seenOutMinor: sum,
+      expectedInMinor: sum,
+      expectedOutMinor: sum,
+    })
+    .array(),
+});
 const lists = {
   workspaces: success(records(api.workspaceSchema.loose())),
   categories: success(records(api.categorySchema.loose())),
-  overview: success(api.overviewSchema.extend({ accounts: records(api.accountSchema.loose()) })),
-  entries: api.entryListSchema.extend({ data: records(api.entrySchema.loose()) }),
+  overview: success(api.overviewSchema.extend({ accounts: records(account.loose()), balances })),
+  entries: api.entryListSchema.extend({
+    data: records(api.entrySchema.loose()),
+    totals: api.currencyTotalSchema.extend({ inMinor: sum, outMinor: sum }).array(),
+  }),
 };
 export type Kept = keyof typeof PATHS;
 
@@ -229,9 +264,9 @@ export const history = (workspace: string) =>
   data(read(success(records(api.batchSchema.loose())), within(workspace, "history")));
 
 export const createAccount = (workspace: string, input: unknown) =>
-  change(changed(api.accountSchema), "POST", within(workspace, "accounts"), input);
+  change(changed(account), "POST", within(workspace, "accounts"), input);
 export const updateAccount = (workspace: string, id: string, patch: unknown) =>
-  change(changed(api.accountSchema), "PATCH", within(workspace, `accounts/${id}`), patch);
+  change(changed(account), "PATCH", within(workspace, `accounts/${id}`), patch);
 export const createCategory = (workspace: string, input: unknown) =>
   change(changed(api.categorySchema), "POST", within(workspace, "categories"), input);
 export const updateCategory = (workspace: string, id: string, patch: unknown) =>
@@ -356,15 +391,15 @@ export const matchProofs = (workspace: string, pairs: unknown) =>
 
 /** Money owed between the workspace and someone, each with what its entries add up to. */
 export const tabs = (workspace: string) =>
-  data(read(success(records(api.tabSchema.loose())), within(workspace, "tabs")));
+  data(read(success(records(tab.loose())), within(workspace, "tabs")));
 export const createTab = (workspace: string, input: unknown) =>
-  change(changed(api.tabSchema), "POST", within(workspace, "tabs"), input);
+  change(changed(tab), "POST", within(workspace, "tabs"), input);
 export const updateTab = (workspace: string, id: string, patch: unknown) =>
-  change(changed(api.tabSchema), "PATCH", within(workspace, `tabs/${id}`), patch);
+  change(changed(tab), "PATCH", within(workspace, `tabs/${id}`), patch);
 
 /** What recurs in the ledger, and where it takes each account over the next `days`. */
 export const forecast = (workspace: string, days = 60) =>
-  data(read(success(api.forecastSchema), within(workspace, `forecast?days=${days}`)));
+  data(read(success(forecastAnswer), within(workspace, `forecast?days=${days}`)));
 /** `off`: this series isn't one to expect. */
 export const setRecurring = (workspace: string, id: string, off: boolean) =>
   change(changed(z.null()), "PATCH", within(workspace, `recurring/${id}`), { off });

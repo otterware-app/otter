@@ -109,3 +109,20 @@ it("ends every pending request once when the app-server pipe breaks", async () =
   await close();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("delivers the last split reply before reporting process exit", async () => {
+  const { started, child, reply, close } = launch();
+  await vi.advanceTimersByTimeAsync(0);
+  reply({ id: 1, result: {} });
+  await vi.advanceTimersByTimeAsync(1);
+  const server = await started;
+  const answer = expect(Effect.runPromise(server.request("read"))).resolves.toBe("café");
+  const frame = Buffer.from(JSON.stringify({ id: 2, result: "café" }) + "\n");
+  child.stdout.write(frame.subarray(0, -4));
+  child.stdout.end(frame.subarray(-4));
+  child.emit("exit", 0);
+  await vi.advanceTimersByTimeAsync(1);
+  await answer;
+  expect(server.alive).toBe(false);
+  await close();
+});

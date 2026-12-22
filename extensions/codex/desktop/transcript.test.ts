@@ -190,3 +190,15 @@ it("closes the process after an interrupted turn instead of keeping it idle", as
   expect(events.at(-1)).toMatchObject({ type: "error", message: "cancelled" });
   expect(fixture.killed).toHaveBeenCalledOnce();
 });
+
+it("ends a turn once when another completion arrives before turn/start replies", async () => {
+  const end = { method: "turn/completed", params: { turn: { id: "turn", status: "completed" } } };
+  fixture.codex = [end, end];
+  const events: ChatEvent[] = [];
+  await codexProvider.sendTurn({ requestId: "once", input: "Check" }, settings, (event) =>
+    events.push(event),
+  );
+  expect(events.filter((event) => event.type === "done" || event.type === "error")).toEqual([
+    { requestId: "once", type: "done", responseId: null },
+  ]);
+});

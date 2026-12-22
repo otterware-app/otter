@@ -86,16 +86,15 @@ const abortedBySteer = (turn: ActiveTurn, { terminal_reason }: Message) =>
 
 function handleResult(session: Session, turn: ActiveTurn, result: Message) {
   if (abortedBySteer(turn, result)) return;
+  turn.settle?.interruptUnsafe();
   const succeeded = result.subtype === "success" && !result.is_error;
   if (!succeeded) return failTurn(turn, result);
   if (turn.steers > 0) return finishUnlessSteerIsAnswered(session, turn);
-  turn.settle?.interruptUnsafe();
   completeTurn(turn);
 }
 
 function finishUnlessSteerIsAnswered({ activity }: Session, turn: ActiveTurn) {
   turn.steers -= 1;
-  turn.settle?.interruptUnsafe();
   turn.settle = activity.after(STEER_SETTLE_MS, () => {
     turn.settle = null;
     completeTurn(turn);
