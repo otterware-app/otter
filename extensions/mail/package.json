@@ -60,7 +60,7 @@
     "postal-mime": "^4.0.0",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@otter/mobile": "workspace:*",

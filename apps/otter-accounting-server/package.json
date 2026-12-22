@@ -16,16 +16,16 @@
     "@otter/ledger": "workspace:*",
     "@otter/shared": "workspace:*",
     "effect": "catalog:",
-    "hono": "4.13.9",
-    "zod": "^4.6.5"
+    "hono": "4.13.27",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20260927.1",
+    "@cloudflare/workers-types": "5.20261217.1",
     "@types/node": "catalog:",
     "esbuild": "0.28.1",
-    "miniflare": "5.20260925.0-alpha",
+    "miniflare": "5.20261217.0",
     "typescript": "catalog:",
     "vite-plus": "catalog:",
-    "wrangler": "4.141.0"
+    "wrangler": "4.176.1"
   }
 }

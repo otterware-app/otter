@@ -2870,7 +2870,9 @@ describe("Otter identity provider", () => {
     expect(invalid.headers.get("location")).toContain("/error?");
     const authorization = await authorize(token);
     const code = new URL(authorization.headers.get("location")!).searchParams.get("code")!;
-    expect((await exchange(code, "b".repeat(64))).status).toBe(401);
+    const rejected = await exchange(code, "b".repeat(64));
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toMatchObject({ error: "invalid_grant" });
   });
   it("keeps the legacy deletion response for a null body", async () => {
     const { token } = await signIn("delete-null@example.com");

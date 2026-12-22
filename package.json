@@ -48,7 +48,7 @@
   },
   "devDependencies": {
     "@babel/core": "^7.29.13",
-    "@sentry/cli": "3.8.0",
+    "@sentry/cli": "3.8.4",
     "@types/node": "catalog:",
     "jscpd": "5.4.3",
     "knip": "6.54.0",

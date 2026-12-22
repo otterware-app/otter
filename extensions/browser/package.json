@@ -38,7 +38,7 @@
     "effect": "catalog:",
     "electron-chrome-web-store": "^0.13.0",
     "lucide-react": "^0.542.0",
-    "zod": "^4.6.5",
+    "zod": "^4.6.7",
     "zustand": "catalog:"
   },
   "devDependencies": {

@@ -32,7 +32,7 @@ catalog:
   react-dom: 19.3.0
   react-native: 0.88.1
   react-native-gesture-handler: ~3.3.0
-  react-native-reanimated: 4.8.1
+  react-native-reanimated: 4.7.1
   react-native-safe-area-context: ~5.11.1
   react-native-svg: 15.16.0
   react-native-worklets: 0.14.1
@@ -42,19 +42,8 @@ catalog:
   vite-plus: 0.3.3
   zustand: 5.0.15
 
-minimumReleaseAgeExclude:
-  - "@cloudflare/workerd-darwin-64@1.20260925.1"
-  - "@cloudflare/workerd-darwin-arm64@1.20260925.1"
-  - "@cloudflare/workerd-linux-64@1.20260925.1"
-  - "@cloudflare/workerd-linux-arm64@1.20260925.1"
-  - "@cloudflare/workerd-windows-64@1.20260925.1"
-  - miniflare@5.20260925.0-alpha
-  - workerd@1.20260925.1
-  - wrangler@4.141.0
-  - "@generalpursuit/varys@0.4.0"
-
 patchedDependencies:
-  "@better-auth/oauth-provider@1.7.6": patches/@better-auth__oauth-provider@1.7.6.patch
+  "@better-auth/oauth-provider@1.7.31": patches/@better-auth__oauth-provider@1.7.31.patch
   "@expo/dom-webview@58.0.2": patches/@expo__dom-webview@58.0.2.patch
   "@shopify/flash-list@2.3.2": patches/@shopify__flash-list@2.3.2.patch
   expo-dev-launcher@58.0.21: patches/expo-dev-launcher@58.0.21.patch
