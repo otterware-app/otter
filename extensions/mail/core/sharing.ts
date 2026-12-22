@@ -30,7 +30,7 @@ export const selectedSubject = ({ accountId, messageId }: Selection) =>
     }),
   );
 
-export const selectedMessageLink = (selection: Selection) =>
+export const selectedMessageLink = (selection: Selection): Effect.Effect<string, Error> =>
   selectedSubject(selection).pipe(
     Effect.map(() => {
       const { accountId, messageId } = selection;
