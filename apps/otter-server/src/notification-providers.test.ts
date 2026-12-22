@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { NotificationFailure, type Connection } from "./notification-connections.ts";
 import { gmailCheck } from "./notification-providers.ts";
@@ -6,7 +7,7 @@ import type { Env } from "./env.ts";
 vi.mock("cloudflare:sockets", () => ({ connect: vi.fn() }));
 vi.mock("./notification-connections.ts", async (original) => ({
   ...(await original<typeof import("./notification-connections.ts")>()),
-  accessToken: vi.fn().mockResolvedValue("fake-access"),
+  accessToken: () => Effect.succeed("fake-access"),
 }));
 afterEach(() => vi.unstubAllGlobals());
 
@@ -22,11 +23,13 @@ describe("provider reads", () => {
           new DOMException("The operation was aborted due to timeout", "TimeoutError"),
         ),
     );
-    const check = gmailCheck({} as Env, row, {
-      provider: "gmail",
-      historyId: "100",
-      watchedUntil: Date.now() + 7 * 86_400_000,
-    });
+    const check = Effect.runPromise(
+      gmailCheck({} as Env, row, {
+        provider: "gmail",
+        historyId: "100",
+        watchedUntil: Date.now() + 7 * 86_400_000,
+      }),
+    );
     await expect(check).rejects.toBeInstanceOf(NotificationFailure);
     await expect(check).rejects.toMatchObject({
       reauthorize: false,

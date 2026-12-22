@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { Env } from "./env.ts";
 import type { MailCursor } from "./incoming.ts";
@@ -11,11 +12,11 @@ vi.mock("@sentry/cloudflare", () => ({
 }));
 vi.mock("./outlook.ts", () => ({
   notificationUrl: () => "https://relay.test/push/outlook",
-  clientState: async () => "state",
+  clientState: () => Effect.succeed("state"),
 }));
 vi.mock("./notification-connections.ts", async (original) => ({
   ...(await original<typeof import("./notification-connections.ts")>()),
-  accessToken: vi.fn().mockResolvedValue("fake-access"),
+  accessToken: () => Effect.succeed("fake-access"),
 }));
 
 const NOW = Date.parse("2026-01-10T00:00:00.000Z");
@@ -59,7 +60,7 @@ describe("a Gmail check", () => {
     answer((call) =>
       call === "GET /profile" ? { historyId: 7 } : { historyId: "9", expiration: String(LATER) },
     );
-    expect(await gmailCheck(env, row)).toEqual({
+    expect(await Effect.runPromise(gmailCheck(env, row))).toEqual({
       cursor: { provider: "gmail", historyId: "7", watchedUntil: LATER },
       messages: [],
     });
@@ -69,7 +70,9 @@ describe("a Gmail check", () => {
 
   it("starts over from another provider's cursor", async () => {
     answer((call) => (call === "GET /profile" ? { historyId: 7 } : { expiration: LATER }));
-    const result = await gmailCheck(env, row, { provider: "imap", watchedUntil: LATER });
+    const result = await Effect.runPromise(
+      gmailCheck(env, row, { provider: "imap", watchedUntil: LATER }),
+    );
     expect(result.cursor).toEqual({ provider: "gmail", historyId: "7", watchedUntil: LATER });
   });
 
@@ -91,7 +94,7 @@ describe("a Gmail check", () => {
       const id = call.split("/").at(-1)!;
       return labels[id] ? { id, labelIds: labels[id] } : 404;
     });
-    expect(await gmailCheck(env, row, cursor)).toEqual({
+    expect(await Effect.runPromise(gmailCheck(env, row, cursor))).toEqual({
       cursor: { ...cursor, historyId: "120" },
       messages: [
         { messageId: "a1", inbox: true },
@@ -108,7 +111,7 @@ describe("a Gmail check", () => {
 
   it("starts from now when the history is too old to walk", async () => {
     answer((call) => (call === "GET /history" ? 404 : { historyId: 500 }));
-    expect(await gmailCheck(env, row, cursor, [{ id: "a", at: NOW }])).toEqual({
+    expect(await Effect.runPromise(gmailCheck(env, row, cursor, [{ id: "a", at: NOW }]))).toEqual({
       cursor: { ...cursor, historyId: "500" },
       messages: [],
     });
@@ -116,7 +119,9 @@ describe("a Gmail check", () => {
 
   it("fails for now when there are more than five pages", async () => {
     answer(() => ({ historyId: "1", nextPageToken: "more" }));
-    await expect(gmailCheck(env, row, cursor)).rejects.toBeInstanceOf(NotificationFailure);
+    await expect(Effect.runPromise(gmailCheck(env, row, cursor))).rejects.toBeInstanceOf(
+      NotificationFailure,
+    );
     expect(calls()).toHaveLength(5);
   });
 
@@ -129,7 +134,7 @@ describe("a Gmail check", () => {
       if (call.endsWith("/trashed")) return { labelIds: ["UNREAD", "TRASH"] };
       return { labelIds: call.endsWith("/unread") ? ["UNREAD"] : [] };
     });
-    const { cleared } = await gmailCheck(env, row, cursor, alerted);
+    const { cleared } = await Effect.runPromise(gmailCheck(env, row, cursor, alerted));
     expect(cleared!.sort()).toEqual(["gone", "read", "trashed"]);
     expect(requests[1]!.query).toMatchObject({ labelIds: "UNREAD" });
   });
@@ -160,7 +165,7 @@ describe("an Outlook check", () => {
 
   it("starts from now, subscribing, for a mailbox never checked", async () => {
     answer(() => ({ id: "made" }));
-    expect(await outlookCheck(env, row)).toEqual({
+    expect(await Effect.runPromise(outlookCheck(env, row))).toEqual({
       cursor: {
         ...watched,
         since: new Date(NOW).toISOString(),
@@ -203,7 +208,7 @@ describe("an Outlook check", () => {
   ])("%s", async (_, was, reply, expected, subscriptionId) => {
     answer((call) => folder(call) || (call === "GET /me/messages" ? {} : reply(call)));
     const previous = { ...cursor, watchedUntil: NOW, ...was };
-    const result = await outlookCheck(env, row, previous);
+    const result = await Effect.runPromise(outlookCheck(env, row, previous));
     expect(calls().slice(0, expected.length)).toEqual(expected);
     expect(result.cursor).toEqual({ ...watched, subscriptionId });
   });
@@ -224,7 +229,7 @@ describe("an Outlook check", () => {
         "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?page=2",
       };
     });
-    expect(await outlookCheck(env, row, cursor)).toEqual({
+    expect(await Effect.runPromise(outlookCheck(env, row, cursor))).toEqual({
       cursor: { ...cursor, since: late, seen: ["old", "a", "read", "draft", "junk", "b"] },
       messages: [
         { messageId: "a", inbox: true },
@@ -238,7 +243,9 @@ describe("an Outlook check", () => {
     "never sends the token to %s",
     async (next) => {
       answer((call) => folder(call) || { value: [], "@odata.nextLink": next });
-      await expect(outlookCheck(env, row, cursor)).rejects.toBeInstanceOf(NotificationFailure);
+      await expect(Effect.runPromise(outlookCheck(env, row, cursor))).rejects.toBeInstanceOf(
+        NotificationFailure,
+      );
       expect(calls().filter((call) => call === "GET /me/messages")).toHaveLength(1);
     },
   );
@@ -246,7 +253,9 @@ describe("an Outlook check", () => {
   it("fails for now when there are more than five pages", async () => {
     const next = "https://graph.microsoft.com/v1.0/me/messages?page=2";
     answer((call) => folder(call) || { value: [], "@odata.nextLink": next });
-    await expect(outlookCheck(env, row, cursor)).rejects.toBeInstanceOf(NotificationFailure);
+    await expect(Effect.runPromise(outlookCheck(env, row, cursor))).rejects.toBeInstanceOf(
+      NotificationFailure,
+    );
     expect(calls().filter((call) => call === "GET /me/messages")).toHaveLength(5);
   });
 
@@ -264,7 +273,7 @@ describe("an Outlook check", () => {
       if (id === "gone") return 404;
       return message(id, id === "junked" ? { parentFolderId: "junkemail" } : {});
     });
-    const { cleared } = await outlookCheck(env, row, cursor, alerted);
+    const { cleared } = await Effect.runPromise(outlookCheck(env, row, cursor, alerted));
     expect(cleared!.sort()).toEqual(["gone", "junked"]);
   });
 });

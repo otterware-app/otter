@@ -1,7 +1,25 @@
+import * as Effect from "effect/Effect";
+import * as Data from "effect/Data";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+
 import { type MiddlewareHandler } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { type Env, type App } from "./env.ts";
+
+export class Refused extends Data.TaggedError("Refused")<{
+  status: ContentfulStatusCode;
+  message?: string;
+}> {}
+export function respond<A>(work: Effect.Effect<A, Error | Refused>) {
+  return Effect.runPromise(
+    work.pipe(
+      Effect.catchTag("Refused", ({ status, message }) =>
+        Effect.fail(new HTTPException(status, { message })),
+      ),
+    ),
+  );
+}
 
 export const hub = (env: Env, userId: string) => env.USER_HUB.get(env.USER_HUB.idFromName(userId));
 
@@ -22,9 +40,9 @@ export const mailbox = z
   .pipe(z.email());
 
 /** Everywhere but the demo's local relay, these routes don't exist. */
-export const demoOnly: MiddlewareHandler<App> = async (c, next) => {
+export const demoOnly: MiddlewareHandler<App> = (c, next) => {
   if (c.env.DEV_DEMO !== "true") throw new HTTPException(404, { message: "Not found." });
-  await next();
+  return next();
 };
 
 export const mailServer = z.object({

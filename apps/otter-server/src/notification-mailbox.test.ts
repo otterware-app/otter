@@ -1,3 +1,5 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { NotificationMailbox } from "./notification-mailbox.ts";
 import { NotificationFailure } from "./notification-connections.ts";
@@ -22,10 +24,12 @@ vi.mock("cloudflare:sockets", () => ({ connect: vi.fn() }));
 vi.mock("./log.ts", () => ({ log: vi.fn() }));
 vi.mock("./notification-connections.ts", async (original) => ({
   ...(await original<typeof import("./notification-connections.ts")>()),
-  connection: fixture.connection,
+  connection: (...args: unknown[]) => attempt(() => fixture.connection(...args)),
 }));
-vi.mock("./notification-providers.ts", () => ({ gmailCheck: fixture.read }));
-vi.mock("./push.ts", () => ({ devices: async () => [{ notification_mode: "all" }] }));
+vi.mock("./notification-providers.ts", () => ({
+  gmailCheck: (...args: unknown[]) => attempt(() => fixture.read(...args)),
+}));
+vi.mock("./push.ts", () => ({ devices: () => Effect.succeed([{ notification_mode: "all" }]) }));
 
 const email = "mail@example.com";
 const row = { user_id: "owner", email, provider: "gmail", generation: "first", status: "ready" };

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { Env } from "./env.ts";
 import { imapCheck, imapEligible } from "./imap-incoming.ts";
@@ -15,7 +16,8 @@ vi.mock("cloudflare:sockets", () => ({ connect: vi.fn() }));
 vi.mock("@otter/extension-mail/imap", () => ({ connectImap: fixture.open }));
 vi.mock("./notification-connections.ts", async (original) => ({
   ...(await original<typeof import("./notification-connections.ts")>()),
-  credential: async () => ({ provider: "imap", settings: fixture.settings, password: "test" }),
+  credential: () =>
+    Effect.succeed({ provider: "imap", settings: fixture.settings, password: "test" }),
 }));
 
 function envFor(settings = fixture.settings) {
@@ -43,7 +45,7 @@ afterEach(() => vi.useRealTimers());
 
 it("ends IDLE and closes the socket on a quiet mailbox", async () => {
   const session = client();
-  const result = imapCheck(envFor(), row, undefined, false, true);
+  const result = Effect.runPromise(imapCheck(envFor(), row, undefined, false, true));
   await vi.advanceTimersByTimeAsync(20_001);
   await expect(result).resolves.toMatchObject({ messages: [] });
   expect(session.select).toHaveBeenCalledTimes(3);
@@ -56,7 +58,9 @@ it("stops a pending IDLE read when the account disconnects", async () => {
   const session = client();
   const lifetime = new AbortController();
   const result = expect(
-    imapCheck(envFor(), row, undefined, false, true, lifetime.signal),
+    Effect.runPromise(imapCheck(envFor(), row, undefined, false, true), {
+      signal: lifetime.signal,
+    }),
   ).rejects.toBeDefined();
   await vi.advanceTimersByTimeAsync(1);
   expect(session.idle).toHaveBeenCalledOnce();
@@ -71,7 +75,9 @@ it("stops a pending IDLE read when the account disconnects", async () => {
 it("closes a stuck connection and marks the check retryable", async () => {
   const session = client();
   session.list.mockReturnValueOnce(new Promise(() => {}));
-  const result = expect(imapCheck(envFor(), row, undefined, false, false)).rejects.toMatchObject({
+  const result = expect(
+    Effect.runPromise(imapCheck(envFor(), row, undefined, false, false)),
+  ).rejects.toMatchObject({
     reauthorize: false,
   });
   await vi.advanceTimersByTimeAsync(15_001);
@@ -82,6 +88,6 @@ it("closes a stuck connection and marks the check retryable", async () => {
 it("skips a final eligibility read if the linked account has changed", async () => {
   const env = envFor({ ...fixture.settings, username: "different" });
   const message = { messageId: "1", folder: "INBOX", uidValidity: 100, inbox: true };
-  expect(await imapEligible(env, row, message, "inbox")).toBe(false);
+  expect(await Effect.runPromise(imapEligible(env, row, message, "inbox"))).toBe(false);
   expect(fixture.open).not.toHaveBeenCalled();
 });

@@ -1,3 +1,7 @@
+import { z } from "zod";
+import * as ResultValue from "effect/Result";
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import * as Sentry from "@sentry/cloudflare";
 import { importPKCS8, SignJWT } from "jose";
 import type {
@@ -12,27 +16,30 @@ import type { Env } from "./env.ts";
 import { log } from "./log.ts";
 import type { PushDevice } from "./push.ts";
 
-let cached: { key: string; token: Promise<string>; issuedAt: number } | undefined;
+let cached: { key: string; token: string; issuedAt: number } | undefined;
 
 /** Cached for 50 minutes: APNs rejects overly frequent provider-token rotation. */
-async function authorization(env: Env): Promise<string> {
+const authorization = Effect.fnUntraced(function* (env: Env) {
   const key = `${env.APNS_KEY_ID}:${env.APNS_TEAM_ID}:${env.APNS_PRIVATE_KEY}`;
   const now = Math.floor(Date.now() / 1000);
-  if (!cached || cached.key !== key || now - cached.issuedAt >= 3000) {
-    const token = importPKCS8(env.APNS_PRIVATE_KEY!, "ES256").then((privateKey) =>
-      new SignJWT({})
-        .setProtectedHeader({ alg: "ES256", kid: env.APNS_KEY_ID! })
-        .setIssuer(env.APNS_TEAM_ID!)
-        .setIssuedAt(now)
-        .sign(privateKey),
-    );
-    cached = { key, token, issuedAt: now };
-    token.catch(() => {
-      if (cached?.token === token) cached = undefined;
-    });
-  }
-  return cached.token;
-}
+  const current = () =>
+    cached?.key === key && now - cached.issuedAt < 3000 ? cached.token : undefined;
+  const existing = current();
+  if (existing) return existing;
+  const privateKey = yield* attempt(() => importPKCS8(env.APNS_PRIVATE_KEY!, "ES256"));
+  const token = yield* attempt(() =>
+    new SignJWT({})
+      .setProtectedHeader({ alg: "ES256", kid: env.APNS_KEY_ID! })
+      .setIssuer(env.APNS_TEAM_ID!)
+      .setIssuedAt(now)
+      .sign(privateKey),
+  );
+  // Concurrent requests may sign independently, but must send the same completed token.
+  const signed = current();
+  if (signed) return signed;
+  cached = { key, token, issuedAt: now };
+  return token;
+});
 
 export function configured(env: Env): boolean {
   return Boolean(env.APNS_KEY_ID && env.APNS_TEAM_ID && env.APNS_PRIVATE_KEY);
@@ -78,7 +85,7 @@ export function send(
   device: PushDevice,
   metadata: MailPushMetadata | NewMailPushMetadata,
   transport: typeof fetch = fetch,
-): Promise<Result> {
+): Effect.Effect<Result, Error> {
   return post(env, device, `${metadata.userId}:${metadata.email}`, payload(metadata), transport);
 }
 
@@ -146,7 +153,7 @@ export function sendAgent(
   userId: string,
   pointer: AgentPointer,
   transport: typeof fetch = fetch,
-): Promise<Result> {
+): Effect.Effect<Result, Error> {
   const collapse = `${userId}:${pointer.sessionKey ?? pointer.agentId}`;
   const priority = pointer.kind === "finished" ? "5" : "10";
   return post(env, device, collapse, agentPayload(userId, pointer), transport, priority);
@@ -159,7 +166,7 @@ export function clearAgent(
   userId: string,
   sessionKey: string,
   transport: typeof fetch = fetch,
-): Promise<Result> {
+): Effect.Effect<Result, Error> {
   const body = {
     aps: { "content-available": 1 },
     otter: { version: 1, kind: "agent-clear", userId, sessionKey } satisfies AgentClearPushMetadata,
@@ -179,7 +186,7 @@ export function clearMail(
   email: string,
   messageIds: string[],
   transport: typeof fetch = fetch,
-): Promise<Result> {
+): Effect.Effect<Result, Error> {
   const body = (ids: string[]) => ({
     aps: { "content-available": 1 },
     otter: {
@@ -205,7 +212,7 @@ export function clearMail(
   );
 }
 
-async function post(
+const post = Effect.fnUntraced(function* (
   env: Env,
   device: PushDevice,
   collapseKey: string,
@@ -214,11 +221,13 @@ async function post(
   priority: "5" | "10" = "10",
   type: "alert" | "background" = "alert",
   expiration = "0", // Don't queue stale alerts across sign-out/offline periods.
-): Promise<Result> {
+): Effect.fn.Return<Result, Error> {
   const host =
     device.environment === "sandbox" ? "api.sandbox.push.apple.com" : "api.push.apple.com";
   const origin = env.APNS_TEST_ORIGIN ?? `https://${host}`;
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(collapseKey));
+  const digest = yield* attempt(() =>
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(collapseKey)),
+  );
   const collapse = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join(
     "",
   );
@@ -229,24 +238,30 @@ async function post(
     type,
   };
   // Errors and retries are handled by the durable alarm, never logged with tokens/payloads.
-  let response: Response;
-  try {
-    response = await transport(`${origin}/3/device/${device.token}`, {
-      method: "POST",
-      redirect: "manual",
-      headers: {
-        authorization: `bearer ${await authorization(env)}`,
-        "apns-topic": device.topic,
-        "apns-push-type": type,
-        "apns-priority": priority,
-        "apns-expiration": expiration,
-        "apns-collapse-id": collapse,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(8000),
-    });
-  } catch (error) {
+  const sent = yield* Effect.result(
+    Effect.gen(function* () {
+      const token = yield* authorization(env);
+      return yield* attempt((signal) =>
+        transport(`${origin}/3/device/${device.token}`, {
+          method: "POST",
+          redirect: "manual",
+          headers: {
+            authorization: `bearer ${token}`,
+            "apns-topic": device.topic,
+            "apns-push-type": type,
+            "apns-priority": priority,
+            "apns-expiration": expiration,
+            "apns-collapse-id": collapse,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+          signal,
+        }),
+      ).pipe(Effect.timeout(8000));
+    }),
+  );
+  if (ResultValue.isFailure(sent)) {
+    const error = sent.failure;
     const timeout = error instanceof Error && error.name === "TimeoutError";
     log(
       "apns.failed",
@@ -256,14 +271,19 @@ async function post(
     if (!timeout) Sentry.captureException(error, { tags: { provider: "apns" } });
     return "retry";
   }
+  const response = sent.success;
   if (response.status === 200) {
     log("apns.sent", fields);
     return "sent";
   }
-  const error = (await response.json().catch(() => null)) as {
-    reason?: string;
-    timestamp?: number;
-  } | null;
+  const value = yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null));
+  const error =
+    z
+      .object({
+        reason: z.string().optional().catch(undefined),
+        timestamp: z.number().optional().catch(undefined),
+      })
+      .safeParse(value).data ?? null;
   const result = outcome(response.status, error, device);
   const failed = { ...fields, status: response.status, reason: error?.reason, result };
   log("apns.failed", failed, "warn");
@@ -273,7 +293,7 @@ async function post(
       user: { id: device.user_id },
     });
   return result;
-}
+});
 
 /** What a refusal means: "invalid" (the token is gone, as when the app is deleted) is expected. */
 function outcome(

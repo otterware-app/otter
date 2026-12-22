@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -77,66 +78,80 @@ describe("push routing store", () => {
   it("rejects another user's unlinked mailbox without writing a device", async () => {
     for (const email of ["stranger@example.com"]) {
       await expect(
-        register(env, session, { ...registration, mailboxes: [email] }),
+        Effect.runPromise(register(env, session, { ...registration, mailboxes: [email] })),
       ).rejects.toMatchObject({ status: 403 });
     }
     expect(db.prepare("SELECT * FROM push_devices").all()).toHaveLength(0);
   });
 
   it("registers linked IMAP mailboxes with the same session isolation", async () => {
-    await register(env, session, { ...registration, mailboxes: ["imap@example.com"] });
-    expect(await devices(env, "owner", "imap@example.com", {})).toHaveLength(1);
-    expect(await devices(env, "another-user", "imap@example.com", {})).toHaveLength(0);
+    await Effect.runPromise(
+      register(env, session, { ...registration, mailboxes: ["imap@example.com"] }),
+    );
+    expect(await Effect.runPromise(devices(env, "owner", "imap@example.com", {}))).toHaveLength(1);
+    expect(
+      await Effect.runPromise(devices(env, "another-user", "imap@example.com", {})),
+    ).toHaveLength(0);
   });
 
   it("rechecks access and notification mode at delivery, and cascades unlink", async () => {
-    await register(env, session, registration);
-    expect(await devices(env, "owner", "me@example.com", {})).toHaveLength(1);
-    expect(await devices(env, "another-user", "me@example.com", {})).toHaveLength(0);
-    expect(await devices(env, "owner", "me@example.com", { mail: "off" })).toHaveLength(0);
+    await Effect.runPromise(register(env, session, registration));
+    expect(await Effect.runPromise(devices(env, "owner", "me@example.com", {}))).toHaveLength(1);
+    expect(
+      await Effect.runPromise(devices(env, "another-user", "me@example.com", {})),
+    ).toHaveLength(0);
+    expect(
+      await Effect.runPromise(devices(env, "owner", "me@example.com", { mail: "off" })),
+    ).toHaveLength(0);
     db.exec("DELETE FROM linked_accounts WHERE email='me@example.com'");
-    expect(await devices(env, "owner", "me@example.com", {})).toHaveLength(0);
+    expect(await Effect.runPromise(devices(env, "owner", "me@example.com", {}))).toHaveLength(0);
     expect(db.prepare("SELECT * FROM push_mailboxes").all()).toHaveLength(0);
   });
 
   it("a revoked session cannot register after its earlier auth check, including central all-session revocation", async () => {
-    await register(env, session, registration);
-    await remove(env, "owner", session.id, true);
-    await expect(register(env, session, registration)).rejects.toMatchObject({ status: 401 });
-    expect(await devices(env, "owner", "me@example.com", {})).toHaveLength(0);
-    await remove(env, "owner", undefined, true);
+    await Effect.runPromise(register(env, session, registration));
+    await Effect.runPromise(remove(env, "owner", session.id, true));
+    await expect(Effect.runPromise(register(env, session, registration))).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(await Effect.runPromise(devices(env, "owner", "me@example.com", {}))).toHaveLength(0);
+    await Effect.runPromise(remove(env, "owner", undefined, true));
     await expect(
-      register(env, { ...session, id: "unregistered-in-flight" }, registration),
+      Effect.runPromise(register(env, { ...session, id: "unregistered-in-flight" }, registration)),
     ).rejects.toMatchObject({ status: 401 });
-    await register(
-      env,
-      { ...session, id: "new-sign-in", createdAt: Date.now() + 100 },
-      registration,
+    await Effect.runPromise(
+      register(env, { ...session, id: "new-sign-in", createdAt: Date.now() + 100 }, registration),
     );
-    expect(await devices(env, "owner", "me@example.com", {})).toHaveLength(1);
+    expect(await Effect.runPromise(devices(env, "owner", "me@example.com", {}))).toHaveLength(1);
   });
 
   it("carries the more restrictive account/device filter without reading any mail", async () => {
-    await register(env, session, { ...registration, mode: "all" });
-    expect((await devices(env, "owner", "me@example.com", {}))[0]?.notification_mode).toBe("all");
+    await Effect.runPromise(register(env, session, { ...registration, mode: "all" }));
     expect(
-      (await devices(env, "owner", "me@example.com", { mail: "inbox" }))[0]?.notification_mode,
-    ).toBe("inbox");
-    await register(env, session, registration);
+      (await Effect.runPromise(devices(env, "owner", "me@example.com", {})))[0]?.notification_mode,
+    ).toBe("all");
     expect(
-      (await devices(env, "owner", "me@example.com", { mail: "all" }))[0]?.notification_mode,
+      (await Effect.runPromise(devices(env, "owner", "me@example.com", { mail: "inbox" })))[0]
+        ?.notification_mode,
     ).toBe("inbox");
-    expect(await devices(env, "owner", "me@example.com", { mail: "off" })).toHaveLength(0);
+    await Effect.runPromise(register(env, session, registration));
+    expect(
+      (await Effect.runPromise(devices(env, "owner", "me@example.com", { mail: "all" })))[0]
+        ?.notification_mode,
+    ).toBe("inbox");
+    expect(
+      await Effect.runPromise(devices(env, "owner", "me@example.com", { mail: "off" })),
+    ).toHaveLength(0);
   });
 
   it("doesn't retain expired sessions or let invalid-token cleanup delete a newer rotation", async () => {
-    await register(env, session, registration);
-    const [old] = await devices(env, "owner", "me@example.com", {});
-    await register(env, session, { ...registration, token: "b".repeat(64) });
-    await invalidate(env, old!);
-    expect(await devices(env, "owner", "me@example.com", {})).toHaveLength(1);
-    await register(env, { ...session, expiresAt: 0 }, registration);
-    expect(await devices(env, "owner", "me@example.com", {})).toHaveLength(0);
+    await Effect.runPromise(register(env, session, registration));
+    const [old] = await Effect.runPromise(devices(env, "owner", "me@example.com", {}));
+    await Effect.runPromise(register(env, session, { ...registration, token: "b".repeat(64) }));
+    await Effect.runPromise(invalidate(env, old!));
+    expect(await Effect.runPromise(devices(env, "owner", "me@example.com", {}))).toHaveLength(1);
+    await Effect.runPromise(register(env, { ...session, expiresAt: 0 }, registration));
+    expect(await Effect.runPromise(devices(env, "owner", "me@example.com", {}))).toHaveLength(0);
   });
 
   it("filters agent push devices by synced agentNotificationsMode", async () => {
@@ -144,17 +159,24 @@ describe("push routing store", () => {
       ...env,
       APNS_AGENTS_PRODUCTION_TOPIC: "dev.otterware.agents",
     } as Env;
-    await register(agentEnv, session, {
-      token: "c".repeat(64),
-      topic: "dev.otterware.agents",
-      environment: "production",
-      mode: "all",
-      mailboxes: [],
-    });
-    expect((await agentDevices(agentEnv, "owner", {}))[0]?.agent_notification_mode).toBe("all");
+    await Effect.runPromise(
+      register(agentEnv, session, {
+        token: "c".repeat(64),
+        topic: "dev.otterware.agents",
+        environment: "production",
+        mode: "all",
+        mailboxes: [],
+      }),
+    );
     expect(
-      (await agentDevices(agentEnv, "owner", { agents: "needs-you" }))[0]?.agent_notification_mode,
+      (await Effect.runPromise(agentDevices(agentEnv, "owner", {})))[0]?.agent_notification_mode,
+    ).toBe("all");
+    expect(
+      (await Effect.runPromise(agentDevices(agentEnv, "owner", { agents: "needs-you" })))[0]
+        ?.agent_notification_mode,
     ).toBe("needs-you");
-    expect(await agentDevices(agentEnv, "owner", { agents: "off" })).toHaveLength(0);
+    expect(
+      await Effect.runPromise(agentDevices(agentEnv, "owner", { agents: "off" })),
+    ).toHaveLength(0);
   });
 });

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { retryingReset } from "./durable-objects.ts";
 
@@ -18,14 +19,16 @@ describe("calling a Durable Object", () => {
       return "ok";
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await expect(retryingReset(() => stub(++n), call)).resolves.toBe("ok");
+    await expect(Effect.runPromise(retryingReset(() => stub(++n), call))).resolves.toBe("ok");
     expect(call.mock.calls).toEqual([[1], [2]]);
     warn.mockRestore();
   });
   it("fails when the fresh stub fails too", async () => {
     const call = vi.fn().mockRejectedValue(inactive());
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await expect(retryingReset(() => ({}), call)).rejects.toThrow("no longer active");
+    await expect(Effect.runPromise(retryingReset(() => ({}), call))).rejects.toThrow(
+      "no longer active",
+    );
     expect(call).toHaveBeenCalledTimes(2);
     warn.mockRestore();
   });
@@ -38,7 +41,7 @@ describe("calling a Durable Object", () => {
       new Error("bug"),
     ]) {
       const call = vi.fn().mockRejectedValue(error);
-      await expect(retryingReset(() => ({}), call)).rejects.toBe(error);
+      await expect(Effect.runPromise(retryingReset(() => ({}), call))).rejects.toBe(error);
       expect(call).toHaveBeenCalledOnce();
     }
   });

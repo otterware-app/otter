@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { PresenceDevice } from "@otter/contracts/relay";
 
 export type DeviceReport =
@@ -15,7 +16,7 @@ const finite = (value: unknown) =>
 
 function parse(message: string): Record<string, unknown> | null {
   try {
-    return JSON.parse(message) as Record<string, unknown> | null;
+    return z.record(z.string(), z.unknown()).safeParse(JSON.parse(message)).data ?? null;
   } catch {
     return null;
   }

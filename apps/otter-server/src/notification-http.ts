@@ -1,73 +1,73 @@
+import * as Data from "effect/Data";
+import { z } from "zod";
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/shared/effects";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { failureDetail, NotificationFailure } from "./notification-connections.ts";
 
-export type Json = Record<string, unknown>;
-
-export async function json(url: string, token: string, options: RequestInit = {}): Promise<Json> {
-  const call =
-    /\/(profile|watch|history|messages|subscriptions|mailFolders)\b/.exec(
-      new URL(url).pathname,
-    )?.[1] ?? "api";
-  try {
-    return await Effect.runPromise(
-      attempt((signal) => request(url, token, options, call, signal)).pipe(
-        Effect.timeoutOrElse({
-          duration: 8000,
-          orElse: () => Effect.fail(new NotificationFailure(false, undefined, `${call} timeout`)),
-        }),
-        Effect.withSpan("Notifications.read", { attributes: { call } }),
-      ),
-    );
-  } catch (error) {
-    // A slow provider is a temporary failure: the alarm retries it after its backoff.
-    if (error instanceof DOMException && error.name === "TimeoutError")
-      throw new NotificationFailure(false, undefined, `${call} timeout`);
-    throw error;
-  }
-}
-
-async function request(
+export class MissingResource extends Data.TaggedError("MissingResource") {}
+const refused = z.object({
+  error: z.object({
+    errors: z.array(z.object({ reason: z.string().nullish() }).nullable().catch(null)).nullish(),
+    status: z.string().nullish(),
+  }),
+});
+export type ReadFailure = Error | NotificationFailure | MissingResource;
+export function json<A>(
+  schema: z.ZodType<A>,
   url: string,
   token: string,
-  options: RequestInit,
-  call: string,
-  signal: AbortSignal,
-): Promise<Json> {
-  const response = await fetch(url, {
-    ...options,
-    redirect: "manual",
-    headers: {
-      authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-      Prefer: 'IdType="ImmutableId"',
-      ...options.headers,
-    },
-    signal,
-  });
-  if (!response.ok) {
-    if (response.status === 404) throw new MissingResource();
-    const body = (await response.json().catch(() => null)) as {
-      error?: { errors?: { reason?: string }[]; status?: string };
-    } | null;
-    // Gmail uses 403 for quota limits too. Those need retry, not fresh consent.
-    const quota =
-      body?.error?.errors?.some((e) =>
-        [
-          "rateLimitExceeded",
-          "userRateLimitExceeded",
-          "dailyLimitExceeded",
-          "quotaExceeded",
-        ].includes(e.reason ?? ""),
-      ) || body?.error?.status === "RESOURCE_EXHAUSTED";
-    const reauthorize = response.status === 401 || (response.status === 403 && !quota);
-    throw new NotificationFailure(
-      reauthorize,
-      undefined,
-      failureDetail(call, response.status, body?.error?.errors?.[0]?.reason),
+  options: RequestInit = {},
+): Effect.Effect<A, ReadFailure> {
+  return Effect.gen(function* () {
+    const path = yield* evaluate(() => new URL(url).pathname);
+    const call =
+      /\/(profile|watch|history|messages|subscriptions|mailFolders)\b/.exec(path)?.[1] ?? "api";
+    return yield* Effect.gen(function* () {
+      const response = yield* attempt((signal) =>
+        fetch(url, {
+          ...options,
+          redirect: "manual",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            Prefer: 'IdType="ImmutableId"',
+            ...options.headers,
+          },
+          signal,
+        }),
+      );
+      if (!response.ok) {
+        if (response.status === 404) return yield* new MissingResource();
+        const body = refused.safeParse(
+          yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null)),
+        ).data;
+        // Gmail uses 403 for quota limits too. Those need retry, not fresh consent.
+        const quota =
+          body?.error?.errors?.some((e) =>
+            [
+              "rateLimitExceeded",
+              "userRateLimitExceeded",
+              "dailyLimitExceeded",
+              "quotaExceeded",
+            ].includes(e?.reason ?? ""),
+          ) || body?.error?.status === "RESOURCE_EXHAUSTED";
+        const reauthorize = response.status === 401 || (response.status === 403 && !quota);
+        return yield* new NotificationFailure(
+          reauthorize,
+          undefined,
+          failureDetail(call, response.status, body?.error?.errors?.[0]?.reason),
+        );
+      }
+      const value = yield* attempt(() => response.json());
+      return yield* evaluate(() => schema.parse(value));
+    }).pipe(
+      Effect.timeout(8000),
+      Effect.mapError((error) =>
+        error.name === "TimeoutError"
+          ? new NotificationFailure(false, undefined, `${call} timeout`)
+          : error,
+      ),
+      Effect.withSpan("Notifications.read", { attributes: { call } }),
     );
-  }
-  return response.json() as Promise<Json>;
+  });
 }
-
-export class MissingResource extends Error {}

@@ -1,6 +1,10 @@
 // Use a plain Worker: long-lived IMAP IDLE connections would incur Durable Object wall-clock billing.
 // TLS runs inside the tunnel; the relay carries ciphertext after any STARTTLS greeting.
 
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { connect } from "cloudflare:sockets";
 import { TUNNEL_CLOSE } from "@otter/contracts/relay";
 
@@ -57,53 +61,25 @@ export function refuse(code: number, reason: string): Response {
   return new Response(null, { status: 101, webSocket: client });
 }
 
-export function open(host: string, port: number, maxBytes: number): Response {
+export const open = Effect.fnUntraced(function* (host: string, port: number, maxBytes: number) {
   const { 0: client, 1: ws } = new WebSocketPair();
   ws.binaryType = "arraybuffer";
   ws.accept();
-  const socket = connect(
-    { hostname: host, port },
-    { secureTransport: "off", allowHalfOpen: false },
+  const socket = yield* evaluate(() =>
+    connect({ hostname: host, port }, { secureTransport: "off", allowHalfOpen: false }),
   );
   const writer = socket.writable.getWriter();
   const started = Date.now();
   let last = started;
   let up = 0;
   let down = 0;
-  let done = false;
   let backlog = 0;
-  let writing = Promise.resolve();
-
-  const finish = (code: number, reason: string) => {
-    if (done) return;
-    done = true;
-    clearTimeout(idle);
-    try {
-      ws.close(code, reason);
-    } catch {
-      // Already closed by the client.
-    }
-    socket.close().catch(() => {});
-    console.log("tunnel", {
-      host,
-      port,
-      maxBytes,
-      code,
-      up,
-      down,
-      seconds: Math.round((Date.now() - started) / 1000),
-    });
-  };
-
-  const checkIdle = () => {
-    const left = last + IDLE_MS - Date.now();
-    if (left <= 0) finish(TUNNEL_CLOSE.idle, "Idle");
-    else idle = setTimeout(checkIdle, left);
-  };
-  let idle = setTimeout(checkIdle, IDLE_MS);
-
+  const frames = yield* Queue.unbounded<Uint8Array>();
+  const closed = yield* Deferred.make<{ code: number; reason: string }>();
+  const finish = (code: number, reason: string) =>
+    Deferred.doneUnsafe(closed, Effect.succeed({ code, reason }));
   ws.addEventListener("message", ({ data }) => {
-    if (done) return;
+    if (Deferred.isDoneUnsafe(closed)) return;
     if (typeof data === "string") return finish(1003, "Binary frames only");
     const bytes = new Uint8Array(data);
     up += bytes.byteLength;
@@ -111,46 +87,76 @@ export function open(host: string, port: number, maxBytes: number): Response {
     last = Date.now();
     if (up > maxBytes) return finish(TUNNEL_CLOSE.limit, "Byte limit reached");
     if (backlog > BACKLOG_BYTES) return finish(TUNNEL_CLOSE.backlog, "Sending too fast");
-    writing = writing.then(async () => {
-      if (done) return;
-      try {
-        await writer.write(bytes);
-        backlog -= bytes.byteLength;
-      } catch {
-        finish(TUNNEL_CLOSE.lost, "Connection lost");
-      }
-    });
+    Queue.offerUnsafe(frames, bytes);
   });
   ws.addEventListener("close", () => finish(1000, "Closed"));
   ws.addEventListener("error", () => finish(1000, "Closed"));
-
-  socket.opened.then(
-    async () => {
-      if (done) return;
-      ws.send("open");
-      let credit = DOWN_BURST;
-      let refilled = Date.now();
-      try {
-        for await (const chunk of socket.readable as ReadableStream<Uint8Array>) {
-          if (done) return;
-          down += chunk.byteLength;
-          last = Date.now();
-          if (down > maxBytes) return finish(TUNNEL_CLOSE.limit, "Byte limit reached");
-          ws.send(chunk);
-          credit = Math.min(DOWN_BURST, credit + ((last - refilled) / 1000) * DOWN_RATE);
-          refilled = last;
-          credit -= chunk.byteLength;
-          if (credit < 0)
-            await new Promise((resolve) => setTimeout(resolve, (-credit / DOWN_RATE) * 1000));
-        }
-        finish(1000, "Closed by the server");
-      } catch {
-        finish(TUNNEL_CLOSE.lost, "Connection lost");
-      }
-    },
-    (err: unknown) =>
-      finish(TUNNEL_CLOSE.connectFailed, `Couldn't connect: ${String(err)}`.slice(0, 120)),
+  const upload = Effect.forever(
+    Effect.gen(function* () {
+      const bytes = yield* Queue.take(frames);
+      yield* attempt(() => writer.write(bytes));
+      backlog -= bytes.byteLength;
+    }),
   );
-
+  const idle = Effect.gen(function* () {
+    for (;;) {
+      const left = last + IDLE_MS - Date.now();
+      if (left <= 0) return { code: TUNNEL_CLOSE.idle, reason: "Idle" };
+      yield* Effect.sleep(left);
+    }
+  });
+  const download = Effect.gen(function* () {
+    const failed = yield* attempt(() => socket.opened).pipe(
+      Effect.as(null),
+      Effect.catch((error) =>
+        Effect.succeed({
+          code: TUNNEL_CLOSE.connectFailed,
+          reason: `Couldn't connect: ${String(error)}`.slice(0, 120),
+        }),
+      ),
+    );
+    if (failed) return failed;
+    yield* evaluate(() => ws.send("open"));
+    const reader = socket.readable.getReader();
+    let credit = DOWN_BURST;
+    let refilled = Date.now();
+    for (;;) {
+      const chunk = yield* attempt(() => reader.read());
+      if (chunk.done) return { code: 1000, reason: "Closed by the server" };
+      down += chunk.value.byteLength;
+      last = Date.now();
+      if (down > maxBytes) return { code: TUNNEL_CLOSE.limit, reason: "Byte limit reached" };
+      yield* evaluate(() => ws.send(chunk.value));
+      credit =
+        Math.min(DOWN_BURST, credit + ((last - refilled) / 1000) * DOWN_RATE) -
+        chunk.value.byteLength;
+      refilled = last;
+      if (credit < 0) yield* Effect.sleep((-credit / DOWN_RATE) * 1000);
+    }
+  });
+  // The socket lives beyond the upgrade response. Either side closing ends both pumps.
+  yield* Effect.forkDetach(
+    Effect.gen(function* () {
+      const { code, reason } = yield* Effect.raceAllFirst([
+        Deferred.await(closed),
+        idle,
+        upload,
+        download,
+      ]).pipe(Effect.orElseSucceed(() => ({ code: TUNNEL_CLOSE.lost, reason: "Connection lost" })));
+      finish(code, reason);
+      yield* evaluate(() => ws.close(code, reason)).pipe(Effect.ignore);
+      console.log("tunnel", {
+        host,
+        port,
+        maxBytes,
+        code,
+        up,
+        down,
+        seconds: Math.round((Date.now() - started) / 1000),
+      });
+      yield* attempt(() => socket.close()).pipe(Effect.ignore);
+    }),
+    { startImmediately: true },
+  );
   return new Response(null, { status: 101, webSocket: client });
-}
+});

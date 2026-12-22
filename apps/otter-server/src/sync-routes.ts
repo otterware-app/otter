@@ -1,3 +1,5 @@
+import { attempt } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { Hono } from "hono";
 import type { App } from "./env.ts";
 import { zValidator } from "@hono/zod-validator";
@@ -11,7 +13,7 @@ import {
   type AgentMutation,
   type AgentSyncResponse,
 } from "@otter/contracts/agent-sync";
-import { mailServer, mailbox, rejectInvalid, hub } from "./route-input.ts";
+import { respond, mailServer, mailbox, rejectInvalid, hub } from "./route-input.ts";
 export const syncRoutes = new Hono<App>();
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
@@ -186,15 +188,20 @@ syncRoutes.post(
     }),
     rejectInvalid,
   ),
-  async (c) => {
-    const { id: sessionId, user } = c.var.session;
-    const userId = user.id;
-    const request = c.req.valid("json");
-    return c.json(
-      (await hub(c.env, userId).agentSync(userId, sessionId, {
-        ...request,
-        mutations: request.mutations as { id: number; mutation: AgentMutation }[],
-      })) satisfies AgentSyncResponse,
-    );
-  },
+  (c) =>
+    respond(
+      Effect.gen(function* () {
+        const { id: sessionId, user } = c.var.session;
+        const userId = user.id;
+        const request = c.req.valid("json");
+        return c.json(
+          yield* attempt<AgentSyncResponse>(() =>
+            hub(c.env, userId).agentSync(userId, sessionId, {
+              ...request,
+              mutations: request.mutations as { id: number; mutation: AgentMutation }[],
+            }),
+          ),
+        );
+      }),
+    ),
 );

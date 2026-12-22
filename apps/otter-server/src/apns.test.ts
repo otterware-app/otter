@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { agentPayload, newer, payload, send, sendAgent } from "./apns.ts";
@@ -84,9 +85,22 @@ describe("private APNs payloads", () => {
     expect(JSON.stringify(data)).not.toContain("secret");
   });
 
+  it("uses one completed provider token across concurrent cold sends", async () => {
+    const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
+    const cold = { ...env, APNS_KEY_ID: "cold" };
+    await Promise.all(
+      Array.from({ length: 5 }, () => Effect.runPromise(send(cold, device, metadata, transport))),
+    );
+    expect(transport).toHaveBeenCalledTimes(5);
+    const tokens = transport.mock.calls.map(([, options]) =>
+      new Headers(options?.headers).get("authorization"),
+    );
+    expect(new Set(tokens).size).toBe(1);
+  });
+
   it("signs ES256 and separates production and sandbox topics/hosts", async () => {
     const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
-    expect(await send(env, device, metadata, transport)).toBe("sent");
+    expect(await Effect.runPromise(send(env, device, metadata, transport))).toBe("sent");
     const [url, options] = transport.mock.calls[0]!;
     expect(url).toBe(`https://api.push.apple.com/3/device/${device.token}`);
     const headers = new Headers(options!.headers);
@@ -97,11 +111,13 @@ describe("private APNs payloads", () => {
     expect(headers.get("apns-expiration")).toBe("0");
     expect(headers.get("apns-collapse-id")).toHaveLength(64);
     expect(JSON.parse(options!.body as string)).toEqual(payload(metadata));
-    await send(
-      env,
-      { ...device, environment: "sandbox", topic: "dev.otterware.mail.dev" },
-      metadata,
-      transport,
+    await Effect.runPromise(
+      send(
+        env,
+        { ...device, environment: "sandbox", topic: "dev.otterware.mail.dev" },
+        metadata,
+        transport,
+      ),
     );
     expect(String(transport.mock.calls[1]![0])).toContain("api.sandbox.push.apple.com");
     expect(new Headers(transport.mock.calls[1]![1]!.headers).get("apns-topic")).toBe(
@@ -121,37 +137,38 @@ describe("private APNs payloads", () => {
     [413, "PayloadTooLarge", "rejected"],
   ] as const)("classifies %s %s", async (status, reason, result) => {
     expect(
-      await send(
-        env,
-        device,
-        metadata,
-        vi.fn<typeof fetch>().mockResolvedValue(Response.json({ reason }, { status })),
+      await Effect.runPromise(
+        send(
+          env,
+          device,
+          metadata,
+          vi.fn<typeof fetch>().mockResolvedValue(Response.json({ reason }, { status })),
+        ),
       ),
     ).toEqual(result);
   });
 
   it("preserves a token re-registered after Apple's invalidation timestamp", async () => {
     expect(
-      await send(
-        env,
-        device,
-        metadata,
-        vi
-          .fn<typeof fetch>()
-          .mockResolvedValue(
-            Response.json({ reason: "Unregistered", timestamp: 999 }, { status: 410 }),
-          ),
+      await Effect.runPromise(
+        send(
+          env,
+          device,
+          metadata,
+          vi
+            .fn<typeof fetch>()
+            .mockResolvedValue(
+              Response.json({ reason: "Unregistered", timestamp: 999 }, { status: 410 }),
+            ),
+        ),
       ),
     ).toBe("rejected");
   });
 
   it("retries a network timeout without exposing routing data in errors", async () => {
     expect(
-      await send(
-        env,
-        device,
-        metadata,
-        vi.fn<typeof fetch>().mockRejectedValue(new Error("timeout")),
+      await Effect.runPromise(
+        send(env, device, metadata, vi.fn<typeof fetch>().mockRejectedValue(new Error("timeout"))),
       ),
     ).toBe("retry");
   });
@@ -205,14 +222,12 @@ describe("private APNs payloads", () => {
       "mutable-content": 1,
     });
 
-    await sendAgent(
-      env,
-      device,
-      "user",
-      { ...base, kind: "approval", approvalId: "ap-1" },
-      transport,
+    await Effect.runPromise(
+      sendAgent(env, device, "user", { ...base, kind: "approval", approvalId: "ap-1" }, transport),
     );
-    await sendAgent(env, device, "user", { ...base, kind: "finished" }, transport);
+    await Effect.runPromise(
+      sendAgent(env, device, "user", { ...base, kind: "finished" }, transport),
+    );
     const firstHeaders = new Headers(transport.mock.calls[0]![1]!.headers);
     const secondHeaders = new Headers(transport.mock.calls[1]![1]!.headers);
     expect(firstHeaders.get("apns-priority")).toBe("10");

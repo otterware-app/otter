@@ -1,12 +1,13 @@
+import * as Effect from "effect/Effect";
 import { Hono } from "hono";
 import type { App } from "./env.ts";
 import { zValidator } from "@hono/zod-validator";
-import { HTTPException } from "hono/http-exception";
+
 import { z } from "zod";
 import * as push from "./push.ts";
 import * as notificationConnections from "./notification-connections.ts";
 import * as apns from "./apns.ts";
-import { mailbox, rejectInvalid } from "./route-input.ts";
+import { respond, Refused, mailbox, rejectInvalid } from "./route-input.ts";
 export const deviceRoutes = new Hono<App>();
 
 deviceRoutes.put(
@@ -27,20 +28,27 @@ deviceRoutes.put(
       .strict(),
     rejectInvalid,
   ),
-  async (c) => {
-    if (!apns.configured(c.env))
-      throw new HTTPException(503, { message: "iPhone push is not configured." });
-    await push.register(c.env, c.var.session, c.req.valid("json"));
-    for (const email of c.req.valid("json").mailboxes) {
-      if (await notificationConnections.connection(c.env, c.var.session.user.id, email)) {
-        await notificationConnections.nudge(c.env, c.var.session.user.id, email);
-      }
-    }
-    return c.body(null, 204);
-  },
+  (c) =>
+    respond(
+      Effect.gen(function* () {
+        if (!apns.configured(c.env))
+          return yield* new Refused({ status: 503, message: "iPhone push is not configured." });
+        yield* push.register(c.env, c.var.session, c.req.valid("json"));
+        for (const email of c.req.valid("json").mailboxes) {
+          if (yield* notificationConnections.connection(c.env, c.var.session.user.id, email)) {
+            yield* notificationConnections.nudge(c.env, c.var.session.user.id, email);
+          }
+        }
+        return c.body(null, 204);
+      }),
+    ),
 );
 
-deviceRoutes.delete("/push/device", async (c) => {
-  await push.remove(c.env, c.var.session.user.id, c.var.session.id);
-  return c.body(null, 204);
-});
+deviceRoutes.delete("/push/device", (c) =>
+  respond(
+    Effect.gen(function* () {
+      yield* push.remove(c.env, c.var.session.user.id, c.var.session.id);
+      return c.body(null, 204);
+    }),
+  ),
+);
