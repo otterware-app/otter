@@ -10,12 +10,16 @@ export const SUMMARY_COLUMNS =
 const jsonList = S.fromJsonString(S.Array(S.Unknown)).pipe(
   S.catchDecoding(() => Effect.succeed(Option.some([]))),
 );
-export const labelsJson = jsonList.pipe(
-  S.decodeTo(S.mutable(S.Array(S.String)), {
-    decode: G.transform((items) => items.filter((id): id is string => typeof id === "string")),
-    encode: G.passthroughSubtype(),
-  }),
-);
+const labels = S.mutable(S.Array(S.String));
+export const labelsJson = S.Union([
+  S.fromJsonString(labels),
+  jsonList.pipe(
+    S.decodeTo(labels, {
+      decode: G.transform((items) => items.filter((id): id is string => typeof id === "string")),
+      encode: G.passthroughSubtype(),
+    }),
+  ),
+]);
 export const readIds = S.decodeUnknownEffect(S.Array(S.Struct({ id: S.String })));
 export const readCount = S.decodeUnknownEffect(S.Array(S.Struct({ n: S.Number })));
 export const readLabelState = S.decodeUnknownEffect(
