@@ -2036,6 +2036,12 @@ importers:
       '@otter/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@otter/shared':
+        specifier: workspace:*
+        version: link:../shared
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
       zod:
         specifier: ^4.6.5
         version: 4.6.5

@@ -1,3 +1,5 @@
+import { evaluate } from "@otter/shared/effects";
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 import {
   entryQuerySchema,
@@ -43,53 +45,59 @@ function scriptedBank(redirects = false) {
     savingsToo: false,
   };
   const provider: BankProvider = {
-    banks: async () => {
-      if (bank.refuses) throw new Error("Unknown application.");
-      return [{ name: "N26", country: "DE", logo: null }];
-    },
-    startConsent: async ({ state }) =>
-      redirects ? { url: `https://bank.example/consent?state=${state}` } : { code: "code-1" },
-    finishConsent: async () => ({
-      session: `session-${++bank.consents}`,
-      validUntil: START + 90 * DAY,
-      accounts: [
-        {
-          uid: `uid-${bank.consents}`,
-          hash: "hash-main",
-          iban: "DE89 3704 0044 0532 0130 00",
-          name: "Main account",
-          currency: "EUR",
-          kind: "bank",
-        },
-        ...(bank.savingsToo
-          ? [
-              {
-                uid: "uid-savings",
-                hash: "hash-savings",
-                iban: "DE02 1203 0000 0000 2020 51",
-                name: "Savings",
-                currency: "EUR",
-                kind: "savings" as const,
-              },
-            ]
-          : []),
-      ],
-    }),
-    lines: async ({ from, first }) => {
-      bank.whenAsked?.();
-      bank.asked.push({ from, first });
-      if (bank.failure) throw bank.failure;
-      return { booked: bank.booked.filter((l) => l.bookedOn >= from), pending: bank.pending };
-    },
-    endConsent: async (session) => void bank.ended.push(session),
+    banks: () =>
+      evaluate(() => {
+        if (bank.refuses) throw new Error("Unknown application.");
+        return [{ name: "N26", country: "DE", logo: null }];
+      }),
+    startConsent: ({ state }) =>
+      Effect.succeed(
+        redirects ? { url: `https://bank.example/consent?state=${state}` } : { code: "code-1" },
+      ),
+    finishConsent: () =>
+      Effect.sync(() => ({
+        session: `session-${++bank.consents}`,
+        validUntil: START + 90 * DAY,
+        accounts: [
+          {
+            uid: `uid-${bank.consents}`,
+            hash: "hash-main",
+            iban: "DE89 3704 0044 0532 0130 00",
+            name: "Main account",
+            currency: "EUR",
+            kind: "bank" as const,
+          },
+          ...(bank.savingsToo
+            ? [
+                {
+                  uid: "uid-savings",
+                  hash: "hash-savings",
+                  iban: "DE02 1203 0000 0000 2020 51",
+                  name: "Savings",
+                  currency: "EUR",
+                  kind: "savings" as const,
+                },
+              ]
+            : []),
+        ],
+      })),
+    lines: ({ from, first }) =>
+      evaluate(() => {
+        bank.whenAsked?.();
+        bank.asked.push({ from, first });
+        if (bank.failure) throw bank.failure;
+        return { booked: bank.booked.filter((l) => l.bookedOn >= from), pending: bank.pending };
+      }),
+    endConsent: (session) => Effect.sync(() => void bank.ended.push(session)),
   };
   const host: BankHost = {
     redirectUrl: "https://accounting.example/api/feeds/callback",
-    seal: async (owner, key) => `sealed(${owner}, ${key.length})`,
-    provider: async () => {
-      if (bank.down) throw new Error("The application's key can't be read.");
-      return provider;
-    },
+    seal: (owner, key) => Effect.succeed(`sealed(${owner}, ${key.length})`),
+    provider: () =>
+      evaluate(() => {
+        if (bank.down) throw new Error("The application's key can't be read.");
+        return provider;
+      }),
   };
   return { bank, provider, host };
 }
@@ -113,18 +121,20 @@ function setup(redirects = false, application = true) {
     body?: unknown,
     role: "owner" | "editor" = "owner",
   ) => {
-    const answer = await handleFeedRequest(ledger, scripted.host, {
-      method,
-      path,
-      query: new URLSearchParams(),
-      body,
-      actor: robin,
-      role,
-      workspace: { name: "Personal", kind: "personal", currency: "EUR" },
-      state: "state-1",
-      now,
-      application: own,
-    });
+    const answer = await Effect.runPromise(
+      handleFeedRequest(ledger, scripted.host, {
+        method,
+        path,
+        query: new URLSearchParams(),
+        body,
+        actor: robin,
+        role,
+        workspace: { name: "Personal", kind: "personal", currency: "EUR" },
+        state: "state-1",
+        now,
+        application: own,
+      }),
+    );
     return answer as { status: number; body: { data: T; error?: { message: string } } };
   };
   const entries = () => ledger.entries(entryQuerySchema.parse({})).data;
@@ -183,7 +193,7 @@ describe("connecting a bank", () => {
     const { call, ledger } = setup();
     const mine = ledger.createAccount(robin, {
       name: "Everyday",
-      kind: "bank",
+      kind: "bank" as const,
       currency: "EUR",
       institution: null,
       number: "DE89370400440532013000",
@@ -200,7 +210,7 @@ describe("connecting a bank", () => {
     const { call, ledger } = setup();
     ledger.createAccount(robin, {
       name: "Dollars",
-      kind: "bank",
+      kind: "bank" as const,
       currency: "USD",
       institution: null,
       number: "DE89370400440532013000",
@@ -301,25 +311,29 @@ describe("the owner's own application", () => {
       "This workspace's owner hasn't added their Enable Banking application yet.",
     );
     // The schedule has nothing to sync, and says nothing.
-    await syncFeeds(ledger, host, null, robin, time());
+    await Effect.runPromise(syncFeeds(ledger, host, null, robin, time()));
   });
 
   it("is accepted once Enable Banking takes it, its key sealed for the account that brings it", async () => {
     const { bank, host } = setup(false, false);
     bank.refuses = true;
     await expect(
-      acceptBankApplication(host, "robin", { appId: "app-robin-1", privateKey: KEY }),
+      Effect.runPromise(
+        acceptBankApplication(host, "robin", { appId: "app-robin-1", privateKey: KEY }),
+      ),
     ).rejects.toThrow("Enable Banking didn't accept that application. Unknown application.");
     bank.refuses = false;
     expect(
-      await acceptBankApplication(host, "robin", { appId: "app-robin-1", privateKey: KEY }),
+      await Effect.runPromise(
+        acceptBankApplication(host, "robin", { appId: "app-robin-1", privateKey: KEY }),
+      ),
     ).toEqual({
       appId: "app-robin-1",
       sealedKey: `sealed(robin, ${KEY.length})`,
       owner: "robin",
     });
     await expect(
-      acceptBankApplication(host, "robin", { appId: "x", privateKey: "" }),
+      Effect.runPromise(acceptBankApplication(host, "robin", { appId: "x", privateKey: "" })),
     ).rejects.toThrow();
   });
 
@@ -330,7 +344,7 @@ describe("the owner's own application", () => {
     ];
     await call("POST", ["feeds"], { bank: { name: "N26", country: "DE" } });
     expect(ledger.feeds()).toHaveLength(1);
-    await endFeeds(ledger, host, APPLICATION);
+    await Effect.runPromise(endFeeds(ledger, host, APPLICATION));
     expect(bank.ended).toEqual(["session-1"]);
     expect(ledger.feeds()).toEqual([]);
     expect(entries()).toHaveLength(1);
@@ -349,8 +363,8 @@ describe("syncing", () => {
     const { bank, ledger, host, entries, later, time } = await connected();
     later(6 * 60 * 60_000);
     bank.booked.push(line("2026-06-01", -3_50, "Coffee", "ref-3"));
-    await syncFeeds(ledger, host, APPLICATION, robin, time());
-    await syncFeeds(ledger, host, APPLICATION, robin, time());
+    await Effect.runPromise(syncFeeds(ledger, host, APPLICATION, robin, time()));
+    await Effect.runPromise(syncFeeds(ledger, host, APPLICATION, robin, time()));
     expect(bank.asked.slice(1)).toEqual([
       { from: "2026-05-25", first: false },
       { from: "2026-05-25", first: false },
@@ -367,12 +381,12 @@ describe("syncing", () => {
       status: "failed",
       error: "The bank didn't answer.",
     });
-    bank.failure = new ConsentExpired("N26 asks you to connect again.");
-    await syncFeeds(ledger, host, APPLICATION, robin, time());
+    bank.failure = new ConsentExpired({ message: "N26 asks you to connect again." });
+    await Effect.runPromise(syncFeeds(ledger, host, APPLICATION, robin, time()));
     expect(ledger.feeds()[0]).toMatchObject({ status: "expired" });
     // An expired consent isn't tried again until it's given again.
     const asked = bank.asked.length;
-    await syncFeeds(ledger, host, APPLICATION, robin, time());
+    await Effect.runPromise(syncFeeds(ledger, host, APPLICATION, robin, time()));
     expect(bank.asked).toHaveLength(asked);
 
     bank.failure = null;
@@ -404,8 +418,10 @@ describe("syncing", () => {
       now: START,
       application: APPLICATION,
     };
-    expect((await handleFeedRequest(ledger, host, request))?.status).toBe(403);
-    expect(await handleFeedRequest(ledger, host, { ...request, path: ["entries"] })).toBeNull();
+    expect((await Effect.runPromise(handleFeedRequest(ledger, host, request)))?.status).toBe(403);
+    expect(
+      await Effect.runPromise(handleFeedRequest(ledger, host, { ...request, path: ["entries"] })),
+    ).toBeNull();
   });
 
   it("needs an application only where the bank is asked, before it reads the request", async () => {
