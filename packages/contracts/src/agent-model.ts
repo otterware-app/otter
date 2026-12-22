@@ -157,7 +157,7 @@ export type ChatEvent =
   | { requestId: string; type: "toolResult"; id?: string; output: string }
   | { requestId: string; type: "change"; change: import("./index.ts").ChatChange }
   | { requestId: string; type: "approval"; approval: ApprovalRequest }
-  | { requestId: string; type: "approvalResolved"; approvalId: string }
+  | { requestId: string; type: "approvalResolved"; approvalId: string; expired?: boolean }
   | { requestId: string; type: "question"; question: ChatQuestion }
   | { requestId: string; type: "questionResolved"; questionId: string }
   /**

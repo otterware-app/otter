@@ -225,6 +225,54 @@ describe("Hermes replies", () => {
     expect(events.find((e) => e.type === "title")).toMatchObject({ title: "Greeting the user" });
   });
 
+  it.each([
+    { prompt: { prompt_id: "ap", execution_generation: 3 }, decision: "always", status: 200 },
+    { prompt: { request_id: "ap" }, decision: "deny", status: 200 },
+    { prompt: { prompt_id: "ap", execution_generation: 3 }, decision: "once", status: 409 },
+  ] as const)(
+    "answers the exact prompt with $decision ($status)",
+    async ({ prompt, decision, status }) => {
+      const events: ChatEvent[] = [];
+      let answered: Promise<unknown> | undefined;
+      serve({
+        ...started,
+        "GET /v1/runs/run-1/events": () =>
+          sse([
+            { event: "approval.request", ...prompt },
+            { event: "run.completed", output: "Done" },
+          ]),
+        "POST /v1/runs/run-1/approval": () => Response.json({}, { status }),
+      });
+      await Effect.runPromise(
+        hermes.sendTurn(
+          { requestId: "req-1", sessionId: "session-1", input: "Check" },
+          settings,
+          (e) => {
+            events.push(e);
+            if (e.type === "approval")
+              answered = Effect.runPromise(
+                hermes.respondApproval("req-1", e.approval.id, decision),
+              );
+          },
+        ),
+      );
+      expect(events.some((e) => e.type === "approval")).toBe(true);
+      await answered;
+      expect(
+        JSON.parse(String(calls.find((c) => c.url.pathname.endsWith("/approval"))?.init.body)),
+      ).toEqual({
+        request_id: "ap",
+        choice: decision,
+        ...("execution_generation" in prompt ? { execution_generation: 3 } : {}),
+      });
+      expect(events.filter((e) => e.type === "approvalResolved")).toHaveLength(1);
+      if (status === 409)
+        expect(events).toContainEqual(
+          expect.objectContaining({ type: "approvalResolved", expired: true }),
+        );
+    },
+  );
+
   it("asks before a command, and hears when it was answered elsewhere", async () => {
     serve({
       ...started,

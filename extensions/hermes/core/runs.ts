@@ -68,7 +68,14 @@ export type Runs = {
   following: Map<string, Run>;
   pendingApprovals: Map<
     string,
-    { requestId: string; runId: string; ready: Ready; emit: Emit; approval: ApprovalRequest }
+    {
+      requestId: string;
+      runId: string;
+      ready: Ready;
+      emit: Emit;
+      approval: ApprovalRequest;
+      generation?: number;
+    }
   >;
 };
 
@@ -97,7 +104,9 @@ const runEvent = z.object({
   status: field,
   tool_call_id: z.unknown().optional(),
   preview: z.unknown().optional(),
-  request_id: z.unknown().optional(),
+  request_id: field,
+  prompt_id: field,
+  execution_generation: z.number().int().optional(),
   command: field,
   description: field,
   choices: z.unknown().optional(),
@@ -140,7 +149,7 @@ function knownChoices(choices: unknown): ApprovalDecision[] {
 }
 
 function askApproval(runs: Runs, run: Run, event: RunEvent) {
-  const id = String(event.request_id ?? "");
+  const id = event.prompt_id ?? event.request_id;
   if (!id) return;
   const { requestId, runId, ready, emit } = run;
   const approval: ApprovalRequest = {
@@ -151,14 +160,22 @@ function askApproval(runs: Runs, run: Run, event: RunEvent) {
     reason: event.description ? String(event.description) : undefined,
     choices: knownChoices(event.choices),
   };
-  runs.pendingApprovals.set(id, { requestId, runId, ready, emit, approval });
+  runs.pendingApprovals.set(id, {
+    requestId,
+    runId,
+    ready,
+    emit,
+    approval,
+    generation: event.execution_generation,
+  });
   emit({ requestId, type: "approval", approval });
 }
 
-function dropAnsweredApprovals({ pendingApprovals }: Runs, run: Run, { request_id }: RunEvent) {
-  const isAnswered = (id: string) => !request_id || id === String(request_id);
+function dropAnsweredApprovals({ pendingApprovals }: Runs, run: Run, event: RunEvent) {
+  const answered = event.prompt_id ?? event.request_id;
+  if (!answered && event.event === "approval.settled") return;
   for (const [approvalId, { requestId }] of pendingApprovals) {
-    if (requestId !== run.requestId || !isAnswered(approvalId)) continue;
+    if (requestId !== run.requestId || (answered && answered !== approvalId)) continue;
     pendingApprovals.delete(approvalId);
     run.emit({ requestId, type: "approvalResolved", approvalId });
   }
@@ -186,6 +203,7 @@ const EVENT_HANDLERS: Record<string, EventHandler> = {
   "tool.failed": (_, run, event) => showToolResult(run, event, true),
   "approval.request": askApproval,
   "approval.responded": dropAnsweredApprovals,
+  "approval.settled": dropAnsweredApprovals,
   "run.completed": (_, { requestId, emit, text }, { output, pending_steer }) => {
     if (isWritten(output)) text.snapshot(output);
     if (isWritten(pending_steer)) emit({ requestId, type: "steerReturned", text: pending_steer });

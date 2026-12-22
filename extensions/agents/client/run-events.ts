@@ -1,3 +1,4 @@
+import { host } from "@otter/client/host";
 import { agentApi, type ChatEvent } from "./api.ts";
 import { mergeChatChanges } from "./chat-changes.ts";
 import { placeDelivered } from "./chat-order.ts";
@@ -127,7 +128,11 @@ function askApproval(run: Run, { requestId, approval }: EventOf<"approval">) {
   notifyAsk(run, "approval", `approval:${approval.id}`, approval.title, approval.detail);
 }
 
-function resolveApproval(run: Run, { requestId, approvalId }: EventOf<"approvalResolved">) {
+function resolveApproval(
+  run: Run,
+  { requestId, approvalId, expired }: EventOf<"approvalResolved">,
+) {
+  if (expired) host().notice({ tone: "error", title: "This approval is no longer pending" });
   set((s) => ({
     approvals: s.approvals.filter((a) => a.requestId !== requestId || a.approval.id !== approvalId),
   }));

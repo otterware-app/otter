@@ -573,13 +573,18 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
           {
             method: "POST",
             headers: authHeaders(ready.key, true),
-            body: JSON.stringify({ choice: decision, request_id: approvalId }),
+            body: JSON.stringify({
+              choice: decision,
+              request_id: approvalId,
+              execution_generation: pending.generation,
+            }),
           },
         );
         if (!response.ok && response.status !== 409)
           return yield* Effect.fail(new Error(yield* readError(response)));
+        if (runs.pendingApprovals.get(approvalId) !== pending) return;
         runs.pendingApprovals.delete(approvalId);
-        emit({ requestId, type: "approvalResolved", approvalId });
+        emit({ requestId, type: "approvalResolved", approvalId, expired: response.status === 409 });
       });
     },
 
