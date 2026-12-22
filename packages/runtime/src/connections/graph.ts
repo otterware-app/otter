@@ -1,7 +1,3 @@
-import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
-import { z } from "zod";
-import { backendCache } from "../cache.ts";
 /**
  * Microsoft Graph, for one Outlook mailbox at a time.
  *
@@ -16,6 +12,11 @@ import { backendCache } from "../cache.ts";
  * work waits out a 429; the user's own requests retry a few times, then fail.
  */
 
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
+import { backendCache } from "../cache.ts";
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "../identity/microsoft.ts";
 import { attempt, evaluate } from "../effects.ts";
 import { platform } from "../platform.ts";
@@ -53,7 +54,7 @@ export class GraphError extends Error {
 
 function parseError(body: string): { code: string; message: string } {
   try {
-    const error = refusal.parse(JSON.parse(body)).error;
+    const error = readRefusalBody(JSON.parse(body)).error;
     return { code: error?.code ?? "", message: error?.message?.trim() ?? "" };
   } catch {
     return { code: "", message: body.trim().slice(0, 200) };
@@ -384,22 +385,19 @@ const readJson = async (response: Response): Promise<unknown> => {
 
 /** Graph's answer, read by `answer`. */
 export const askGraph = <A>(
-  answer: z.ZodType<A>,
+  answer: S.ConstraintDecoder<A>,
   accountId: string,
   path: string,
   init: GraphInit = {},
 ): Effect.Effect<A, Error> =>
   request(accountId, path, init, readJson).pipe(
-    Effect.flatMap((value) => {
-      const read = answer.safeParse(value);
-      return read.success
-        ? Effect.succeed(read.data)
-        : Effect.fail(
-            new Error("Outlook answered in a way Otter doesn't understand.", {
-              cause: read.error,
-            }),
-          );
-    }),
+    Effect.flatMap((value) =>
+      S.decodeUnknownEffect(answer)(value).pipe(
+        Effect.mapError(
+          (cause) => new Error("Outlook answered in a way Otter doesn't understand.", { cause }),
+        ),
+      ),
+    ),
   );
 
 /** A request whose answer says nothing the caller needs. */
@@ -415,27 +413,26 @@ export type Page<T> = {
   "@odata.deltaLink"?: string;
 };
 
-export const pageOf = <A>(item: z.ZodType<A>) =>
-  z.object({ value: z.array(item).optional(), "@odata.nextLink": z.string().optional() });
+export const pageOf = <A>(item: S.ConstraintDecoder<A>) =>
+  S.Struct({
+    value: S.optional(S.mutable(S.Array(item))),
+    "@odata.nextLink": S.optional(S.String),
+  });
 
 /** Every item of a listing, page after page. */
 export const askGraphAll = Effect.fnUntraced(function* <A>(
-  item: z.ZodType<A>,
+  item: S.ConstraintDecoder<A>,
   accountId: string,
   path: string,
   init?: GraphInit,
 ): Effect.fn.Return<A[], Error> {
   const owner = mailboxSession(accountId);
   const items: A[] = [];
+  const pageSchema = pageOf(item);
   let next: string | undefined = path;
   while (next) {
     yield* evaluate(owner.assertActive);
-    const page: z.infer<ReturnType<typeof pageOf<A>>> = yield* askGraph(
-      pageOf(item),
-      accountId,
-      next,
-      init,
-    );
+    const page: Page<A> = yield* askGraph(pageSchema, accountId, next, init);
     items.push(...(page.value ?? []));
     next = page["@odata.nextLink"];
   }
@@ -452,17 +449,19 @@ export type BatchResponse = { status: number; body: unknown };
 
 const BATCH_SIZE = 20;
 
-const batchAnswer = z.object({
-  responses: z
-    .array(
-      z.object({
-        id: z.string(),
-        status: z.number(),
-        headers: z.record(z.string(), z.unknown()).nullish(),
-        body: z.unknown().optional(),
-      }),
-    )
-    .optional(),
+const batchAnswer = S.Struct({
+  responses: S.optional(
+    S.mutable(
+      S.Array(
+        S.Struct({
+          id: S.String,
+          status: S.Finite,
+          headers: S.optional(S.NullOr(S.Record(S.String, S.Unknown))),
+          body: S.optional(S.Unknown),
+        }),
+      ),
+    ),
+  ),
 });
 
 const batchItem = (accountId: string, index: number, { method, url, body }: BatchRequest) => ({
@@ -518,12 +517,19 @@ export const graphBatch = Effect.fnUntraced(function* (
   return results;
 });
 
-const refusal = z.object({
-  error: z.object({ code: z.string().nullish(), message: z.string().nullish() }).nullish(),
+const refusal = S.Struct({
+  error: S.optional(
+    S.NullOr(
+      S.Struct({ code: S.optional(S.NullOr(S.String)), message: S.optional(S.NullOr(S.String)) }),
+    ),
+  ),
 });
+const readBatchRefusal = S.decodeUnknownOption(refusal);
+
+const readRefusalBody = S.decodeUnknownSync(refusal);
 
 export function batchError(response: BatchResponse): GraphError {
-  const error = refusal.safeParse(response.body).data?.error;
+  const error = Option.getOrUndefined(readBatchRefusal(response.body))?.error;
   return new GraphError(response.status, error?.code ?? "", error?.message ?? "");
 }
 

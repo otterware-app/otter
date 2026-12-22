@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import {
   agentKey,
   applyMutation,
@@ -136,6 +137,7 @@ function reconcile(db: SqlDatabase, local: AgentStore, changes: AgentChange[], c
   db.exec(`DELETE FROM agent_entries WHERE key IN (SELECT key FROM agent_unconfirmed);
     DELETE FROM agent_unconfirmed;`);
 }
+const readStoredMutation = S.decodeUnknownSync(storedMutation);
 
 export function applyPage(
   db: SqlDatabase,
@@ -155,7 +157,7 @@ export function applyPage(
     reconcile(db, local, changes, complete);
     const retained = new Set<string>();
     for (const row of db.prepare("SELECT mutation FROM agent_outbox ORDER BY id").all()) {
-      const queued = storedMutation.parse(JSON.parse(String(row.mutation)));
+      const queued = readStoredMutation(JSON.parse(String(row.mutation)));
       if (!("secretRef" in queued)) applyMutation(local, queued);
       else if (local.get(agentKey(queued.agent))) {
         // Already committed to this device. A relay echo must not replace the newer key.

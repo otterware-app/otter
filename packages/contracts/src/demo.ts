@@ -7,51 +7,55 @@
  * ones it doesn't have yet. Development runs only: never in a build.
  */
 
-import { z } from "zod";
-
+import { emailAddress } from "./formats.ts";
+import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
 export const DEMO_MAILBOXES_ENV = "OTTER_DEMO_MAILBOXES";
 
-const server = z.object({
-  host: z.string().min(1),
-  port: z.number().int().min(1).max(65535),
-  security: z.enum(["tls", "starttls"]),
+const server = S.Struct({
+  host: S.NonEmptyString,
+  port: S.Int.check(S.isGreaterThanOrEqualTo(1), S.isLessThanOrEqualTo(65535)),
+  security: S.Literals(["tls", "starttls"]),
 });
 
-export const demoGmailMailbox = z.object({
-  provider: z.literal("gmail"),
-  email: z.email(),
-  password: z.string().optional(),
-  refreshTokens: z
-    .object({ desktop: z.string().min(1).optional(), web: z.string().min(1).optional() })
-    .default({}),
+export const demoGmailMailbox = S.Struct({
+  provider: S.Literal("gmail"),
+  email: emailAddress,
+  password: S.optional(S.String),
+  refreshTokens: S.Struct({
+    desktop: S.optional(S.NonEmptyString),
+    web: S.optional(S.NonEmptyString),
+  }).pipe(S.withDecodingDefault(Effect.succeed({}))),
 });
 
-export const demoOutlookMailbox = z.object({
-  provider: z.literal("outlook"),
-  email: z.email(),
-  password: z.string().optional(),
-  refreshTokens: z
-    .object({ desktop: z.string().min(1).optional(), web: z.string().min(1).optional() })
-    .default({}),
+export const demoOutlookMailbox = S.Struct({
+  provider: S.Literal("outlook"),
+  email: emailAddress,
+  password: S.optional(S.String),
+  refreshTokens: S.Struct({
+    desktop: S.optional(S.NonEmptyString),
+    web: S.optional(S.NonEmptyString),
+  }).pipe(S.withDecodingDefault(Effect.succeed({}))),
 });
 
-export const demoImapMailbox = z.object({
-  provider: z.literal("imap"),
-  email: z.email(),
-  password: z.string().min(1),
-  username: z.string().min(1).optional(),
+export const demoImapMailbox = S.Struct({
+  provider: S.Literal("imap"),
+  email: emailAddress,
+  password: S.NonEmptyString,
+  username: S.optional(S.NonEmptyString),
   imap: server,
   smtp: server,
 });
 
-export const demoMailboxes = z.array(
-  z.discriminatedUnion("provider", [demoGmailMailbox, demoOutlookMailbox, demoImapMailbox]),
+export const demoMailboxes = S.mutable(
+  S.Array(S.Union([demoGmailMailbox, demoOutlookMailbox, demoImapMailbox])),
 );
 
-export type DemoGmailMailbox = z.infer<typeof demoGmailMailbox>;
-export type DemoOutlookMailbox = z.infer<typeof demoOutlookMailbox>;
-export type DemoImapMailbox = z.infer<typeof demoImapMailbox>;
+export type DemoGmailMailbox = typeof demoGmailMailbox.Type;
+export type DemoOutlookMailbox = typeof demoOutlookMailbox.Type;
+export type DemoImapMailbox = typeof demoImapMailbox.Type;
 export type DemoMailbox = DemoGmailMailbox | DemoOutlookMailbox | DemoImapMailbox;
+const readDemoMailboxes = S.decodeUnknownResult(demoMailboxes);
 
 export function parseDemoMailboxes(json: string): DemoMailbox[] {
   let value: unknown;
@@ -60,11 +64,11 @@ export function parseDemoMailboxes(json: string): DemoMailbox[] {
   } catch (err) {
     throw new Error(`${DEMO_MAILBOXES_ENV} isn't JSON: ${String(err)}`, { cause: err });
   }
-  const result = demoMailboxes.safeParse(value);
-  if (!result.success) {
-    throw new Error(`${DEMO_MAILBOXES_ENV} is invalid:\n${z.prettifyError(result.error)}`);
+  const result = readDemoMailboxes(value);
+  if (result._tag === "Failure") {
+    throw new Error(`${DEMO_MAILBOXES_ENV} is invalid:\n${result.failure.message}`);
   }
-  return result.data;
+  return result.success;
 }
 
 /**
@@ -73,9 +77,9 @@ export function parseDemoMailboxes(json: string): DemoMailbox[] {
  */
 export const DEMO_AGENTS_ENV = "OTTER_DEMO_AGENTS";
 
-export const demoAgents = z.object({
-  openclaw: z.object({ url: z.string().min(1), token: z.string().min(1) }).optional(),
-  hermes: z.object({ baseUrl: z.string().min(1), apiKey: z.string().min(1) }).optional(),
+export const demoAgents = S.Struct({
+  openclaw: S.optional(S.Struct({ url: S.NonEmptyString, token: S.NonEmptyString })),
+  hermes: S.optional(S.Struct({ baseUrl: S.NonEmptyString, apiKey: S.NonEmptyString })),
 });
 
-export type DemoAgents = z.infer<typeof demoAgents>;
+export type DemoAgents = typeof demoAgents.Type;

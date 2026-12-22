@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -5,9 +6,8 @@ import { platform, setPlatform, type Platform } from "../platform.ts";
 import { closeMailbox, mailboxSession } from "./session.ts";
 import { forgetGraph, askGraph, isCoolingDown, type GraphInit } from "./graph.ts";
 
-import { z } from "zod";
 const graph = (id: string, path: string, init?: GraphInit) =>
-  Effect.runPromise(askGraph(z.unknown(), id, path, init));
+  Effect.runPromise(askGraph(S.Unknown, id, path, init));
 const ME = "me@contoso.test";
 type Answer = Response | Error;
 let tokens: unknown[][];

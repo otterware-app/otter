@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
   createArtifactInputSchema,
@@ -7,7 +8,7 @@ import {
 
 describe("artifact inputs", () => {
   it("normalizes create defaults", () => {
-    const value = createArtifactInputSchema.parse({
+    const value = S.decodeUnknownSync(createArtifactInputSchema)({
       slug: "hello-world",
       title: "Hello world",
     });
@@ -16,8 +17,10 @@ describe("artifact inputs", () => {
   });
 
   it("rejects unsafe slugs and empty updates", () => {
-    expect(() => createArtifactInputSchema.parse({ slug: "../admin", title: "Bad" })).toThrow();
-    expect(() => updateArtifactInputSchema.parse({})).toThrow();
+    expect(() =>
+      S.decodeUnknownSync(createArtifactInputSchema)({ slug: "../admin", title: "Bad" }),
+    ).toThrow();
+    expect(() => S.decodeUnknownSync(updateArtifactInputSchema)({})).toThrow();
   });
 
   it("accepts an explicit source version for edits without changing full uploads", () => {
@@ -34,10 +37,14 @@ describe("artifact inputs", () => {
         },
       ],
     };
-    expect(createUploadInputSchema.parse(upload).baseVersion).toBeUndefined();
-    expect(createUploadInputSchema.parse({ ...upload, baseVersion: 1 }).baseVersion).toBe(1);
+    expect(S.decodeUnknownSync(createUploadInputSchema)(upload).baseVersion).toBeUndefined();
+    expect(
+      S.decodeUnknownSync(createUploadInputSchema)({ ...upload, baseVersion: 1 }).baseVersion,
+    ).toBe(1);
     for (const baseVersion of [0, -1, 1.5, "1"]) {
-      expect(createUploadInputSchema.safeParse({ ...upload, baseVersion }).success).toBe(false);
+      expect(S.decodeUnknownResult(createUploadInputSchema)({ ...upload, baseVersion })._tag).toBe(
+        "Failure",
+      );
     }
   });
 });

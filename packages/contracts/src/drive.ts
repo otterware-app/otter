@@ -1,216 +1,228 @@
-import { z } from "zod";
+import { utcTimestamp, urlString, emailAddress } from "./formats.ts";
+import * as Effect from "effect/Effect";
+import * as G from "effect/SchemaGetter";
+import * as S from "effect/Schema";
 
-export const actorSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  type: z.enum(["user", "api_key"]),
+export const actorSchema = S.Struct({
+  id: S.String,
+  name: S.String,
+  type: S.Literals(["user", "api_key"]),
 });
-export type Actor = z.infer<typeof actorSchema>;
+export type Actor = typeof actorSchema.Type;
 
-export const artifactFileSchema = z.object({
-  path: z.string(),
-  contentType: z.string(),
-  size: z.number().int().nonnegative(),
-  sha256: z.string(),
+export const artifactFileSchema = S.Struct({
+  path: S.String,
+  contentType: S.String,
+  size: S.Natural,
+  sha256: S.String,
 });
-export type ArtifactFile = z.infer<typeof artifactFileSchema>;
+export type ArtifactFile = typeof artifactFileSchema.Type;
 
-export const artifactVersionSchema = z.object({
-  id: z.string(),
-  number: z.number().int().positive(),
-  label: z.string(),
-  entryPath: z.string(),
-  createdAt: z.string().datetime(),
-  createdBy: actorSchema.nullable(),
-  fileCount: z.number().int().nonnegative(),
-  byteSize: z.number().int().nonnegative(),
-  contentHash: z.string(),
+export const artifactVersionSchema = S.Struct({
+  id: S.String,
+  number: S.Int.check(S.isGreaterThan(0)),
+  label: S.String,
+  entryPath: S.String,
+  createdAt: utcTimestamp,
+  createdBy: S.NullOr(actorSchema),
+  fileCount: S.Natural,
+  byteSize: S.Natural,
+  contentHash: S.String,
 });
-export type ArtifactVersion = z.infer<typeof artifactVersionSchema>;
+export type ArtifactVersion = typeof artifactVersionSchema.Type;
 
-export const artifactPreviewSchema = z.object({
-  url: z.string().url(),
-  expiresAt: z.string().datetime(),
+export const artifactPreviewSchema = S.Struct({
+  url: urlString,
+  expiresAt: utcTimestamp,
   version: artifactVersionSchema,
-  contentType: z.string(),
-  resourceBaseUrl: z.string().url(),
+  contentType: S.String,
+  resourceBaseUrl: urlString,
 });
-export const artifactPreviewResponseSchema = z.object({
+export const artifactPreviewResponseSchema = S.Struct({
   data: artifactPreviewSchema,
 });
-export type ArtifactPreviewResponse = z.infer<typeof artifactPreviewResponseSchema>;
+export type ArtifactPreviewResponse = typeof artifactPreviewResponseSchema.Type;
 
-export const artifactSchema = z.object({
-  id: z.string(),
-  folderId: z.string(),
+export const artifactSchema = S.Struct({
+  id: S.String,
+  folderId: S.String,
   /** Legacy CLI response field; this is the folder ID. */
-  organizationId: z.string().optional(),
-  ownerUserId: z.string().nullable(),
-  slug: z.string(),
-  title: z.string(),
-  description: z.string(),
-  createdAt: z.string().datetime(),
-  updatedAt: z.string().datetime(),
-  archivedAt: z.string().datetime().nullable(),
-  currentVersion: artifactVersionSchema.nullable(),
-  versionCount: z.number().int().nonnegative(),
-  url: z.string(),
-  thumbnailUrl: z.string().nullable().optional(),
+  organizationId: S.optional(S.String),
+  ownerUserId: S.NullOr(S.String),
+  slug: S.String,
+  title: S.String,
+  description: S.String,
+  createdAt: utcTimestamp,
+  updatedAt: utcTimestamp,
+  archivedAt: S.NullOr(utcTimestamp),
+  currentVersion: S.NullOr(artifactVersionSchema),
+  versionCount: S.Natural,
+  url: S.String,
+  thumbnailUrl: S.optional(S.NullOr(S.String)),
   /** Your access: through the document's folder or its own sharing. */
-  role: z.enum(["owner", "editor", "viewer"]).optional(),
+  role: S.optional(S.Literals(["owner", "editor", "viewer"])),
   /** Shared with people outside its drive, or through a link. */
-  shared: z.boolean().optional(),
+  shared: S.optional(S.Boolean),
   /** Its current version's link on the content host, in lists that ask (`preview=true`). */
-  preview: z
-    .object({
-      url: z.string().url(),
-      expiresAt: z.string().datetime(),
-      contentType: z.string(),
-    })
-    .optional(),
-});
-export type Artifact = z.infer<typeof artifactSchema>;
-
-export const artifactBootstrapResponseSchema = z.object({
-  data: z.object({
-    artifact: artifactSchema,
-    versions: z.array(artifactVersionSchema),
-    preview: artifactPreviewSchema,
-  }),
-});
-export type ArtifactBootstrapResponse = z.infer<typeof artifactBootstrapResponseSchema>;
-
-export const paginationSchema = z.object({
-  nextCursor: z.string().nullable(),
-});
-
-export const artifactListResponseSchema = z.object({
-  data: z.array(artifactSchema),
-  pagination: paginationSchema,
-});
-export type ArtifactListResponse = z.infer<typeof artifactListResponseSchema>;
-
-export const artifactResponseSchema = z.object({ data: artifactSchema });
-export type ArtifactResponse = z.infer<typeof artifactResponseSchema>;
-
-export const artifactVersionsResponseSchema = z.object({
-  data: z.array(artifactVersionSchema),
-  pagination: paginationSchema,
-});
-export type ArtifactVersionsResponse = z.infer<typeof artifactVersionsResponseSchema>;
-
-export const artifactFilesResponseSchema = z.object({
-  data: z.array(artifactFileSchema),
-});
-export type ArtifactFilesResponse = z.infer<typeof artifactFilesResponseSchema>;
-
-const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-export const createArtifactInputSchema = z.object({
-  slug: z.string().min(1).max(80).regex(slugPattern),
-  title: z.string().min(1).max(200),
-  description: z.string().max(2_000).default(""),
-  entryPath: z.string().min(1).default("index.html"),
-  label: z.string().min(1).max(300).default("Initial version"),
-});
-export type CreateArtifactInput = z.infer<typeof createArtifactInputSchema>;
-
-export const updateArtifactInputSchema = z
-  .object({
-    slug: z.string().min(1).max(80).regex(slugPattern).optional(),
-    title: z.string().min(1).max(200).optional(),
-    description: z.string().max(2_000).optional(),
-  })
-  .refine((input) => Object.keys(input).length > 0, "No updates supplied");
-export type UpdateArtifactInput = z.infer<typeof updateArtifactInputSchema>;
-
-export const moveArtifactInputSchema = z.preprocess(
-  (value) => {
-    if (value && typeof value === "object" && "organizationId" in value && !("folderId" in value))
-      return { ...value, folderId: value.organizationId };
-    return value;
-  },
-  z.object({ folderId: z.string().min(1) }),
-);
-export type MoveArtifactInput = z.infer<typeof moveArtifactInputSchema>;
-
-export const createUploadInputSchema = z.object({
-  label: z.string().min(1).max(300),
-  entryPath: z.string().min(1),
-  expectedCurrentVersion: z.number().int().nonnegative().optional(),
-  /** Carry forward unchanged files from this version when publishing edits. */
-  baseVersion: z.number().int().positive().optional(),
-  files: z
-    .array(
-      artifactFileSchema.extend({
-        path: z
-          .string()
-          .min(1)
-          .refine((value) => !value.startsWith("/") && !value.includes("..")),
-      }),
-    )
-    .min(1),
-});
-export type CreateUploadInput = z.infer<typeof createUploadInputSchema>;
-
-export const uploadSessionSchema = z.object({
-  id: z.string(),
-  artifactId: z.string(),
-  expiresAt: z.string().datetime(),
-  files: z.array(
-    z.object({
-      path: z.string(),
-      uploadUrl: z.string(),
-      multipart: z.boolean().default(false),
-      partSize: z.number().int().positive().optional(),
+  preview: S.optional(
+    S.Struct({
+      url: urlString,
+      expiresAt: utcTimestamp,
+      contentType: S.String,
     }),
   ),
 });
-export type UploadSession = z.infer<typeof uploadSessionSchema>;
+export type Artifact = typeof artifactSchema.Type;
 
-export const uploadSessionResponseSchema = z.object({
+export const artifactBootstrapResponseSchema = S.Struct({
+  data: S.Struct({
+    artifact: artifactSchema,
+    versions: S.mutable(S.Array(artifactVersionSchema)),
+    preview: artifactPreviewSchema,
+  }),
+});
+export type ArtifactBootstrapResponse = typeof artifactBootstrapResponseSchema.Type;
+
+export const paginationSchema = S.Struct({
+  nextCursor: S.NullOr(S.String),
+});
+
+export const artifactListResponseSchema = S.Struct({
+  data: S.mutable(S.Array(artifactSchema)),
+  pagination: paginationSchema,
+});
+export type ArtifactListResponse = typeof artifactListResponseSchema.Type;
+
+export const artifactResponseSchema = S.Struct({ data: artifactSchema });
+export type ArtifactResponse = typeof artifactResponseSchema.Type;
+
+export const artifactVersionsResponseSchema = S.Struct({
+  data: S.mutable(S.Array(artifactVersionSchema)),
+  pagination: paginationSchema,
+});
+export type ArtifactVersionsResponse = typeof artifactVersionsResponseSchema.Type;
+
+export const artifactFilesResponseSchema = S.Struct({
+  data: S.mutable(S.Array(artifactFileSchema)),
+});
+export type ArtifactFilesResponse = typeof artifactFilesResponseSchema.Type;
+
+const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export const createArtifactInputSchema = S.Struct({
+  slug: S.NonEmptyString.check(S.isMaxLength(80)).check(S.isPattern(slugPattern)),
+  title: S.NonEmptyString.check(S.isMaxLength(200)),
+  description: S.String.check(S.isMaxLength(2_000)).pipe(S.withDecodingDefault(Effect.succeed(""))),
+  entryPath: S.NonEmptyString.pipe(S.withDecodingDefault(Effect.succeed("index.html"))),
+  label: S.NonEmptyString.check(S.isMaxLength(300)).pipe(
+    S.withDecodingDefault(Effect.succeed("Initial version")),
+  ),
+});
+export type CreateArtifactInput = typeof createArtifactInputSchema.Type;
+
+export const updateArtifactInputSchema = S.Struct({
+  slug: S.optional(S.NonEmptyString.check(S.isMaxLength(80)).check(S.isPattern(slugPattern))),
+  title: S.optional(S.NonEmptyString.check(S.isMaxLength(200))),
+  description: S.optional(S.String.check(S.isMaxLength(2_000))),
+}).check(
+  S.makeFilter((input) => Object.keys(input).length > 0, { message: "No updates supplied" }),
+);
+export type UpdateArtifactInput = typeof updateArtifactInputSchema.Type;
+
+export const moveArtifactInputSchema = S.Unknown.pipe(
+  S.decode({
+    decode: G.transform((value) => {
+      if (value && typeof value === "object" && "organizationId" in value && !("folderId" in value))
+        return { ...value, folderId: value.organizationId };
+      return value;
+    }),
+    encode: G.passthrough(),
+  }),
+  S.decodeTo(S.Struct({ folderId: S.NonEmptyString })),
+);
+export type MoveArtifactInput = typeof moveArtifactInputSchema.Type;
+
+export const createUploadInputSchema = S.Struct({
+  label: S.NonEmptyString.check(S.isMaxLength(300)),
+  entryPath: S.NonEmptyString,
+  expectedCurrentVersion: S.optional(S.Natural),
+  /** Carry forward unchanged files from this version when publishing edits. */
+  baseVersion: S.optional(S.Int.check(S.isGreaterThan(0))),
+  files: S.mutable(
+    S.Array(
+      S.Struct({
+        ...artifactFileSchema.fields,
+        path: S.NonEmptyString.check(
+          S.makeFilter((value) => !value.startsWith("/") && !value.includes("..")),
+        ),
+      }),
+    ),
+  ).check(S.isMinLength(1)),
+});
+export type CreateUploadInput = typeof createUploadInputSchema.Type;
+
+export const uploadSessionSchema = S.Struct({
+  id: S.String,
+  artifactId: S.String,
+  expiresAt: utcTimestamp,
+  files: S.mutable(
+    S.Array(
+      S.Struct({
+        path: S.String,
+        uploadUrl: S.String,
+        multipart: S.Boolean.pipe(S.withDecodingDefault(Effect.succeed(false))),
+        partSize: S.optional(S.Int.check(S.isGreaterThan(0))),
+      }),
+    ),
+  ),
+});
+export type UploadSession = typeof uploadSessionSchema.Type;
+
+export const uploadSessionResponseSchema = S.Struct({
   data: uploadSessionSchema,
 });
 
-export const uploadPartSchema = z.object({
-  partNumber: z.number().int().positive(),
-  etag: z.string().min(1),
+export const uploadPartSchema = S.Struct({
+  partNumber: S.Int.check(S.isGreaterThan(0)),
+  etag: S.NonEmptyString,
 });
-export type UploadPart = z.infer<typeof uploadPartSchema>;
-export const multipartUploadPartResponseSchema = z.object({ data: uploadPartSchema });
-export const completeMultipartInputSchema = z.object({ parts: z.array(uploadPartSchema).min(1) });
+export type UploadPart = typeof uploadPartSchema.Type;
+export const multipartUploadPartResponseSchema = S.Struct({ data: uploadPartSchema });
+export const completeMultipartInputSchema = S.Struct({
+  parts: S.mutable(S.Array(uploadPartSchema)).check(S.isMinLength(1)),
+});
 
-export const completeUploadResponseSchema = z.object({
-  data: z.object({
+export const completeUploadResponseSchema = S.Struct({
+  data: S.Struct({
     artifact: artifactSchema,
     version: artifactVersionSchema,
   }),
 });
-export type CompleteUploadResponse = z.infer<typeof completeUploadResponseSchema>;
+export type CompleteUploadResponse = typeof completeUploadResponseSchema.Type;
 
-export const apiErrorSchema = z.object({
-  error: z.object({
-    code: z.string(),
-    message: z.string(),
-    details: z.unknown().optional(),
+export const apiErrorSchema = S.Struct({
+  error: S.Struct({
+    code: S.String,
+    message: S.String,
+    details: S.optional(S.Unknown),
   }),
 });
-export type ApiError = z.infer<typeof apiErrorSchema>;
+export type ApiError = typeof apiErrorSchema.Type;
 
-export const deviceCodeResponseSchema = z.object({
-  device_code: z.string(),
-  user_code: z.string(),
-  verification_uri: z.string(),
-  verification_uri_complete: z.string().optional(),
-  expires_in: z.number(),
-  interval: z.number().optional(),
+export const deviceCodeResponseSchema = S.Struct({
+  device_code: S.String,
+  user_code: S.String,
+  verification_uri: S.String,
+  verification_uri_complete: S.optional(S.String),
+  expires_in: S.Finite,
+  interval: S.optional(S.Finite),
 });
 
-export const deviceTokenResponseSchema = z.object({
-  access_token: z.string(),
-  token_type: z.string(),
-  expires_in: z.number().optional(),
-  scope: z.string().optional(),
+export const deviceTokenResponseSchema = S.Struct({
+  access_token: S.String,
+  token_type: S.String,
+  expires_in: S.optional(S.Finite),
+  scope: S.optional(S.String),
 });
 
 export type ApiSuccess<T> = { data: T };
@@ -218,46 +230,46 @@ export type ApiSuccess<T> = { data: T };
 export const API_VERSION = "v1";
 export const DEFAULT_API_URL = "https://drive.otterware.app";
 
-export const folderSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  slug: z.string(),
-  parentId: z.string().nullable(),
-  kind: z.enum(["personal", "shared", "folder"]),
-  ownerUserId: z.string(),
-  role: z.enum(["owner", "editor", "viewer"]),
+export const folderSchema = S.Struct({
+  id: S.String,
+  name: S.String,
+  slug: S.String,
+  parentId: S.NullOr(S.String),
+  kind: S.Literals(["personal", "shared", "folder"]),
+  ownerUserId: S.String,
+  role: S.Literals(["owner", "editor", "viewer"]),
   /** Shared with people outside its drive, or through a link. */
-  shared: z.boolean().optional(),
+  shared: S.optional(S.Boolean),
 });
-export type Folder = z.infer<typeof folderSchema>;
-export const folderListResponseSchema = z.object({
-  data: z.array(folderSchema),
+export type Folder = typeof folderSchema.Type;
+export const folderListResponseSchema = S.Struct({
+  data: S.mutable(S.Array(folderSchema)),
 });
-export const createFolderInputSchema = z.object({
-  name: z.string().trim().min(1).max(80),
-  parentId: z.string().min(1).optional(),
-  kind: z.enum(["shared", "folder"]).default("folder"),
+export const createFolderInputSchema = S.Struct({
+  name: S.Trim.check(S.isBetweenLength(1, 80)),
+  parentId: S.optional(S.NonEmptyString),
+  kind: S.Literals(["shared", "folder"]).pipe(S.withDecodingDefault(Effect.succeed("folder"))),
 });
-export const updateFolderInputSchema = z.object({
-  name: z.string().trim().min(1).max(80).optional(),
-  parentId: z.string().min(1).optional(),
+export const updateFolderInputSchema = S.Struct({
+  name: S.optional(S.Trim.check(S.isBetweenLength(1, 80))),
+  parentId: S.optional(S.NonEmptyString),
 });
-export const inviteDriveMemberInputSchema = z.object({
-  email: z.email().trim().max(254),
-  role: z.enum(["viewer", "editor"]),
+export const inviteDriveMemberInputSchema = S.Struct({
+  email: emailAddress.check(S.isMaxLength(254)),
+  role: S.Literals(["viewer", "editor"]),
 });
-export const driveMemberSchema = z.object({
-  id: z.string(),
-  email: z.email(),
-  role: z.enum(["viewer", "editor"]),
-  userId: z.string().nullable(),
+export const driveMemberSchema = S.Struct({
+  id: S.String,
+  email: emailAddress,
+  role: S.Literals(["viewer", "editor"]),
+  userId: S.NullOr(S.String),
 });
-export type DriveMember = z.infer<typeof driveMemberSchema>;
-export const driveMembersResponseSchema = z.object({
-  data: z.array(driveMemberSchema),
+export type DriveMember = typeof driveMemberSchema.Type;
+export const driveMembersResponseSchema = S.Struct({
+  data: S.mutable(S.Array(driveMemberSchema)),
 });
 
-export const transferDriveInputSchema = z.object({ userId: z.string().min(1) });
+export const transferDriveInputSchema = S.Struct({ userId: S.NonEmptyString });
 
 // ---------------------------------------------------------------------------
 // Sharing (Google Drive's model): a folder, with everything inside it, or a
@@ -266,289 +278,304 @@ export const transferDriveInputSchema = z.object({ userId: z.string().min(1) });
 // whole drive; sharing never makes someone a member.
 // ---------------------------------------------------------------------------
 
-export const shareRoleSchema = z.enum(["viewer", "editor"]);
-export type ShareRole = z.infer<typeof shareRoleSchema>;
+export const shareRoleSchema = S.Literals(["viewer", "editor"]);
+export type ShareRole = typeof shareRoleSchema.Type;
 
-export const personSchema = z.object({
+export const personSchema = S.Struct({
   /** Null until the person signs in to Drive with this email. */
-  userId: z.string().nullable(),
-  email: z.string(),
-  name: z.string().nullable(),
-  image: z.string().nullable(),
+  userId: S.NullOr(S.String),
+  email: S.String,
+  name: S.NullOr(S.String),
+  image: S.NullOr(S.String),
 });
-export type Person = z.infer<typeof personSchema>;
+export type Person = typeof personSchema.Type;
 
-export const accessEntrySchema = personSchema.extend({
+export const accessEntrySchema = S.Struct({
+  ...personSchema.fields,
   /** The share, or the drive membership for a shared drive itself. */
-  id: z.string(),
+  id: S.String,
   role: shareRoleSchema,
   /** The folder whose sharing grants this access; null when granted here. */
-  inheritedFrom: z.object({ id: z.string(), name: z.string() }).nullable(),
+  inheritedFrom: S.NullOr(S.Struct({ id: S.String, name: S.String })),
   /** They opened the link rather than being added by name. */
-  viaLink: z.boolean(),
+  viaLink: S.Boolean,
 });
-export type AccessEntry = z.infer<typeof accessEntrySchema>;
+export type AccessEntry = typeof accessEntrySchema.Type;
 
-export const sharingSchema = z.object({
-  resource: z.object({
-    type: z.enum(["folder", "artifact"]),
-    id: z.string(),
-    name: z.string(),
+export const sharingSchema = S.Struct({
+  resource: S.Struct({
+    type: S.Literals(["folder", "artifact"]),
+    id: S.String,
+    name: S.String,
     /** A drive itself is shared by managing its members. */
-    folderKind: z.enum(["personal", "shared", "folder"]).nullable(),
+    folderKind: S.NullOr(S.Literals(["personal", "shared", "folder"])),
   }),
   /** The drive it lives in. A shared drive's members all have access. */
-  drive: z.object({
-    id: z.string(),
-    name: z.string(),
-    kind: z.enum(["personal", "shared"]),
-    memberCount: z.number().int().nonnegative(),
+  drive: S.Struct({
+    id: S.String,
+    name: S.String,
+    kind: S.Literals(["personal", "shared"]),
+    memberCount: S.Natural,
   }),
   owner: personSchema,
   /** Your access to it. */
-  role: z.enum(["owner", "editor", "viewer"]),
+  role: S.Literals(["owner", "editor", "viewer"]),
   /** You may add people, change their access and set the link. */
-  canShare: z.boolean(),
-  people: z.array(accessEntrySchema),
-  link: z.object({ url: z.string(), role: shareRoleSchema }).nullable(),
+  canShare: S.Boolean,
+  people: S.mutable(S.Array(accessEntrySchema)),
+  link: S.NullOr(S.Struct({ url: S.String, role: shareRoleSchema })),
   /** A link on a folder above it that also opens it. */
-  inheritedLink: z
-    .object({
-      folderId: z.string(),
-      folderName: z.string(),
+  inheritedLink: S.NullOr(
+    S.Struct({
+      folderId: S.String,
+      folderName: S.String,
       role: shareRoleSchema,
-    })
-    .nullable(),
+    }),
+  ),
 });
-export type Sharing = z.infer<typeof sharingSchema>;
+export type Sharing = typeof sharingSchema.Type;
 
-export const sharingResponseSchema = z.object({
+export const sharingResponseSchema = S.Struct({
   data: sharingSchema,
   /** The people just added were emailed. */
-  notified: z.boolean().optional(),
+  notified: S.optional(S.Boolean),
 });
-export type SharingResponse = z.infer<typeof sharingResponseSchema>;
+export type SharingResponse = typeof sharingResponseSchema.Type;
 
-export const createSharesInputSchema = z.object({
-  emails: z.array(z.email().trim().max(254)).min(1).max(20),
+export const createSharesInputSchema = S.Struct({
+  emails: S.mutable(S.Array(emailAddress.check(S.isMaxLength(254)))).check(
+    S.isBetweenLength(1, 20),
+  ),
   role: shareRoleSchema,
-  notify: z.boolean().default(true),
-  message: z.string().trim().max(1_000).optional(),
+  notify: S.Boolean.pipe(S.withDecodingDefault(Effect.succeed(true))),
+  message: S.optional(S.Trim.check(S.isMaxLength(1_000))),
 });
-export type CreateSharesInput = z.infer<typeof createSharesInputSchema>;
+export type CreateSharesInput = typeof createSharesInputSchema.Type;
 
-export const updateShareInputSchema = z.object({ role: shareRoleSchema });
+export const updateShareInputSchema = S.Struct({ role: shareRoleSchema });
 
-export const shareLinkInputSchema = z.object({ role: shareRoleSchema });
+export const shareLinkInputSchema = S.Struct({ role: shareRoleSchema });
 
-export const sharedItemSchema = z.object({
-  type: z.enum(["folder", "artifact"]),
+export const sharedItemSchema = S.Struct({
+  type: S.Literals(["folder", "artifact"]),
   /** Your access to it. */
-  role: z.enum(["owner", "editor", "viewer"]),
-  sharedAt: z.string(),
-  sharedBy: personSchema.nullable(),
+  role: S.Literals(["owner", "editor", "viewer"]),
+  sharedAt: S.String,
+  sharedBy: S.NullOr(personSchema),
   owner: personSchema,
   /** Where the folder sits, or the document's folder. */
-  folderSlug: z.string(),
-  folder: folderSchema.optional(),
-  artifact: artifactSchema.optional(),
+  folderSlug: S.String,
+  folder: S.optional(folderSchema),
+  artifact: S.optional(artifactSchema),
 });
-export type SharedItem = z.infer<typeof sharedItemSchema>;
+export type SharedItem = typeof sharedItemSchema.Type;
 
-export const sharedWithMeResponseSchema = z.object({
-  data: z.array(sharedItemSchema),
+export const sharedWithMeResponseSchema = S.Struct({
+  data: S.mutable(S.Array(sharedItemSchema)),
 });
 
-export const acceptLinkResponseSchema = z.object({
-  data: z.object({
-    type: z.enum(["folder", "artifact"]),
-    folderId: z.string(),
-    folderSlug: z.string(),
+export const acceptLinkResponseSchema = S.Struct({
+  data: S.Struct({
+    type: S.Literals(["folder", "artifact"]),
+    folderId: S.String,
+    folderSlug: S.String,
     /** The document's slug, for an artifact link. */
-    slug: z.string().nullable(),
+    slug: S.NullOr(S.String),
   }),
 });
-export type AcceptLinkResponse = z.infer<typeof acceptLinkResponseSchema>;
+export type AcceptLinkResponse = typeof acceptLinkResponseSchema.Type;
 
 /**
  * A link opened without signing in: anyone with it views what it shares,
  * read-only. Nothing here names the people or drive behind it.
  */
-export const linkDocumentSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  updatedAt: z.string().datetime(),
+export const linkDocumentSchema = S.Struct({
+  id: S.String,
+  title: S.String,
+  updatedAt: utcTimestamp,
   /** Its current version, the one the link shows. */
-  version: z.object({
-    number: z.number().int().positive(),
-    entryPath: z.string(),
-    byteSize: z.number().int().nonnegative(),
+  version: S.Struct({
+    number: S.Int.check(S.isGreaterThan(0)),
+    entryPath: S.String,
+    byteSize: S.Natural,
   }),
 });
-export type LinkDocument = z.infer<typeof linkDocumentSchema>;
+export type LinkDocument = typeof linkDocumentSchema.Type;
 
-export const linkFolderSchema = z.object({ id: z.string(), name: z.string() });
-export type LinkFolder = z.infer<typeof linkFolderSchema>;
+export const linkFolderSchema = S.Struct({ id: S.String, name: S.String });
+export type LinkFolder = typeof linkFolderSchema.Type;
 
-export const sharedLinkResponseSchema = z.object({
-  data: z.object({
-    type: z.enum(["folder", "artifact"]),
+export const sharedLinkResponseSchema = S.Struct({
+  data: S.Struct({
+    type: S.Literals(["folder", "artifact"]),
     /** The shared folder's or document's name. */
-    name: z.string(),
+    name: S.String,
     /** A folder link: the folder open in it, the shared one or one inside. */
-    folder: linkFolderSchema
-      .extend({
+    folder: S.NullOr(
+      S.Struct({
+        ...linkFolderSchema.fields,
         /** From the shared folder down to this one. */
-        path: z.array(linkFolderSchema),
-        folders: z.array(linkFolderSchema),
-        documents: z.array(linkDocumentSchema),
-      })
-      .nullable(),
+        path: S.mutable(S.Array(linkFolderSchema)),
+        folders: S.mutable(S.Array(linkFolderSchema)),
+        documents: S.mutable(S.Array(linkDocumentSchema)),
+      }),
+    ),
     /** A document link: the document. */
-    document: linkDocumentSchema.nullable(),
+    document: S.NullOr(linkDocumentSchema),
   }),
 });
-export type SharedLinkResponse = z.infer<typeof sharedLinkResponseSchema>;
+export type SharedLinkResponse = typeof sharedLinkResponseSchema.Type;
 
-export const linkPreviewResponseSchema = z.object({
-  data: z.object({
+export const linkPreviewResponseSchema = S.Struct({
+  data: S.Struct({
     document: linkDocumentSchema,
-    url: z.string().url(),
-    expiresAt: z.string().datetime(),
-    contentType: z.string(),
-    resourceBaseUrl: z.string().url(),
+    url: urlString,
+    expiresAt: utcTimestamp,
+    contentType: S.String,
+    resourceBaseUrl: urlString,
   }),
 });
-export type LinkPreviewResponse = z.infer<typeof linkPreviewResponseSchema>;
+export type LinkPreviewResponse = typeof linkPreviewResponseSchema.Type;
 
-export const peopleResponseSchema = z.object({ data: z.array(personSchema) });
+export const peopleResponseSchema = S.Struct({ data: S.mutable(S.Array(personSchema)) });
 
 // ---------------------------------------------------------------------------
 // Storage: the buckets a drive keeps its documents in. Without one, files live
 // in Otterware's own storage. Credentials go in and never come back out.
 // ---------------------------------------------------------------------------
 
-export const storageProviderSchema = z.enum(["s3", "gcs", "azure"]);
-export type StorageProvider = z.infer<typeof storageProviderSchema>;
+export const storageProviderSchema = S.Literals(["s3", "gcs", "azure"]);
+export type StorageProvider = typeof storageProviderSchema.Type;
 
 /** Where a bucket's files go: never credentials. */
-export const storageLocationSchema = z.discriminatedUnion("provider", [
-  z.object({
-    provider: z.literal("s3"),
-    bucket: z.string(),
-    region: z.string(),
+export const storageLocationSchema = S.Union([
+  S.Struct({
+    provider: S.Literal("s3"),
+    bucket: S.String,
+    region: S.String,
     /** Absent for Amazon S3; R2, B2, MinIO and others set theirs. */
-    endpoint: z.string().nullable(),
-    pathStyle: z.boolean(),
-    prefix: z.string(),
+    endpoint: S.NullOr(S.String),
+    pathStyle: S.Boolean,
+    prefix: S.String,
   }),
-  z.object({
-    provider: z.literal("gcs"),
-    bucket: z.string(),
-    prefix: z.string(),
+  S.Struct({
+    provider: S.Literal("gcs"),
+    bucket: S.String,
+    prefix: S.String,
   }),
-  z.object({
-    provider: z.literal("azure"),
-    account: z.string(),
-    container: z.string(),
-    endpoint: z.string().nullable(),
-    prefix: z.string(),
+  S.Struct({
+    provider: S.Literal("azure"),
+    account: S.String,
+    container: S.String,
+    endpoint: S.NullOr(S.String),
+    prefix: S.String,
   }),
 ]);
-export type StorageLocation = z.infer<typeof storageLocationSchema>;
+export type StorageLocation = typeof storageLocationSchema.Type;
 
-export const storageBackendSchema = z.object({
-  id: z.string(),
-  name: z.string(),
+export const storageBackendSchema = S.Struct({
+  id: S.String,
+  name: S.String,
   location: storageLocationSchema,
   /** New uploads in the drive go here. */
-  isDefault: z.boolean(),
+  isDefault: S.Boolean,
   /** Files stored in it, every version counted. */
-  fileCount: z.number().int().nonnegative(),
-  byteSize: z.number().int().nonnegative(),
-  createdAt: z.string(),
+  fileCount: S.Natural,
+  byteSize: S.Natural,
+  createdAt: S.String,
   /** When a write, read and delete last succeeded. */
-  verifiedAt: z.string().nullable(),
+  verifiedAt: S.NullOr(S.String),
 });
-export type StorageBackend = z.infer<typeof storageBackendSchema>;
+export type StorageBackend = typeof storageBackendSchema.Type;
 
-export const driveStorageSchema = z.object({
+export const driveStorageSchema = S.Struct({
   /** Null: new uploads go to Otterware's storage. */
-  defaultBackendId: z.string().nullable(),
+  defaultBackendId: S.NullOr(S.String),
   /** Files still in Otterware's storage. */
-  otterware: z.object({
-    fileCount: z.number().int().nonnegative(),
-    byteSize: z.number().int().nonnegative(),
+  otterware: S.Struct({
+    fileCount: S.Natural,
+    byteSize: S.Natural,
   }),
-  backends: z.array(storageBackendSchema),
+  backends: S.mutable(S.Array(storageBackendSchema)),
 });
-export type DriveStorage = z.infer<typeof driveStorageSchema>;
-export const driveStorageResponseSchema = z.object({ data: driveStorageSchema });
+export type DriveStorage = typeof driveStorageSchema.Type;
+export const driveStorageResponseSchema = S.Struct({ data: driveStorageSchema });
 
-const prefixSchema = z
-  .string()
-  .max(200)
-  .regex(/^[^\\]*$/, "Use forward slashes in the prefix.")
-  .transform((value) => {
-    const trimmed = value.trim().replace(/^\/+/, "");
-    return trimmed && !trimmed.endsWith("/") ? `${trimmed}/` : trimmed;
-  })
-  .optional();
-const endpointSchema = z
-  .string()
-  .trim()
-  .url()
-  .transform((value) => value.replace(/\/+$/, ""))
-  .optional();
-const secretSchema = z.string().trim().min(1).max(4096);
+const prefixSchema = S.optional(
+  S.String.check(S.isMaxLength(200))
+    .check(S.isPattern(/^[^\\]*$/, { message: "Use forward slashes in the prefix." }))
+    .pipe(
+      S.decode({
+        decode: G.transform((value) => {
+          const trimmed = value.trim().replace(/^\/+/, "");
+          return trimmed && !trimmed.endsWith("/") ? `${trimmed}/` : trimmed;
+        }),
+        encode: G.passthrough(),
+      }),
+    ),
+);
+const endpointSchema = S.optional(
+  urlString.pipe(
+    S.decode({
+      decode: G.transform((value) => value.replace(/\/+$/, "")),
+      encode: G.passthrough(),
+    }),
+  ),
+);
+const secretSchema = S.Trim.check(S.isBetweenLength(1, 4096));
 
-export const createStorageBackendInputSchema = z.discriminatedUnion("provider", [
-  z.object({
-    provider: z.literal("s3"),
-    name: z.string().trim().min(1).max(80),
-    bucket: z.string().trim().min(1).max(255),
-    region: z.string().trim().min(1).max(64).default("us-east-1"),
+export const createStorageBackendInputSchema = S.Union([
+  S.Struct({
+    provider: S.Literal("s3"),
+    name: S.Trim.check(S.isBetweenLength(1, 80)),
+    bucket: S.Trim.check(S.isBetweenLength(1, 255)),
+    region: S.Trim.check(S.isBetweenLength(1, 64)).pipe(
+      S.withDecodingDefault(Effect.succeed("us-east-1")),
+    ),
     endpoint: endpointSchema,
     /** Defaults to path style for a custom endpoint, virtual hosts for AWS. */
-    pathStyle: z.boolean().optional(),
+    pathStyle: S.optional(S.Boolean),
     prefix: prefixSchema,
     accessKeyId: secretSchema,
     secretAccessKey: secretSchema,
-    makeDefault: z.boolean().optional(),
+    makeDefault: S.optional(S.Boolean),
   }),
-  z.object({
-    provider: z.literal("gcs"),
-    name: z.string().trim().min(1).max(80),
-    bucket: z.string().trim().min(1).max(255),
+  S.Struct({
+    provider: S.Literal("gcs"),
+    name: S.Trim.check(S.isBetweenLength(1, 80)),
+    bucket: S.Trim.check(S.isBetweenLength(1, 255)),
     prefix: prefixSchema,
     /** An HMAC key for a service account (Cloud Storage → Interoperability). */
     accessKeyId: secretSchema,
     secretAccessKey: secretSchema,
-    makeDefault: z.boolean().optional(),
+    makeDefault: S.optional(S.Boolean),
   }),
-  z
-    .object({
-      provider: z.literal("azure"),
-      name: z.string().trim().min(1).max(80),
-      account: z.string().trim().min(1).max(64),
-      container: z.string().trim().min(1).max(63),
-      endpoint: endpointSchema,
-      prefix: prefixSchema,
-      accountKey: secretSchema.optional(),
-      sasToken: secretSchema.optional(),
-      makeDefault: z.boolean().optional(),
-    })
-    .refine((value) => Boolean(value.accountKey) !== Boolean(value.sasToken), {
-      message: "Give either an account key or a SAS token.",
-      path: ["accountKey"],
-    }),
+  S.Struct({
+    provider: S.Literal("azure"),
+    name: S.Trim.check(S.isBetweenLength(1, 80)),
+    account: S.Trim.check(S.isBetweenLength(1, 64)),
+    container: S.Trim.check(S.isBetweenLength(1, 63)),
+    endpoint: endpointSchema,
+    prefix: prefixSchema,
+    accountKey: S.optional(secretSchema),
+    sasToken: S.optional(secretSchema),
+    makeDefault: S.optional(S.Boolean),
+  }).check(
+    S.makeFilter(
+      (value) =>
+        Boolean(value.accountKey) !== Boolean(value.sasToken) || {
+          path: ["accountKey"],
+          issue: "Give either an account key or a SAS token.",
+        },
+    ),
+  ),
 ]);
-export type CreateStorageBackendInput = z.input<typeof createStorageBackendInputSchema>;
+export type CreateStorageBackendInput = typeof createStorageBackendInputSchema.Encoded;
 
-export const updateDriveStorageInputSchema = z.object({
-  defaultBackendId: z.string().nullable(),
+export const updateDriveStorageInputSchema = S.Struct({
+  defaultBackendId: S.NullOr(S.String),
 });
 
-export const storageBackendResponseSchema = z.object({
+export const storageBackendResponseSchema = S.Struct({
   data: storageBackendSchema,
 });

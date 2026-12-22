@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { unlessAborted } from "../pool.ts";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -16,10 +17,9 @@ import {
   type GraphInit,
 } from "./graph.ts";
 
-import { z } from "zod";
 import { CurrentLane } from "./requests.ts";
 const graph = (id: string, path: string, init?: GraphInit, deadline?: AbortSignal) =>
-  Effect.runPromise(unlessAborted(askGraph(z.unknown(), id, path, init), deadline));
+  Effect.runPromise(unlessAborted(askGraph(S.Unknown, id, path, init), deadline));
 const ME = "me@contoso.test";
 
 let pending: { path: string; answer: () => void }[];
@@ -50,7 +50,7 @@ describe("Graph's requests in flight", () => {
   it("keeps a slot for the user while sync fills the rest", async () => {
     const sync = Array.from({ length: 5 }, (_, i) =>
       Effect.runPromise(
-        askGraph(z.unknown(), ME, `/sync/${i}`).pipe(Effect.provideService(CurrentLane, "sync")),
+        askGraph(S.Unknown, ME, `/sync/${i}`).pipe(Effect.provideService(CurrentLane, "sync")),
       ),
     );
     await settle();

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
 import type * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
@@ -74,6 +74,7 @@ export const startCalendarReminders = Effect.gen(function* () {
 });
 
 const SHOWN = "calendar:shown";
+const readReminders = S.decodeUnknownSync(S.Record(S.String, S.Unknown));
 
 /**
  * What the Calendar turned on or off (the web app's calendars.ts): a calendar by
@@ -82,7 +83,7 @@ const SHOWN = "calendar:shown";
 function shownOf(ui: UiPreferences): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(ui[SHOWN] ?? "{}");
-    return z.record(z.string(), z.unknown()).parse(value);
+    return readReminders(value);
   } catch {
     return {};
   }

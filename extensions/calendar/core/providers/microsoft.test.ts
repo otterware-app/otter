@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import * as S from "effect/Schema";
 import { attempt } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -8,8 +8,8 @@ import { createEvent, syncEvents, updateEvent } from "./microsoft.ts";
 const graph = vi.hoisted(() => vi.fn());
 vi.mock("@otter/runtime/connections/graph", async (original) => ({
   ...(await original()),
-  askGraph: (schema: z.ZodType, ...args: unknown[]) =>
-    attempt(async () => schema.parse(await graph(...args))),
+  askGraph: (schema: S.ConstraintDecoder<unknown>, ...args: unknown[]) =>
+    attempt(async () => S.decodeUnknownSync(schema)(await graph(...args))),
   tellGraph: (...args: unknown[]) => attempt(() => graph(...args)),
 }));
 

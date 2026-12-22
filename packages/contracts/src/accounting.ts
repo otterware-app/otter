@@ -1,305 +1,329 @@
-import { z } from "zod";
+import { utcTimestamp, urlString } from "./formats.ts";
+import * as G from "effect/SchemaGetter";
+import * as Effect from "effect/Effect";
+import * as Struct from "effect/Struct";
+import * as S from "effect/Schema";
 
+const coercedInteger = S.Unknown.pipe(
+  S.decodeTo(S.Int, { decode: G.Number(), encode: G.passthroughSubtype() }),
+);
 export const API_VERSION = "v1";
 export const DEFAULT_API_URL = "https://accounting.otterware.app";
 
 /** A day as the bank states it: no time and no zone. */
-export const daySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+export const daySchema = S.String.check(S.isPattern(/^\d{4}-\d{2}-\d{2}$/));
 /** ISO 4217. */
-export const currencySchema = z.string().regex(/^[A-Z]{3}$/);
+export const currencySchema = S.String.check(S.isPattern(/^[A-Z]{3}$/));
 /** Money in its currency's minor unit (cents): an integer, never a fraction. */
-export const minorSchema = z.number().int().min(-1e13).max(1e13);
-const idSchema = z.string().min(1).max(64);
-const nameSchema = z.string().trim().min(1).max(120);
+export const minorSchema = S.Int.check(S.isGreaterThanOrEqualTo(-1e13)).check(
+  S.isLessThanOrEqualTo(1e13),
+);
+const idSchema = S.NonEmptyString.check(S.isMaxLength(64));
+const nameSchema = S.Trim.check(S.isBetweenLength(1, 120));
 
 /** Personal and Holding never share a balance, a ledger or an export. */
-export const workspaceKindSchema = z.enum(["personal", "holding"]);
-export type WorkspaceKind = z.infer<typeof workspaceKindSchema>;
+export const workspaceKindSchema = S.Literals(["personal", "holding"]);
+export type WorkspaceKind = typeof workspaceKindSchema.Type;
 
 /** A viewer reads; an editor changes the ledger; the owner also changes the workspace itself. */
-export const workspaceRoleSchema = z.enum(["owner", "editor", "viewer"]);
-export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>;
+export const workspaceRoleSchema = S.Literals(["owner", "editor", "viewer"]);
+export type WorkspaceRole = typeof workspaceRoleSchema.Type;
 
-export const workspaceSchema = z.object({
+export const workspaceSchema = S.Struct({
   id: idSchema,
-  name: z.string(),
+  name: S.String,
   kind: workspaceKindSchema,
   currency: currencySchema,
   role: workspaceRoleSchema,
-  createdAt: z.string().datetime(),
+  createdAt: utcTimestamp,
 });
-export type Workspace = z.infer<typeof workspaceSchema>;
+export type Workspace = typeof workspaceSchema.Type;
 
-export const createWorkspaceSchema = z.object({
+export const createWorkspaceSchema = S.Struct({
   name: nameSchema,
   kind: workspaceKindSchema,
-  currency: currencySchema.default("EUR"),
+  currency: currencySchema.pipe(S.withDecodingDefault(Effect.succeed("EUR"))),
 });
-export type CreateWorkspace = z.input<typeof createWorkspaceSchema>;
+export type CreateWorkspace = typeof createWorkspaceSchema.Encoded;
 
-export const updateWorkspaceSchema = z.object({ name: nameSchema });
+export const updateWorkspaceSchema = S.Struct({ name: nameSchema });
 
-export const accountKindSchema = z.enum(["bank", "savings", "card", "cash"]);
-export type AccountKind = z.infer<typeof accountKindSchema>;
+export const accountKindSchema = S.Literals(["bank", "savings", "card", "cash"]);
+export type AccountKind = typeof accountKindSchema.Type;
 
-export const accountSchema = z.object({
+export const accountSchema = S.Struct({
   id: idSchema,
-  name: z.string(),
+  name: S.String,
   kind: accountKindSchema,
   currency: currencySchema,
-  institution: z.string().nullable(),
+  institution: S.NullOr(S.String),
   /** An IBAN, or a card's last digits. */
-  number: z.string().nullable(),
+  number: S.NullOr(S.String),
   /** The balance before the first line the ledger holds. */
   openingMinor: minorSchema,
-  archived: z.boolean(),
+  archived: S.Boolean,
   balanceMinor: minorSchema,
-  entryCount: z.number().int().nonnegative(),
-  lastBookedOn: daySchema.nullable(),
+  entryCount: S.Natural,
+  lastBookedOn: S.NullOr(daySchema),
 });
-export type Account = z.infer<typeof accountSchema>;
+export type Account = typeof accountSchema.Type;
 
-export const createAccountSchema = z.object({
+export const createAccountSchema = S.Struct({
   name: nameSchema,
   kind: accountKindSchema,
   currency: currencySchema,
-  institution: z.string().trim().max(120).nullable().default(null),
-  number: z.string().trim().max(64).nullable().default(null),
-  openingMinor: minorSchema.default(0),
+  institution: S.NullOr(S.Trim.check(S.isMaxLength(120))).pipe(
+    S.withDecodingDefault(Effect.succeed(null)),
+  ),
+  number: S.NullOr(S.Trim.check(S.isMaxLength(64))).pipe(
+    S.withDecodingDefault(Effect.succeed(null)),
+  ),
+  openingMinor: minorSchema.pipe(S.withDecodingDefault(Effect.succeed(0))),
 });
-export type CreateAccount = z.input<typeof createAccountSchema>;
+export type CreateAccount = typeof createAccountSchema.Encoded;
 
-export const updateAccountSchema = z
-  .object({
-    name: nameSchema,
-    kind: accountKindSchema,
-    institution: z.string().trim().max(120).nullable(),
-    number: z.string().trim().max(64).nullable(),
-    openingMinor: minorSchema,
-    archived: z.boolean(),
-  })
-  .partial();
-export type UpdateAccount = z.infer<typeof updateAccountSchema>;
+export const updateAccountSchema = S.Struct({
+  name: nameSchema,
+  kind: accountKindSchema,
+  institution: S.NullOr(S.Trim.check(S.isMaxLength(120))),
+  number: S.NullOr(S.Trim.check(S.isMaxLength(64))),
+  openingMinor: minorSchema,
+  archived: S.Boolean,
+}).mapFields(Struct.map(S.optional));
+export type UpdateAccount = typeof updateAccountSchema.Type;
 
-export const categoryKindSchema = z.enum(["expense", "income", "transfer"]);
-export type CategoryKind = z.infer<typeof categoryKindSchema>;
+export const categoryKindSchema = S.Literals(["expense", "income", "transfer"]);
+export type CategoryKind = typeof categoryKindSchema.Type;
 
-export const categorySchema = z.object({
+export const categorySchema = S.Struct({
   id: idSchema,
-  parentId: idSchema.nullable(),
-  name: z.string(),
+  parentId: S.NullOr(idSchema),
+  name: S.String,
   kind: categoryKindSchema,
-  archived: z.boolean(),
+  archived: S.Boolean,
 });
-export type Category = z.infer<typeof categorySchema>;
+export type Category = typeof categorySchema.Type;
 
-export const createCategorySchema = z.object({
+export const createCategorySchema = S.Struct({
   name: nameSchema,
   kind: categoryKindSchema,
-  parentId: idSchema.nullable().default(null),
+  parentId: S.NullOr(idSchema).pipe(S.withDecodingDefault(Effect.succeed(null))),
 });
-export type CreateCategory = z.input<typeof createCategorySchema>;
+export type CreateCategory = typeof createCategorySchema.Encoded;
 
-export const updateCategorySchema = z
-  .object({ name: nameSchema, parentId: idSchema.nullable(), archived: z.boolean() })
-  .partial();
-export type UpdateCategory = z.infer<typeof updateCategorySchema>;
+export const updateCategorySchema = S.Struct({
+  name: nameSchema,
+  parentId: S.NullOr(idSchema),
+  archived: S.Boolean,
+}).mapFields(Struct.map(S.optional));
+export type UpdateCategory = typeof updateCategorySchema.Type;
 
 /**
  * Money owed between the workspace and someone: an employer who pays expenses back, the owner
  * of a holding (contributions and what they take out), a loan. Entries are put on it, and its
  * balance is what they add up to: positive, they owe the workspace; negative, it owes them.
  */
-export const tabKindSchema = z.enum(["reimbursement", "owner", "loan", "other"]);
-export type TabKind = z.infer<typeof tabKindSchema>;
+export const tabKindSchema = S.Literals(["reimbursement", "owner", "loan", "other"]);
+export type TabKind = typeof tabKindSchema.Type;
 
-export const tabSchema = z.object({
+export const tabSchema = S.Struct({
   id: idSchema,
-  name: z.string(),
+  name: S.String,
   kind: tabKindSchema,
-  archived: z.boolean(),
-  balances: z.array(z.object({ currency: currencySchema, balanceMinor: minorSchema })),
-  entryCount: z.number().int().nonnegative(),
-  lastOn: daySchema.nullable(),
+  archived: S.Boolean,
+  balances: S.mutable(S.Array(S.Struct({ currency: currencySchema, balanceMinor: minorSchema }))),
+  entryCount: S.Natural,
+  lastOn: S.NullOr(daySchema),
 });
-export type Tab = z.infer<typeof tabSchema>;
+export type Tab = typeof tabSchema.Type;
 
-export const createTabSchema = z.object({ name: nameSchema, kind: tabKindSchema });
-export type CreateTab = z.input<typeof createTabSchema>;
+export const createTabSchema = S.Struct({ name: nameSchema, kind: tabKindSchema });
+export type CreateTab = typeof createTabSchema.Encoded;
 
-export const updateTabSchema = z
-  .object({ name: nameSchema, kind: tabKindSchema, archived: z.boolean() })
-  .partial();
-export type UpdateTab = z.infer<typeof updateTabSchema>;
+export const updateTabSchema = S.Struct({
+  name: nameSchema,
+  kind: tabKindSchema,
+  archived: S.Boolean,
+}).mapFields(Struct.map(S.optional));
+export type UpdateTab = typeof updateTabSchema.Type;
 
 /** A part of one line: the parts add up to the line's amount. */
-export const splitSchema = z.object({
-  categoryId: idSchema.nullable(),
+export const splitSchema = S.Struct({
+  categoryId: S.NullOr(idSchema),
   amountMinor: minorSchema,
-  note: z.string().max(500).default(""),
+  note: S.String.check(S.isMaxLength(500)).pipe(S.withDecodingDefault(Effect.succeed(""))),
 });
-export type Split = z.infer<typeof splitSchema>;
+export type Split = typeof splitSchema.Type;
 
-export const proofMarkSchema = z.enum(["missing", "not_required"]);
-export type ProofMark = z.infer<typeof proofMarkSchema>;
+export const proofMarkSchema = S.Literals(["missing", "not_required"]);
+export type ProofMark = typeof proofMarkSchema.Type;
 /** The largest file kept as proof. */
 export const MAX_PROOF_BYTES = 25 * 1024 * 1024;
 
-export const actorSchema = z.object({ id: z.string(), name: z.string() });
-export type Actor = z.infer<typeof actorSchema>;
+export const actorSchema = S.Struct({ id: S.String, name: S.String });
+export type Actor = typeof actorSchema.Type;
 
-export const entrySourceSchema = z.enum(["import", "manual"]);
-export type EntrySource = z.infer<typeof entrySourceSchema>;
+export const entrySourceSchema = S.Literals(["import", "manual"]);
+export type EntrySource = typeof entrySourceSchema.Type;
 
 /**
  * A line of the ledger. What the bank said (the day, the amount, its own words) never changes;
  * the merchant, category, splits, note and tags are what someone decided about it, and can.
  */
-export const entrySchema = z.object({
+export const entrySchema = S.Struct({
   id: idSchema,
   accountId: idSchema,
   bookedOn: daySchema,
-  valueOn: daySchema.nullable(),
+  valueOn: S.NullOr(daySchema),
   amountMinor: minorSchema,
   currency: currencySchema,
-  description: z.string(),
-  counterparty: z.string().nullable(),
-  counterpartyAccount: z.string().nullable(),
-  reference: z.string().nullable(),
+  description: S.String,
+  counterparty: S.NullOr(S.String),
+  counterpartyAccount: S.NullOr(S.String),
+  reference: S.NullOr(S.String),
   source: entrySourceSchema,
-  importId: idSchema.nullable(),
-  merchant: z.string().nullable(),
-  categoryId: idSchema.nullable(),
-  splits: z.array(splitSchema),
-  note: z.string(),
-  tags: z.array(z.string()),
+  importId: S.NullOr(idSchema),
+  merchant: S.NullOr(S.String),
+  categoryId: S.NullOr(idSchema),
+  splits: S.mutable(S.Array(splitSchema)),
+  note: S.String,
+  tags: S.mutable(S.Array(S.String)),
   /**
    * The other side of a transfer between two of the workspace's accounts. The money only
    * moved: neither side is spending or income.
    */
-  pairedWith: idSchema.nullable(),
+  pairedWith: S.NullOr(idSchema),
   /** The rule that categorized it, until someone decides otherwise. */
-  ruleId: idSchema.nullable(),
+  ruleId: S.NullOr(idSchema),
   /** The receipts and invoices that prove it: files kept in the workspace. */
-  proofIds: z.array(idSchema),
+  proofIds: S.mutable(S.Array(idSchema)),
   /** Said of an entry with no proof: it is still owed one, or needs none. */
-  proofMark: proofMarkSchema.nullable(),
+  proofMark: S.NullOr(proofMarkSchema),
   /** The tab it is on: money owed, which is then no spending or income to categorize. */
-  tabId: idSchema.nullable(),
+  tabId: S.NullOr(idSchema),
 });
-export type Entry = z.infer<typeof entrySchema>;
+export type Entry = typeof entrySchema.Type;
 
 /**
  * What a proof says, read off it by the user or their agent: its total (never negative), the day
  * on it, and who issued it. It is what a waiting proof is matched to its entry by.
  */
-export const proofSaysSchema = z.object({
-  amountMinor: z.number().int().positive().max(1e13),
+export const proofSaysSchema = S.Struct({
+  amountMinor: S.Int.check(S.isGreaterThan(0)).check(S.isLessThanOrEqualTo(1e13)),
   currency: currencySchema,
-  issuedOn: daySchema.nullable().default(null),
-  merchant: z.string().trim().min(1).max(200).nullable().default(null),
+  issuedOn: S.NullOr(daySchema).pipe(S.withDecodingDefault(Effect.succeed(null))),
+  merchant: S.NullOr(S.Trim.check(S.isBetweenLength(1, 200))).pipe(
+    S.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
-export type ProofSays = z.infer<typeof proofSaysSchema>;
+export type ProofSays = typeof proofSaysSchema.Type;
 
 /**
  * A file that proves an entry: a receipt, an invoice, the email that was the receipt. Kept once
  * per workspace by its content (`sha256`): sent again, it is the same proof. `origin` says where
  * it came from, to find it again (a message, a Drive document).
  */
-export const proofSchema = z.object({
+export const proofSchema = S.Struct({
   id: idSchema,
-  name: z.string(),
-  contentType: z.string(),
-  size: z.number().int().nonnegative(),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  addedAt: z.string().datetime(),
+  name: S.String,
+  contentType: S.String,
+  size: S.Natural,
+  sha256: S.String.check(S.isPattern(/^[0-9a-f]{64}$/)),
+  addedAt: utcTimestamp,
   addedBy: actorSchema,
-  source: z.enum(["upload", "mail", "drive"]),
-  origin: z.record(z.string(), z.string()).nullable(),
+  source: S.Literals(["upload", "mail", "drive"]),
+  origin: S.NullOr(S.Record(S.String, S.String)),
   /** How many entries it is attached to: none, and it waits to be matched. */
-  entries: z.number().int().nonnegative(),
+  entries: S.Natural,
   /** Null until someone has read it. */
-  says: proofSaysSchema.nullable(),
+  says: S.NullOr(proofSaysSchema),
 });
-export type Proof = z.infer<typeof proofSchema>;
+export type Proof = typeof proofSchema.Type;
 
-export const describeProofSchema = z.object({ says: proofSaysSchema.nullable() });
+export const describeProofSchema = S.Struct({ says: S.NullOr(proofSaysSchema) });
 
 /** A waiting proof and the one entry it looks to be for: the same amount, about when it says. */
-export const proofMatchSchema = z.object({ proof: proofSchema, entry: entrySchema });
-export type ProofMatch = z.infer<typeof proofMatchSchema>;
+export const proofMatchSchema = S.Struct({ proof: proofSchema, entry: entrySchema });
+export type ProofMatch = typeof proofMatchSchema.Type;
 
 /** Each a proof and the entry it goes on. */
-export const matchProofsSchema = z.object({
-  pairs: z
-    .array(z.tuple([idSchema, idSchema]))
-    .min(1)
-    .max(200),
+export const matchProofsSchema = S.Struct({
+  pairs: S.mutable(S.Array(S.mutable(S.Tuple([idSchema, idSchema])))).check(
+    S.isBetweenLength(1, 200),
+  ),
 });
 
 /** A proof's description, once its bytes are kept. `entryId`: the entry it's attached to at once. */
-export const createProofSchema = z.object({
-  name: z.string().trim().min(1).max(255),
-  contentType: z.string().max(200),
-  size: z.number().int().positive().max(MAX_PROOF_BYTES),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  source: z.enum(["upload", "mail", "drive"]).default("upload"),
-  origin: z.record(z.string().max(60), z.string().max(500)).nullable().default(null),
-  entryId: idSchema.optional(),
+export const createProofSchema = S.Struct({
+  name: S.Trim.check(S.isBetweenLength(1, 255)),
+  contentType: S.String.check(S.isMaxLength(200)),
+  size: S.Int.check(S.isGreaterThan(0)).check(S.isLessThanOrEqualTo(MAX_PROOF_BYTES)),
+  sha256: S.String.check(S.isPattern(/^[0-9a-f]{64}$/)),
+  source: S.Literals(["upload", "mail", "drive"]).pipe(
+    S.withDecodingDefault(Effect.succeed("upload")),
+  ),
+  origin: S.NullOr(
+    S.Record(S.String, S.String.check(S.isMaxLength(500))).check(
+      S.makeFilter((record) => Object.keys(record).every((key) => key.length <= 60)),
+    ),
+  ).pipe(S.withDecodingDefault(Effect.succeed(null))),
+  entryId: S.optional(idSchema),
 });
-export type CreateProof = z.input<typeof createProofSchema>;
+export type CreateProof = typeof createProofSchema.Encoded;
 
 /**
  * Which entries a rule is for: those whose bank description or counterparty holds `text`
  * (whatever its case), in one account or direction if given.
  */
-export const ruleMatchSchema = z.object({
-  text: z.string().trim().min(2).max(200),
-  account: idSchema.optional(),
-  direction: z.enum(["in", "out"]).optional(),
+export const ruleMatchSchema = S.Struct({
+  text: S.Trim.check(S.isMinLength(2)).check(S.isMaxLength(200)),
+  account: S.optional(idSchema),
+  direction: S.optional(S.Literals(["in", "out"])),
 });
-export type RuleMatch = z.infer<typeof ruleMatchSchema>;
+export type RuleMatch = typeof ruleMatchSchema.Type;
 
 /** What a rule decides: a category, a merchant's name, or both. */
-export const ruleEffectSchema = z
-  .object({
-    categoryId: idSchema.nullable().default(null),
-    merchant: z.string().trim().min(1).max(200).nullable().default(null),
-  })
-  .refine((effect) => effect.categoryId !== null || effect.merchant !== null, {
+export const ruleEffectSchema = S.Struct({
+  categoryId: S.NullOr(idSchema).pipe(S.withDecodingDefault(Effect.succeed(null))),
+  merchant: S.NullOr(S.Trim.check(S.isBetweenLength(1, 200))).pipe(
+    S.withDecodingDefault(Effect.succeed(null)),
+  ),
+}).check(
+  S.makeFilter((effect) => effect.categoryId !== null || effect.merchant !== null, {
     message: "A rule sets a category or a merchant.",
-  });
+  }),
+);
 
-export const ruleSchema = z.object({
+export const ruleSchema = S.Struct({
   id: idSchema,
   match: ruleMatchSchema,
-  set: z.object({ categoryId: idSchema.nullable(), merchant: z.string().nullable() }),
+  set: S.Struct({ categoryId: S.NullOr(idSchema), merchant: S.NullOr(S.String) }),
 });
-export type Rule = z.infer<typeof ruleSchema>;
+export type Rule = typeof ruleSchema.Type;
 
 /** `applyToPast`: also the entries already in the ledger that have no category yet. */
-export const createRuleSchema = z.object({
+export const createRuleSchema = S.Struct({
   match: ruleMatchSchema,
   set: ruleEffectSchema,
-  applyToPast: z.boolean().default(false),
+  applyToPast: S.Boolean.pipe(S.withDecodingDefault(Effect.succeed(false))),
 });
-export type CreateRule = z.input<typeof createRuleSchema>;
+export type CreateRule = typeof createRuleSchema.Encoded;
 
 /** A rule tried against the ledger before it exists. */
-export const rulePreviewSchema = z.object({
-  matches: z.number().int().nonnegative(),
-  uncategorized: z.number().int().nonnegative(),
-  sample: z.array(entrySchema),
+export const rulePreviewSchema = S.Struct({
+  matches: S.Natural,
+  uncategorized: S.Natural,
+  sample: S.mutable(S.Array(entrySchema)),
 });
-export type RulePreview = z.infer<typeof rulePreviewSchema>;
+export type RulePreview = typeof rulePreviewSchema.Type;
 
 /** One step of the ledger's history: what something was, and what it became. */
-export const changeSchema = z.object({
-  seq: z.number().int().positive(),
-  batch: z.string(),
-  at: z.string().datetime(),
+export const changeSchema = S.Struct({
+  seq: S.Int.check(S.isGreaterThan(0)),
+  batch: S.String,
+  at: utcTimestamp,
   actor: actorSchema,
-  kind: z.enum([
+  kind: S.Literals([
     "layer",
     "line",
     "import",
@@ -310,94 +334,98 @@ export const changeSchema = z.object({
     "recurring",
     "tab",
   ]),
-  target: z.string(),
-  before: z.unknown().nullable(),
-  after: z.unknown().nullable(),
-  undoes: z.string().nullable(),
+  target: S.String,
+  before: S.NullOr(S.Unknown),
+  after: S.NullOr(S.Unknown),
+  undoes: S.NullOr(S.String),
 });
-export type Change = z.infer<typeof changeSchema>;
+export type Change = typeof changeSchema.Type;
 
 /** Everything one request changed: what Undo takes back together. */
-export const batchSchema = z.object({
-  batch: z.string(),
-  at: z.string().datetime(),
+export const batchSchema = S.Struct({
+  batch: S.String,
+  at: utcTimestamp,
   actor: actorSchema,
-  summary: z.string(),
-  changes: z.number().int().positive(),
-  undoes: z.string().nullable(),
-  undone: z.boolean(),
+  summary: S.String,
+  changes: S.Int.check(S.isGreaterThan(0)),
+  undoes: S.NullOr(S.String),
+  undone: S.Boolean,
 });
-export type Batch = z.infer<typeof batchSchema>;
+export type Batch = typeof batchSchema.Type;
 
-export const entryDetailSchema = entrySchema.extend({
+export const entryDetailSchema = S.Struct({
+  ...entrySchema.fields,
   /** The statement's own row, column by column. */
-  raw: z.record(z.string(), z.string()).nullable(),
-  importName: z.string().nullable(),
-  history: z.array(changeSchema),
+  raw: S.NullOr(S.Record(S.String, S.String)),
+  importName: S.NullOr(S.String),
+  history: S.mutable(S.Array(changeSchema)),
 });
-export type EntryDetail = z.infer<typeof entryDetailSchema>;
+export type EntryDetail = typeof entryDetailSchema.Type;
 
-export const entrySortSchema = z.enum(["newest", "oldest", "highest", "lowest"]);
-export type EntrySort = z.infer<typeof entrySortSchema>;
+export const entrySortSchema = S.Literals(["newest", "oldest", "highest", "lowest"]);
+export type EntrySort = typeof entrySortSchema.Type;
 
 /** `category`: an id (its subcategories too), or "none" for what has no category yet. */
-export const entryFilterSchema = z.object({
-  account: idSchema.optional(),
-  from: daySchema.optional(),
-  to: daySchema.optional(),
-  min: z.coerce.number().int().optional(),
-  max: z.coerce.number().int().optional(),
-  direction: z.enum(["in", "out"]).optional(),
-  category: z.string().max(64).optional(),
-  source: entrySourceSchema.optional(),
-  tag: z.string().max(60).optional(),
+export const entryFilterSchema = S.Struct({
+  account: S.optional(idSchema),
+  from: S.optional(daySchema),
+  to: S.optional(daySchema),
+  min: S.optional(coercedInteger),
+  max: S.optional(coercedInteger),
+  direction: S.optional(S.Literals(["in", "out"])),
+  category: S.optional(S.String.check(S.isMaxLength(64))),
+  source: S.optional(entrySourceSchema),
+  tag: S.optional(S.String.check(S.isMaxLength(60))),
   /** On this tab. */
-  tab: idSchema.optional(),
-  transfers: z.enum(["only", "hide"]).optional(),
+  tab: S.optional(idSchema),
+  transfers: S.optional(S.Literals(["only", "hide"])),
   /** `attached`: has proof. `missing`: marked as owed one. `none`: has none and nothing said. */
-  proof: z.enum(["attached", "missing", "none"]).optional(),
-  q: z.string().trim().max(200).optional(),
-  sort: entrySortSchema.default("newest"),
+  proof: S.optional(S.Literals(["attached", "missing", "none"])),
+  q: S.optional(S.Trim.check(S.isMaxLength(200))),
+  sort: entrySortSchema.pipe(S.withDecodingDefault(Effect.succeed("newest"))),
 });
-export type EntryFilter = z.input<typeof entryFilterSchema>;
+export type EntryFilter = typeof entryFilterSchema.Encoded;
 
-export const entryQuerySchema = entryFilterSchema.extend({
-  cursor: z.string().max(200).optional(),
-  limit: z.coerce.number().int().min(1).max(500).default(100),
+export const entryQuerySchema = S.Struct({
+  ...entryFilterSchema.fields,
+  cursor: S.optional(S.String.check(S.isMaxLength(200))),
+  limit: coercedInteger
+    .check(S.isGreaterThanOrEqualTo(1), S.isLessThanOrEqualTo(500))
+    .pipe(S.withDecodingDefault(Effect.succeed(100))),
 });
-export type EntryQuery = z.input<typeof entryQuerySchema>;
+export type EntryQuery = typeof entryQuerySchema.Encoded;
 
 /** Money in and out leave out transfers between the workspace's accounts, which `transfers` counts. */
-export const currencyTotalSchema = z.object({
+export const currencyTotalSchema = S.Struct({
   currency: currencySchema,
-  count: z.number().int().nonnegative(),
+  count: S.Natural,
   inMinor: minorSchema,
   outMinor: minorSchema,
-  transfers: z.number().int().nonnegative(),
+  transfers: S.Natural,
 });
-export type CurrencyTotal = z.infer<typeof currencyTotalSchema>;
+export type CurrencyTotal = typeof currencyTotalSchema.Type;
 
-export const entryListSchema = z.object({
-  data: z.array(entrySchema),
-  pagination: z.object({ nextCursor: z.string().nullable() }),
+export const entryListSchema = S.Struct({
+  data: S.mutable(S.Array(entrySchema)),
+  pagination: S.Struct({ nextCursor: S.NullOr(S.String) }),
   /** Of everything the filter matches, not only this page. */
-  totals: z.array(currencyTotalSchema),
+  totals: S.mutable(S.Array(currencyTotalSchema)),
 });
-export type EntryList = z.infer<typeof entryListSchema>;
+export type EntryList = typeof entryListSchema.Type;
 
-export const overviewSchema = z.object({
-  accounts: z.array(accountSchema),
-  balances: z.array(z.object({ currency: currencySchema, balanceMinor: minorSchema })),
-  uncategorized: z.number().int().nonnegative(),
+export const overviewSchema = S.Struct({
+  accounts: S.mutable(S.Array(accountSchema)),
+  balances: S.mutable(S.Array(S.Struct({ currency: currencySchema, balanceMinor: minorSchema }))),
+  uncategorized: S.Natural,
   /** Pairs of entries that look like one transfer, not yet paired. */
-  transfersToPair: z.number().int().nonnegative(),
+  transfersToPair: S.Natural,
   /** Proofs attached to no entry yet. */
-  proofsToMatch: z.number().int().nonnegative(),
+  proofsToMatch: S.Natural,
 });
-export type Overview = z.infer<typeof overviewSchema>;
+export type Overview = typeof overviewSchema.Type;
 
-export const cadenceSchema = z.enum(["weekly", "biweekly", "monthly", "quarterly", "yearly"]);
-export type Cadence = z.infer<typeof cadenceSchema>;
+export const cadenceSchema = S.Literals(["weekly", "biweekly", "monthly", "quarterly", "yearly"]);
+export type Cadence = typeof cadenceSchema.Type;
 
 /**
  * Money that comes or goes on a rhythm, found in the ledger: the same payee in the same account,
@@ -406,59 +434,59 @@ export type Cadence = z.infer<typeof cadenceSchema>;
  * recurring, and nothing is expected of it. `transferAccountId`: it is money moved to or from
  * this other account of the workspace, neither spending nor income.
  */
-export const recurringSchema = z.object({
+export const recurringSchema = S.Struct({
   id: idSchema,
   accountId: idSchema,
-  name: z.string(),
-  categoryId: idSchema.nullable(),
+  name: S.String,
+  categoryId: S.NullOr(idSchema),
   cadence: cadenceSchema,
   amountMinor: minorSchema,
   currency: currencySchema,
-  varies: z.boolean(),
-  count: z.number().int().positive(),
+  varies: S.Boolean,
+  count: S.Int.check(S.isGreaterThan(0)),
   lastOn: daySchema,
   lastAmountMinor: minorSchema,
   lastEntryId: idSchema,
   nextOn: daySchema,
-  late: z.boolean(),
-  off: z.boolean(),
-  transferAccountId: idSchema.nullable(),
+  late: S.Boolean,
+  off: S.Boolean,
+  transferAccountId: S.NullOr(idSchema),
 });
-export type Recurring = z.infer<typeof recurringSchema>;
+export type Recurring = typeof recurringSchema.Type;
 
 /** One expected entry: a recurring's next occurrence, or one after it. */
-export const expectedSchema = z.object({
+export const expectedSchema = S.Struct({
   recurringId: idSchema,
   accountId: idSchema,
-  name: z.string(),
+  name: S.String,
   on: daySchema,
   amountMinor: minorSchema,
   currency: currencySchema,
-  late: z.boolean(),
+  late: S.Boolean,
   /** The account's balance once this has happened, and everything expected before it. */
   balanceMinor: minorSchema,
 });
-export type Expected = z.infer<typeof expectedSchema>;
+export type Expected = typeof expectedSchema.Type;
 
 /**
  * Where an account is headed. `payday`: its next recurring income, and `leftMinor` what is left
  * of today's balance once everything expected before it has gone. `shortOn`: the first day what
  * is expected takes it below zero.
  */
-export const accountForecastSchema = z.object({
+export const accountForecastSchema = S.Struct({
   accountId: idSchema,
   currency: currencySchema,
   balanceMinor: minorSchema,
   lowestMinor: minorSchema,
   lowestOn: daySchema,
-  shortOn: daySchema.nullable(),
-  payday: z.object({ on: daySchema, name: z.string(), amountMinor: minorSchema }).nullable(),
-  leftMinor: minorSchema.nullable(),
+  shortOn: S.NullOr(daySchema),
+  payday: S.NullOr(S.Struct({ on: daySchema, name: S.String, amountMinor: minorSchema })),
+  leftMinor: S.NullOr(minorSchema),
 });
-export type AccountForecast = z.infer<typeof accountForecastSchema>;
+export type AccountForecast = typeof accountForecastSchema.Type;
 
 /** This calendar month's recurring money: what has been seen of it, and all that is expected by its end. */
-export const monthExpectedSchema = z.object({
+export const monthExpectedSchema = S.Struct({
   currency: currencySchema,
   seenInMinor: minorSchema,
   seenOutMinor: minorSchema,
@@ -466,239 +494,251 @@ export const monthExpectedSchema = z.object({
   expectedOutMinor: minorSchema,
 });
 
-export const forecastSchema = z.object({
+export const forecastSchema = S.Struct({
   today: daySchema,
   until: daySchema,
-  recurring: z.array(recurringSchema),
-  expected: z.array(expectedSchema),
-  accounts: z.array(accountForecastSchema),
-  month: z.array(monthExpectedSchema),
+  recurring: S.mutable(S.Array(recurringSchema)),
+  expected: S.mutable(S.Array(expectedSchema)),
+  accounts: S.mutable(S.Array(accountForecastSchema)),
+  month: S.mutable(S.Array(monthExpectedSchema)),
 });
-export type Forecast = z.infer<typeof forecastSchema>;
+export type Forecast = typeof forecastSchema.Type;
 
-export const forecastQuerySchema = z.object({
-  days: z.coerce.number().int().min(7).max(370).default(60),
+export const forecastQuerySchema = S.Struct({
+  days: coercedInteger
+    .check(S.isGreaterThanOrEqualTo(7))
+    .check(S.isLessThanOrEqualTo(370))
+    .pipe(S.withDecodingDefault(Effect.succeed(60))),
 });
-export const setRecurringSchema = z.object({ off: z.boolean() });
+export const setRecurringSchema = S.Struct({ off: S.Boolean });
 
 /** Money out of one account and the same into another, days apart at most. */
-export const transferSuggestionSchema = z.object({ out: entrySchema, in: entrySchema });
-export type TransferSuggestion = z.infer<typeof transferSuggestionSchema>;
+export const transferSuggestionSchema = S.Struct({ out: entrySchema, in: entrySchema });
+export type TransferSuggestion = typeof transferSuggestionSchema.Type;
 
-export const pairTransfersSchema = z.object({
-  pairs: z
-    .array(z.tuple([idSchema, idSchema]))
-    .min(1)
-    .max(500),
+export const pairTransfersSchema = S.Struct({
+  pairs: S.mutable(S.Array(S.mutable(S.Tuple([idSchema, idSchema])))).check(
+    S.isBetweenLength(1, 500),
+  ),
 });
 
 /** The other side of an entry, where its account has no statement to hold it (a wallet). */
-export const counterpartSchema = z.object({ entryId: idSchema, accountId: idSchema });
+export const counterpartSchema = S.Struct({ entryId: idSchema, accountId: idSchema });
 
 /** A manual entry (cash, mostly). `key` is the device's own: sending it twice adds it once. */
-export const createEntrySchema = z.object({
+export const createEntrySchema = S.Struct({
   accountId: idSchema,
   bookedOn: daySchema,
   amountMinor: minorSchema,
-  description: z.string().trim().min(1).max(500),
-  counterparty: z.string().trim().max(200).nullable().default(null),
-  categoryId: idSchema.nullable().default(null),
-  note: z.string().max(2000).default(""),
-  key: z.string().min(8).max(64),
+  description: S.Trim.check(S.isBetweenLength(1, 500)),
+  counterparty: S.NullOr(S.Trim.check(S.isMaxLength(200))).pipe(
+    S.withDecodingDefault(Effect.succeed(null)),
+  ),
+  categoryId: S.NullOr(idSchema).pipe(S.withDecodingDefault(Effect.succeed(null))),
+  note: S.String.check(S.isMaxLength(2000)).pipe(S.withDecodingDefault(Effect.succeed(""))),
+  key: S.String.check(S.isMinLength(8)).check(S.isMaxLength(64)),
 });
-export type CreateEntry = z.input<typeof createEntrySchema>;
+export type CreateEntry = typeof createEntrySchema.Encoded;
 
 /** A manual entry's own facts. A bank's line has none that change. */
-export const amendEntrySchema = z
-  .object({
-    accountId: idSchema,
-    bookedOn: daySchema,
-    amountMinor: minorSchema,
-    description: z.string().trim().min(1).max(500),
-    counterparty: z.string().trim().max(200).nullable(),
-  })
-  .partial();
-export type AmendEntry = z.infer<typeof amendEntrySchema>;
+export const amendEntrySchema = S.Struct({
+  accountId: idSchema,
+  bookedOn: daySchema,
+  amountMinor: minorSchema,
+  description: S.Trim.check(S.isBetweenLength(1, 500)),
+  counterparty: S.NullOr(S.Trim.check(S.isMaxLength(200))),
+}).mapFields(Struct.map(S.optional));
+export type AmendEntry = typeof amendEntrySchema.Type;
 
-export const layerPatchSchema = z
-  .object({
-    merchant: z.string().trim().max(200).nullable(),
-    categoryId: idSchema.nullable(),
-    splits: z.array(splitSchema).max(50),
-    note: z.string().max(2000),
-    tags: z.array(z.string().trim().min(1).max(60)).max(30),
-    proofIds: z.array(idSchema).max(50),
-    proofMark: proofMarkSchema.nullable(),
-    tabId: idSchema.nullable(),
-  })
-  .partial();
-export type LayerPatch = z.input<typeof layerPatchSchema>;
+export const layerPatchSchema = S.Struct({
+  merchant: S.NullOr(S.Trim.check(S.isMaxLength(200))),
+  categoryId: S.NullOr(idSchema),
+  splits: S.mutable(S.Array(splitSchema)).check(S.isMaxLength(50)),
+  note: S.String.check(S.isMaxLength(2000)),
+  tags: S.mutable(S.Array(S.Trim.check(S.isBetweenLength(1, 60)))).check(S.isMaxLength(30)),
+  proofIds: S.mutable(S.Array(idSchema)).check(S.isMaxLength(50)),
+  proofMark: S.NullOr(proofMarkSchema),
+  tabId: S.NullOr(idSchema),
+}).mapFields(Struct.map(S.optional));
+export type LayerPatch = typeof layerPatchSchema.Encoded;
 
-export const annotateSchema = z.object({
-  ids: z.array(idSchema).min(1).max(1000),
+export const annotateSchema = S.Struct({
+  ids: S.mutable(S.Array(idSchema)).check(S.isBetweenLength(1, 1000)),
   set: layerPatchSchema,
 });
-export type Annotate = z.input<typeof annotateSchema>;
+export type Annotate = typeof annotateSchema.Encoded;
 
 /** A statement's line, read on the device and mapped to the ledger's columns. */
-export const importLineSchema = z.object({
+export const importLineSchema = S.Struct({
   bookedOn: daySchema,
-  valueOn: daySchema.nullable().default(null),
+  valueOn: S.NullOr(daySchema).pipe(S.withDecodingDefault(Effect.succeed(null))),
   amountMinor: minorSchema,
-  description: z.string().max(1000),
-  counterparty: z.string().max(200).nullable().default(null),
-  counterpartyAccount: z.string().max(64).nullable().default(null),
-  reference: z.string().max(200).nullable().default(null),
+  description: S.String.check(S.isMaxLength(1000)),
+  counterparty: S.NullOr(S.String.check(S.isMaxLength(200))).pipe(
+    S.withDecodingDefault(Effect.succeed(null)),
+  ),
+  counterpartyAccount: S.NullOr(S.String.check(S.isMaxLength(64))).pipe(
+    S.withDecodingDefault(Effect.succeed(null)),
+  ),
+  reference: S.NullOr(S.String.check(S.isMaxLength(200))).pipe(
+    S.withDecodingDefault(Effect.succeed(null)),
+  ),
   /** The bank's own id for the line, where the statement carries one. */
-  externalId: z.string().max(200).nullable().default(null),
-  raw: z.record(z.string().max(200), z.string().max(2000)).nullable().default(null),
+  externalId: S.NullOr(S.String.check(S.isMaxLength(200))).pipe(
+    S.withDecodingDefault(Effect.succeed(null)),
+  ),
+  raw: S.NullOr(
+    S.Record(S.String, S.String.check(S.isMaxLength(2000))).check(
+      S.makeFilter((record) => Object.keys(record).every((key) => key.length <= 200)),
+    ),
+  ).pipe(S.withDecodingDefault(Effect.succeed(null))),
 });
-export type ImportLine = z.input<typeof importLineSchema>;
+export type ImportLine = typeof importLineSchema.Encoded;
 
 /** `feed`: what a bank connection brought, each sync that added lines an import of its own. */
 export const IMPORT_FORMATS = ["csv", "xlsx", "coda", "feed"] as const;
-export const importFormatSchema = z.enum(IMPORT_FORMATS);
-export type ImportFormat = z.infer<typeof importFormatSchema>;
+export const importFormatSchema = S.Literals(IMPORT_FORMATS);
+export type ImportFormat = typeof importFormatSchema.Type;
 
-const importLinesSchema = z.array(importLineSchema).min(1).max(20_000);
+const importLinesSchema = S.mutable(S.Array(importLineSchema)).check(S.isBetweenLength(1, 20_000));
 
-export const importPreviewRequestSchema = z.object({
+export const importPreviewRequestSchema = S.Struct({
   accountId: idSchema,
   lines: importLinesSchema,
 });
 
 /** For each line, in order: whether the ledger already holds it. */
-export const importPreviewSchema = z.object({
-  lines: z.array(z.enum(["new", "duplicate"])),
-  new: z.number().int().nonnegative(),
-  duplicates: z.number().int().nonnegative(),
+export const importPreviewSchema = S.Struct({
+  lines: S.mutable(S.Array(S.Literals(["new", "duplicate"]))),
+  new: S.Natural,
+  duplicates: S.Natural,
 });
-export type ImportPreview = z.infer<typeof importPreviewSchema>;
+export type ImportPreview = typeof importPreviewSchema.Type;
 
 /** `key` is the device's own for this import: sending it twice imports once. */
-export const importRequestSchema = z.object({
+export const importRequestSchema = S.Struct({
   accountId: idSchema,
-  name: z.string().trim().min(1).max(200),
+  name: S.Trim.check(S.isBetweenLength(1, 200)),
   format: importFormatSchema,
   lines: importLinesSchema,
-  key: z.string().min(8).max(64),
+  key: S.String.check(S.isMinLength(8)).check(S.isMaxLength(64)),
 });
-export type ImportRequest = z.input<typeof importRequestSchema>;
+export type ImportRequest = typeof importRequestSchema.Encoded;
 
-export const importSchema = z.object({
+export const importSchema = S.Struct({
   id: idSchema,
   accountId: idSchema,
-  name: z.string(),
+  name: S.String,
   format: importFormatSchema,
-  added: z.number().int().nonnegative(),
-  duplicates: z.number().int().nonnegative(),
-  createdAt: z.string().datetime(),
+  added: S.Natural,
+  duplicates: S.Natural,
+  createdAt: utcTimestamp,
   actor: actorSchema,
-  undone: z.boolean(),
+  undone: S.Boolean,
 });
-export type Import = z.infer<typeof importSchema>;
+export type Import = typeof importSchema.Type;
 
 /** A bank a connection can be made to, as the provider names it. */
-export const bankSchema = z.object({
-  name: z.string().min(1).max(200),
+export const bankSchema = S.Struct({
+  name: S.NonEmptyString.check(S.isMaxLength(200)),
   /** ISO 3166, two letters. */
-  country: z.string().regex(/^[A-Z]{2}$/),
-  logo: z.string().url().nullable().default(null),
+  country: S.String.check(S.isPattern(/^[A-Z]{2}$/)),
+  logo: S.NullOr(urlString).pipe(S.withDecodingDefault(Effect.succeed(null))),
 });
-export type Bank = z.infer<typeof bankSchema>;
+export type Bank = typeof bankSchema.Type;
 
 /**
  * The workspace's own application with Enable Banking, the licensed service bank connections go
  * through: its owner registers it there and brings its id and key. `redirectUrl` is what they
  * register with it, so a bank sends them back here.
  */
-export const bankApplicationSchema = z.object({
-  appId: z.string().nullable(),
-  redirectUrl: z.string().url(),
+export const bankApplicationSchema = S.Struct({
+  appId: S.NullOr(S.String),
+  redirectUrl: urlString,
 });
-export type BankApplication = z.infer<typeof bankApplicationSchema>;
+export type BankApplication = typeof bankApplicationSchema.Type;
 
 /** `privateKey`: the application's, in PEM. Kept sealed, and never sent back. */
-export const setBankApplicationSchema = z.object({
-  appId: z.string().trim().min(8).max(100),
-  privateKey: z.string().trim().min(200).max(10_000),
+export const setBankApplicationSchema = S.Struct({
+  appId: S.Trim.check(S.isMinLength(8)).check(S.isMaxLength(100)),
+  privateKey: S.Trim.check(S.isMinLength(200)).check(S.isMaxLength(10_000)),
 });
-export type SetBankApplication = z.infer<typeof setBankApplicationSchema>;
+export type SetBankApplication = typeof setBankApplicationSchema.Type;
 
 /** A line the bank shows but hasn't booked: not a fact yet, so not in the ledger. */
-export const pendingLineSchema = z.object({
-  bookedOn: daySchema.nullable(),
+export const pendingLineSchema = S.Struct({
+  bookedOn: S.NullOr(daySchema),
   amountMinor: minorSchema,
   currency: currencySchema,
-  description: z.string(),
+  description: S.String,
 });
-export type PendingLine = z.infer<typeof pendingLineSchema>;
+export type PendingLine = typeof pendingLineSchema.Type;
 
 /**
  * A read-only connection from one bank account to one of the ledger's. `expired`: the consent
  * given at the bank has run out, and is given again by reconnecting.
  */
-export const feedSchema = z.object({
+export const feedSchema = S.Struct({
   id: idSchema,
   accountId: idSchema,
-  bank: bankSchema.pick({ name: true, country: true }),
-  status: z.enum(["connected", "expired", "failed"]),
+  bank: bankSchema.mapFields(Struct.pick(["name", "country"])),
+  status: S.Literals(["connected", "expired", "failed"]),
   /** Why the last sync failed, in words for the user. */
-  error: z.string().nullable(),
-  lastSyncedAt: z.string().datetime().nullable(),
+  error: S.NullOr(S.String),
+  lastSyncedAt: S.NullOr(utcTimestamp),
   /** The consent's end: the bank asks for it again after this. */
-  validUntil: z.string().datetime(),
+  validUntil: utcTimestamp,
   /** The earliest day the bank gave lines for. */
-  historyFrom: daySchema.nullable(),
-  pending: z.array(pendingLineSchema),
+  historyFrom: S.NullOr(daySchema),
+  pending: S.mutable(S.Array(pendingLineSchema)),
 });
-export type Feed = z.infer<typeof feedSchema>;
+export type Feed = typeof feedSchema.Type;
 
 /** `accountId`: the ledger account the bank account feeds; absent, one is found by its IBAN or made. */
-export const connectBankSchema = z.object({
-  bank: bankSchema.pick({ name: true, country: true }),
-  accountId: idSchema.optional(),
+export const connectBankSchema = S.Struct({
+  bank: bankSchema.mapFields(Struct.pick(["name", "country"])),
+  accountId: S.optional(idSchema),
 });
-export type ConnectBank = z.infer<typeof connectBankSchema>;
+export type ConnectBank = typeof connectBankSchema.Type;
 
 /** `url`: where the user gives consent at their bank. Absent: the connection is already made. */
-export const connectBankResponseSchema = z.object({
-  url: z.string().url().nullable(),
-  feeds: z.array(feedSchema),
+export const connectBankResponseSchema = S.Struct({
+  url: S.NullOr(urlString),
+  feeds: S.mutable(S.Array(feedSchema)),
 });
-export type ConnectBankResponse = z.infer<typeof connectBankResponseSchema>;
+export type ConnectBankResponse = typeof connectBankResponseSchema.Type;
 
-export const undoSchema = z.object({ batch: z.string().min(1).max(64) });
+export const undoSchema = S.Struct({ batch: S.NonEmptyString.check(S.isMaxLength(64)) });
 
 export const EXPORT_FORMATS = ["csv", "json"] as const;
-export const exportFormatSchema = z.enum(EXPORT_FORMATS);
-export type ExportFormat = z.infer<typeof exportFormatSchema>;
+export const exportFormatSchema = S.Literals(EXPORT_FORMATS);
+export type ExportFormat = typeof exportFormatSchema.Type;
 
 /** The whole workspace, in a form another tool can read. */
-export const workspaceExportSchema = z.object({
-  format: z.literal("otter-accounting"),
-  version: z.literal(1),
-  exportedAt: z.string().datetime(),
-  workspace: workspaceSchema.pick({ name: true, kind: true, currency: true }),
-  accounts: z.array(accountSchema),
-  categories: z.array(categorySchema),
-  tabs: z.array(tabSchema),
-  entries: z.array(entryDetailSchema.omit({ history: true })),
-  changes: z.array(changeSchema),
+export const workspaceExportSchema = S.Struct({
+  format: S.Literal("otter-accounting"),
+  version: S.Literal(1),
+  exportedAt: utcTimestamp,
+  workspace: workspaceSchema.mapFields(Struct.pick(["name", "kind", "currency"])),
+  accounts: S.mutable(S.Array(accountSchema)),
+  categories: S.mutable(S.Array(categorySchema)),
+  tabs: S.mutable(S.Array(tabSchema)),
+  entries: S.mutable(S.Array(entryDetailSchema.mapFields(Struct.omit(["history"])))),
+  changes: S.mutable(S.Array(changeSchema)),
 });
-export type WorkspaceExport = z.infer<typeof workspaceExportSchema>;
+export type WorkspaceExport = typeof workspaceExportSchema.Type;
 
-export const apiErrorSchema = z.object({
-  error: z.object({ code: z.string(), message: z.string() }),
+export const apiErrorSchema = S.Struct({
+  error: S.Struct({ code: S.String, message: S.String }),
 });
-export type ApiError = z.infer<typeof apiErrorSchema>;
+export type ApiError = typeof apiErrorSchema.Type;
 
 export type ApiSuccess<T> = { data: T };
 /** Undo takes the batch ID. A null batch means nothing changed and there is nothing to undo. */
 export type ApiChanged<T> = { data: T; batch: string | null };
 
 /** An Otter Accounting session for the Otter session that asked, until `expiresAt` (ms). */
-export const sessionResponseSchema = z.object({
-  token: z.string(),
-  expiresAt: z.number(),
+export const sessionResponseSchema = S.Struct({
+  token: S.String,
+  expiresAt: S.Finite,
 });

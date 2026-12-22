@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import {
   type KeybindingOperations,
   type PreferenceOperations,
@@ -18,19 +19,28 @@ import { checkPreferenceOwner } from "./session.ts";
 
 const owned = <A>(owner: string | null | undefined, action: Effect.Effect<A, Error>) =>
   evaluate(() => checkPreferenceOwner(owner)).pipe(Effect.andThen(action));
+const readSettingsPatch = S.decodeUnknownResult(settingsPatch, {
+  onExcessProperty: "error",
+  errors: "all",
+});
 
 export const settingsApi: Operations<SettingsOperations> = {
   get: () => readSettings,
   set: (params) =>
     Effect.gen(function* () {
-      const patch = settingsPatch.safeParse(params);
-      if (!patch.success) {
-        const field = patch.error.issues[0]?.path[0];
+      const patch = readSettingsPatch(params);
+      if (patch._tag === "Failure") {
+        const issue = patch.failure.issue;
+        const first =
+          issue._tag === "Composite"
+            ? issue.issues.find((i) => i._tag === "Pointer" && i.issue._tag !== "UnexpectedKey")
+            : undefined;
+        const field = first?._tag === "Pointer" ? first.path[0] : undefined;
         return yield* Effect.fail(
           new Error(field ? `Invalid setting: ${String(field)}.` : "Invalid settings."),
         );
       }
-      const values = Object.entries(patch.data).filter(([, value]) => value !== undefined);
+      const values = Object.entries(patch.success).filter(([, value]) => value !== undefined);
       return yield* values.length ? changeSettings(Object.fromEntries(values)) : readSettings;
     }),
 };

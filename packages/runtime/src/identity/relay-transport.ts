@@ -1,11 +1,13 @@
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
 import { attempt } from "../effects.ts";
 import { requestTimeout } from "../pool.ts";
 import { platform } from "../platform.ts";
 import { RelayError } from "./errors.ts";
 
-const refusal = z.object({ error: z.string().optional() });
+const refusal = S.Struct({ error: S.optional(S.String) });
+const readRefusalOption = S.decodeUnknownOption(refusal);
 
 export const request = Effect.fnUntraced(function* <T = unknown>(
   method: string,
@@ -37,7 +39,7 @@ export const request = Effect.fnUntraced(function* <T = unknown>(
           const raw = yield* attempt(() => response.json()).pipe(
             Effect.catch(() => Effect.succeed(null)),
           );
-          const error = refusal.safeParse(raw).data?.error;
+          const error = Option.getOrUndefined(readRefusalOption(raw))?.error;
           return yield* Effect.fail(
             new RelayError(response.status, error || `The relay answered ${response.status}.`),
           );

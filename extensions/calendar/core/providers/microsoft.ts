@@ -6,9 +6,11 @@
  * services/calendar-invites.ts replies by email instead.
  */
 
+import * as Option from "effect/Option";
+import * as G from "effect/SchemaGetter";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { z } from "zod";
 import { evaluate, asError } from "@otter/runtime/effects";
 import {
   CalendarSyncExpired,
@@ -48,7 +50,7 @@ const accessError = (err: Error): Error | NoCalendarAccess =>
     ? new NoCalendarAccess(err.message)
     : err;
 const calendarGraph = <A>(
-  answer: z.ZodType<A>,
+  answer: S.ConstraintDecoder<A>,
   accountId: string,
   path: string,
   init: GraphInit = {},
@@ -65,41 +67,52 @@ const writeGraph = Effect.fnUntraced(function* (accountId: string, path: string,
   yield* evaluate(owner.assertActive);
 });
 
-const str = z.string().optional().catch(undefined);
-const flag = z.boolean().optional().catch(undefined);
-const time = z.object({ dateTime: str, timeZone: str });
-type ApiTime = z.infer<typeof time>;
-const emailAddress = z.object({ address: str, name: str }).nullish();
-const status = z.object({ response: str }).nullish();
-const eventAnswer = z.object({
-  id: z.string(),
+const str = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const flag = S.optional(S.Boolean).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const time = S.Struct({ dateTime: str, timeZone: str });
+type ApiTime = typeof time.Type;
+const emailAddress = S.optional(S.NullOr(S.Struct({ address: str, name: str })));
+const status = S.optional(S.NullOr(S.Struct({ response: str })));
+const eventAnswer = S.Struct({
+  id: S.String,
   subject: str,
   bodyPreview: str,
-  start: time.nullish(),
-  end: time.nullish(),
+  start: S.optional(S.NullOr(time)),
+  end: S.optional(S.NullOr(time)),
   isAllDay: flag,
   isCancelled: flag,
   isOrganizer: flag,
   showAs: str,
-  location: z.object({ displayName: str }).nullish(),
-  organizer: z.object({ emailAddress }).nullish(),
-  attendees: z.array(z.object({ emailAddress, status })).nullish(),
+  location: S.optional(S.NullOr(S.Struct({ displayName: str }))),
+  organizer: S.optional(S.NullOr(S.Struct({ emailAddress }))),
+  attendees: S.optional(S.NullOr(S.mutable(S.Array(S.Struct({ emailAddress, status }))))),
   responseStatus: status,
-  onlineMeeting: z.object({ joinUrl: str }).nullish(),
+  onlineMeeting: S.optional(S.NullOr(S.Struct({ joinUrl: str }))),
   onlineMeetingUrl: str,
   webLink: str,
   type: str,
   seriesMasterId: str,
   isReminderOn: flag,
-  reminderMinutesBeforeStart: z.number().optional().catch(undefined),
-  "@removed": z.unknown().optional(),
+  reminderMinutesBeforeStart: S.optional(S.Finite).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  "@removed": S.optional(S.Unknown),
 });
-type ApiEvent = z.infer<typeof eventAnswer>;
-const eventPage = z.object({
-  value: z
-    .array(eventAnswer)
-    .nullish()
-    .transform((value) => value ?? []),
+type ApiEvent = typeof eventAnswer.Type;
+const pageItems = <A>(item: S.Decoder<A>) =>
+  S.optional(S.Unknown).pipe(
+    S.decode({
+      decode: G.transformOptional((value) => Option.some(Option.getOrUndefined(value) ?? [])),
+      encode: G.passthrough(),
+    }),
+    S.decodeTo(S.mutable(S.Array(item))),
+  );
+const eventPage = S.Struct({
+  value: pageItems(eventAnswer),
   "@odata.nextLink": str,
   "@odata.deltaLink": str,
 });
@@ -325,22 +338,19 @@ const NAMED_COLORS: Record<string, string> = {
   maxColor: "#7f7f7f",
 };
 
-const calendarAnswer = z.object({
-  id: z.string(),
+const calendarAnswer = S.Struct({
+  id: S.String,
   name: str,
   hexColor: str,
   color: str,
   isDefaultCalendar: flag,
   canEdit: flag,
-  owner: z.object({ address: str }).nullish(),
-  allowedOnlineMeetingProviders: z.array(z.string()).nullish(),
+  owner: S.optional(S.NullOr(S.Struct({ address: str }))),
+  allowedOnlineMeetingProviders: S.optional(S.NullOr(S.mutable(S.Array(S.String)))),
 });
-type ApiCalendar = z.infer<typeof calendarAnswer>;
-const calendarPage = z.object({
-  value: z
-    .array(calendarAnswer)
-    .nullish()
-    .transform((value) => value ?? []),
+type ApiCalendar = typeof calendarAnswer.Type;
+const calendarPage = S.Struct({
+  value: pageItems(calendarAnswer),
   "@odata.nextLink": str,
 });
 export const listCalendars = Effect.fnUntraced(function* (
@@ -489,24 +499,29 @@ export const syncEvents = Effect.fnUntraced(function* (
  * One Graph subscription to the mailbox's events, every calendar's, as mail's
  * (`watch.ts`): to the relay's calendar address, renewed a day before it lapses.
  */
-const subscription = z.looseObject({
-  id: z.string(),
-  notificationUrl: z.string(),
-  expiration: z.number(),
-});
-type Subscription = z.infer<typeof subscription>;
+const subscription = S.StructWithRest(
+  S.Struct({
+    id: S.String,
+    notificationUrl: S.String,
+    expiration: S.Finite,
+  }),
+  [S.Record(S.String, S.Unknown)],
+);
+type Subscription = typeof subscription.Type;
 
 const LIFETIME_MS = 70 * 60 * 60_000;
 const RENEW_BEFORE_MS = 24 * 60 * 60_000;
 const subscriptionKey = (accountId: string) => `outlookCalendarSubscription:${accountId}`;
+const decodeSubscription = S.decodeUnknownSync(subscription);
 
 function readSubscription(accountId: string): Subscription | null {
   try {
-    return subscription.parse(JSON.parse(state.getKv(subscriptionKey(accountId)) || "null"));
+    return decodeSubscription(JSON.parse(state.getKv(subscriptionKey(accountId)) || "null"));
   } catch {
     return null;
   }
 }
+const subscriptionAnswer = S.Struct({ id: S.String });
 
 export const watchEvents = Effect.fnUntraced(function* (
   accountId: string,
@@ -540,7 +555,7 @@ export const watchEvents = Effect.fnUntraced(function* (
       }
       yield* evaluate(check);
       if (!id) {
-        created = (yield* askGraph(z.object({ id: z.string() }), accountId, "/subscriptions", {
+        created = (yield* askGraph(subscriptionAnswer, accountId, "/subscriptions", {
           method: "POST",
           assertActive: check,
           body: {
@@ -706,26 +721,34 @@ export const respondToEvent = Effect.fnUntraced(function* (
     ),
   );
 });
-const scheduleAnswer = z.object({
-  value: z
-    .array(
-      z.object({
-        scheduleId: z.string(),
-        scheduleItems: z
-          .array(
-            z.object({
-              status: str,
-              subject: str,
-              isPrivate: flag,
-              start: time.nullish(),
-              end: time.nullish(),
-            }),
-          )
-          .nullish(),
-        error: z.unknown().optional(),
-      }),
-    )
-    .nullish(),
+const scheduleAnswer = S.Struct({
+  value: S.optional(
+    S.NullOr(
+      S.mutable(
+        S.Array(
+          S.Struct({
+            scheduleId: S.String,
+            scheduleItems: S.optional(
+              S.NullOr(
+                S.mutable(
+                  S.Array(
+                    S.Struct({
+                      status: str,
+                      subject: str,
+                      isPrivate: flag,
+                      start: S.optional(S.NullOr(time)),
+                      end: S.optional(S.NullOr(time)),
+                    }),
+                  ),
+                ),
+              ),
+            ),
+            error: S.optional(S.Unknown),
+          }),
+        ),
+      ),
+    ),
+  ),
 });
 const utc = (time: ApiTime | null | undefined) =>
   time?.dateTime ? new Date(`${time.dateTime.replace(/Z$/, "")}Z`).toISOString() : "";

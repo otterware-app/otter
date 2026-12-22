@@ -1,4 +1,6 @@
-import { z } from "zod";
+import { readableItems } from "@otter/shared/schema";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import type { SqlDatabase } from "@otter/runtime/platform";
 import { databaseFor, stmt, transaction as sqliteTransaction } from "@otter/runtime/sqlite";
 import type { CalendarEvent, CalendarInfo } from "./providers/provider.ts";
@@ -96,20 +98,22 @@ export function timesOf(event: CalendarEvent): { startMs: number; endMs: number 
   return { startMs, endMs };
 }
 
-const eventFields = z.object({
-  id: z.string(),
-  title: z.string(),
-  start: z.string(),
-  end: z.string(),
-  allDay: z.boolean(),
-  attendees: z.array(z.object({ email: z.string() })),
-  reminders: z.array(z.number()).nullish(),
+const eventFields = S.Struct({
+  id: S.String,
+  title: S.String,
+  start: S.String,
+  end: S.String,
+  allDay: S.Boolean,
+  attendees: S.mutable(S.Array(S.Struct({ email: S.String }))),
+  reminders: S.optional(S.NullOr(S.mutable(S.Array(S.Finite)))),
 });
-const storedEvent = z.custom<CalendarEvent>((value) => eventFields.safeParse(value).success);
+const isEvent = S.is(eventFields);
+const storedEvent = S.declare((value): value is CalendarEvent => isEvent(value));
+const readStoredEvent = S.decodeUnknownOption(storedEvent);
 
 function parse(row: Record<string, unknown>): CalendarEvent | null {
   try {
-    return storedEvent.safeParse(JSON.parse(String(row.event))).data ?? null;
+    return Option.getOrUndefined(readStoredEvent(JSON.parse(String(row.event)))) ?? null;
   } catch {
     return null;
   }
@@ -260,25 +264,28 @@ export function windowOf(accountId: string, calendarId: string): Window | null {
     : null;
 }
 
-const calendarFields = z.object({
-  id: z.string(),
-  name: z.string(),
-  reminders: z.array(z.number()).nullish(),
+const calendarFields = S.Struct({
+  id: S.String,
+  name: S.String,
+  reminders: S.optional(S.NullOr(S.mutable(S.Array(S.Finite)))),
 });
-const storedCalendar = z.custom<CalendarInfo>((value) => calendarFields.safeParse(value).success);
-const storedList = z.looseObject({
-  calendars: z
-    .array(storedCalendar.nullable().catch(null))
-    .transform((items) => items.filter((item) => item !== null)),
-  needsAccess: z.boolean().optional(),
-  syncedAt: z.number(),
-});
+const isCalendar = S.is(calendarFields);
+const storedCalendar = S.declare((value): value is CalendarInfo => isCalendar(value));
+const storedList = S.StructWithRest(
+  S.Struct({
+    calendars: readableItems(storedCalendar),
+    needsAccess: S.optional(S.Boolean),
+    syncedAt: S.Finite,
+  }),
+  [S.Record(S.String, S.Unknown)],
+);
+const readStoredList = S.decodeUnknownSync(storedList);
 
 export function getList(accountId: string): StoredList | null {
   const row = getDb().prepare("SELECT list FROM calendar_lists WHERE accountId = ?").get(accountId);
   if (!row) return null;
   try {
-    return storedList.parse(JSON.parse(String(row.list)));
+    return readStoredList(JSON.parse(String(row.list)));
   } catch {
     return null;
   }

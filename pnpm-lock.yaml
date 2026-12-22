@@ -1352,9 +1352,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.5
-        version: 4.6.5
       zustand:
         specifier: 'catalog:'
         version: 5.0.15(@types/react@19.3.0)(react@19.3.0)(use-sync-external-store@1.7.0(react@19.3.0))
@@ -2015,9 +2012,6 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.2.1
-      zod:
-        specifier: ^4.6.5
-        version: 4.6.5
     devDependencies:
       typescript:
         specifier: 'catalog:'
@@ -2203,9 +2197,6 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.2.1
-      zod:
-        specifier: ^4.6.5
-        version: 4.6.5
     devDependencies:
       typescript:
         specifier: 'catalog:'
@@ -2228,9 +2219,6 @@ importers:
       jose:
         specifier: ^6.2.12
         version: 6.2.12
-      zod:
-        specifier: ^4.6.5
-        version: 4.6.5
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
