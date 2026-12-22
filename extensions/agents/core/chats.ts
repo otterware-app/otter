@@ -29,123 +29,28 @@ import { getProviderSettings } from "./settings.ts";
 import { logger } from "@otter/runtime/logger";
 import { getOtterUser } from "@otter/runtime/identity/otter-account";
 
+/**
+ * Agent chats (contracts' chats.ts), the account's (agent-sync.ts): read from this device's copy,
+ * a chat and each of its turns an entry. The renderer saves each change as it comes, sending
+ * only the turns that changed: a long chat that streams writes one turn, not itself whole.
+ */
+
 export { CHATS_CHANGED } from "@otter/runtime/identity/account-sync";
 
-const target = z.discriminatedUnion("kind", [
-  z.object({ kind: z.enum(["thread", "draft", "label"]), id: z.string(), accountId: z.string() }),
-  z.object({ kind: z.literal("theme"), id: z.string() }),
-  z.object({
-    kind: z.literal("event"),
-    id: z.string(),
-    accountId: z.string(),
-    url: z.string().nullable(),
-  }),
-]);
-const optionalText = z.string().optional();
-export const storedTurn = z.object({
+/**
+ * What the account keeps may come from a newer Otter on another device: checked only for what
+ * tells it is a chat or a turn, and kept whole, so nothing this version doesn't know is lost.
+ */
+const isTurn = z.looseObject({
   id: z.string(),
   role: z.enum(["user", "assistant"]),
   text: z.string(),
-  items: z
-    .array(
-      z.discriminatedUnion("kind", [
-        z.object({ kind: z.literal("text"), id: optionalText, text: z.string() }),
-        z.object({
-          kind: z.literal("step"),
-          id: optionalText,
-          output: optionalText,
-          step: z.object({
-            kind: z.enum(["command", "read", "edit", "search", "web", "skill", "tool"]),
-            title: z.string(),
-            detail: optionalText,
-            source: optionalText,
-            compaction: z.literal(true).optional(),
-          }),
-        }),
-      ]),
-    )
-    .optional(),
-  changes: z
-    .array(
-      z.object({
-        title: z.string(),
-        action: z.enum(["created", "updated", "deleted", "trashed", "restored"]),
-        target,
-      }),
-    )
-    .optional(),
-  context: z
-    .object({
-      subjects: z.array(z.string()),
-      count: z.number(),
-      kind: z.enum(["draft", "sent", "mail", "mixed", "quote"]),
-      items: z.array(z.object({ title: z.string(), target })).optional(),
-    })
-    .optional(),
-  skill: optionalText,
-  intent: z.enum(["queued", "steer", "promoted"]).optional(),
-  attachments: z
-    .array(
-      z.object({
-        id: optionalText,
-        name: z.string(),
-        kind: z.enum(["image", "file"]),
-        size: z.number(),
-        thumb: optionalText,
-      }),
-    )
-    .optional(),
-  citations: z.array(z.object({ text: z.string(), comment: optionalText })).optional(),
-  error: optionalText,
-  forked: z.boolean().optional(),
-  spoken: z.literal(true).optional(),
-  delivered: z
-    .discriminatedUnion("kind", [
-      z.object({
-        kind: z.literal("automation"),
-        jobId: optionalText,
-        name: optionalText,
-        schedule: optionalText,
-      }),
-      z.object({ kind: z.literal("message"), from: optionalText }),
-    ])
-    .optional(),
-  startedAt: z.number().optional(),
-  finishedAt: z.number().optional(),
 });
-const turnRecord = z.object({ turn: storedTurn });
-export const storedChat = z.object({
-  id: z.string(),
-  title: z.string(),
-  provider: z.string(),
-  sessionId: z.string().nullable().default(null),
-  sessionOwned: z.boolean().default(false),
-  lastResponseId: z.string().nullable().default(null),
-  device: z.object({ id: z.string(), name: z.string() }).nullable().default(null),
-  createdAt: z.number(),
-  updatedAt: z.number().catch(0),
-  snoozedUntil: z.number().nullish(),
-  settledAt: z.number().nullish(),
-  pinnedAt: z.number().nullish(),
-  returnedAt: z.number().nullish(),
-  tabs: z
-    .array(
-      z.object({
-        id: z.string(),
-        title: z.string(),
-        addedAt: z.number(),
-        made: z.boolean().optional(),
-        closedAt: z.number().nullish(),
-        ref: z.discriminatedUnion("kind", [
-          z.object({ kind: z.enum(["thread", "draft"]), id: z.string(), accountId: z.string() }),
-          z.object({ kind: z.literal("page"), url: z.string() }),
-          z.object({ kind: z.literal("file"), href: z.string() }),
-        ]),
-      }),
-    )
-    .default([]),
-  cursor: z.string().nullish(),
-});
+const isChat = z.looseObject({ id: z.string(), title: z.string(), provider: z.string() });
+export const storedTurn = z.custom<ChatTurn>((value) => isTurn.safeParse(value).success);
+export const storedChat = z.custom<ChatRecord>((value) => isChat.safeParse(value).success);
+const turnRecord = z.looseObject({ turn: storedTurn });
+
 function record(id: string) {
   const value = entry<unknown>(chatKey(id));
   return value == null ? value : storedChat.parse(value);
@@ -197,10 +102,11 @@ export const listChats = (
        WHERE c.key >= 'chat/' AND c.key < 'chat0' AND c.value IS NOT NULL ORDER BY c.updated DESC`,
       )
       .all()
-      .map((row) => ({
-        ...storedChat.parse(JSON.parse(String(row.value))),
-        ...(row.last != null && { lastMessageAt: Number(row.last) }),
-      }));
+      .flatMap((row) => {
+        const chat = storedChat.safeParse(JSON.parse(String(row.value)));
+        if (!chat.success) return [];
+        return [{ ...chat.data, ...(row.last != null && { lastMessageAt: Number(row.last) }) }];
+      });
     return { chats, device: device() };
   });
 
@@ -238,7 +144,7 @@ export const searchChats = (
       best.set(id, {
         id,
         turnId: String(row.key).split("/").at(-1)!,
-        role: storedTurn.shape.role.parse(row.role),
+        role: isTurn.shape.role.parse(row.role),
         snippet: messageSnippet(text, match.offset),
         ...match,
       });

@@ -17,22 +17,25 @@ const WORN = "otter:theme";
 const MODES = ["light", "dark"] as const;
 
 type Palette = Record<string, string>;
+type StoredTheme = {
+  id: string;
+  label: string;
+  appearance: ThemeAppearance;
+  colors: Palette;
+  variants?: Partial<Record<ThemeAppearance, Palette>>;
+};
+
 const palette = z.record(z.string(), z.string());
-const storedTheme = z.object({
-  id: z.string(),
-  label: z.string(),
-  appearance: z.enum(["light", "dark"]),
-  colors: palette,
-  variants: z.object({ light: palette.optional(), dark: palette.optional() }).optional(),
-});
-type StoredTheme = z.infer<typeof storedTheme>;
+const isTheme = z.looseObject({ id: z.string(), colors: palette });
+/** Kept whole: an edit writes the whole library back. */
+const storedTheme = z.custom<StoredTheme>((value) => isTheme.safeParse(value).success);
+
 function library(raw: string | undefined): StoredTheme[] {
   try {
-    const list: unknown = JSON.parse(raw ?? "[]");
     return z
-      .array(storedTheme.nullable().catch(null))
-      .parse(list)
-      .filter((theme) => theme !== null);
+      .array(z.unknown())
+      .parse(JSON.parse(raw ?? "[]"))
+      .flatMap((value) => storedTheme.safeParse(value).data ?? []);
   } catch {
     return [];
   }

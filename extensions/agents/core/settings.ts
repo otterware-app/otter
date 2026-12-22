@@ -29,6 +29,14 @@ import type {
   ProviderSettings,
 } from "@otter/contracts/agent-provider";
 
+/**
+ * The agents you added (each one's kind, name, picture and settings, and the one new chats start
+ * with), from the account's (agent-sync.ts): what every device shares, and over it this device's
+ * own fields (a CLI's path). Their secrets (a Hermes API key, an OpenClaw token) follow the account
+ * too, except the ones that pair this device alone; they're in the platform's secrets under the
+ * agent's id, never sent to the renderer, never logged.
+ */
+
 const fields = z.record(z.string(), z.unknown());
 const storedAgent = z.object({
   id: z.string(),
@@ -76,7 +84,7 @@ export function getProviderSettings(): ProviderSettings {
   if (!getOtterUser()) return { selected: null, agents: [] };
   const device = deviceId();
   const agents = entries<unknown>("agent/")
-    .map(({ value }) => storedAgent.parse(value))
+    .flatMap(({ value }) => storedAgent.safeParse(value).data ?? [])
     .sort((a, b) => a.addedAt - b.addedAt)
     .map((record) => onDevice(record, device));
   return { selected: selectedAgent.parse(entry<unknown>(SELECTED_KEY)), agents };
@@ -97,7 +105,9 @@ export const saveProviderSettings = (next: ProviderSettings) =>
     const mutations: AgentMutation[] = [];
     let addedAt = Math.max(
       0,
-      ...entries<unknown>("agent/").map(({ value }) => storedAgent.parse(value).addedAt),
+      ...entries<unknown>("agent/").map(
+        ({ value }) => storedAgent.safeParse(value).data?.addedAt ?? 0,
+      ),
     );
     for (const agent of next.agents) {
       const before = current.agents.find((a) => a.id === agent.id);

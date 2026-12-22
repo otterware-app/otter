@@ -31,7 +31,7 @@ vi.mock("./settings.ts", () => ({
   getProviderSettings: () => ({ agents: [{ id: "cc", kind: "claude" }] }),
 }));
 
-const { saveChat } = await import("./chats.ts");
+const { getChat, saveChat } = await import("./chats.ts");
 
 const record = (over: Partial<ChatRecord> = {}): ChatRecord => ({
   id: "c1",
@@ -165,4 +165,11 @@ it("only adds missing turns when what it recovers is older than the chat", async
     [],
     100,
   ]);
+});
+
+it("keeps what a newer Otter wrote in a message, unknown to this one", async () => {
+  kept.entries.set("chat/c1", record());
+  const newer = { ...turn("a-9", { text: "Hi" }), items: [{ kind: "chart", bars: [1, 2] }] };
+  kept.turns = [newer];
+  expect((await Effect.runPromise(getChat("c1")))?.turns).toEqual([newer]);
 });
