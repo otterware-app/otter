@@ -1,4 +1,6 @@
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import type { AgentMutation } from "@otter/contracts/agent-sync";
 import * as Semaphore from "effect/Semaphore";
 
@@ -7,12 +9,17 @@ import { attempt, evaluate } from "../effects.ts";
 import { logger } from "../logger.ts";
 import { platform } from "../platform.ts";
 import { commit } from "../writes.ts";
-import { accountDb, setState, state, transaction } from "./account-store.ts";
+import { accountDb, save, savedAs, state, transaction } from "./account-store.ts";
 import { protectChanges, clearUnusedSecrets, type StoredMutation } from "./outbox-secrets.ts";
 import { getOtterUser } from "./otter-account.ts";
 
 // Only a newer, successfully committed connection may survive an earlier refusal.
-type SecretBinding = boolean | { pending: number };
+const secretBinding = S.Union([S.Boolean, S.Struct({ pending: S.Finite })]).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(false))),
+);
+type SecretBinding = typeof secretBinding.Type;
+const bindingOf = (key: string) => savedAs<SecretBinding>(key, secretBinding);
+const bind = (key: string, binding: SecretBinding) => save(key, binding);
 
 const keychain = backendCache(() => ({
   lock: Semaphore.makeUnsafe(1),
@@ -38,10 +45,10 @@ export const readAgentSecret = Effect.fnUntraced(function* (
 ): Effect.fn.Return<string, Error> {
   const owner = getOtterUser();
   if (!owner || !current()) return "";
-  const user = state<string>("user");
+  const user = state("user");
   if (user && user !== owner.id) return "";
   // Only the original account may claim a pairing from an install that didn't track it.
-  const recorded = state<SecretBinding>(key);
+  const recorded = bindingOf(key);
   if (recorded === false || (recorded === null && state("account-cleared"))) return "";
   const host = captureBackend();
   const { versions } = keychain();
@@ -51,7 +58,7 @@ export const readAgentSecret = Effect.fnUntraced(function* (
   );
   if (!host() || !value || !current() || getOtterUser() !== owner || versions.get(key) !== version)
     return "";
-  if (recorded === null) yield* evaluate(() => setState(key, true));
+  if (recorded === null) yield* evaluate(() => bind(key, true));
   return value;
 });
 
@@ -92,7 +99,7 @@ export function commitSecrets(
               const connections = apply(queued);
               for (const [key, value] of changes) {
                 const pending = connections?.get(key.split("/")[1]!);
-                setState(key, value !== null && (pending ? { pending } : true));
+                bind(key, value !== null && (pending ? { pending } : true));
               }
             }),
           );
@@ -110,11 +117,11 @@ export function commitSecrets(
 export function maskSecrets(keys: Iterable<string>, through?: number) {
   for (const key of keys) {
     if (through !== undefined) {
-      const binding = state<SecretBinding>(key);
+      const binding = bindingOf(key);
       if (binding && typeof binding === "object" && binding.pending > through) continue;
     }
     invalidate(key);
-    setState(key, false);
+    bind(key, false);
   }
 }
 
@@ -143,7 +150,7 @@ export const saveRemoteSecrets = Effect.fnUntraced(function* (
         if (value === null) yield* attempt(() => secrets.delete(name));
         else if (changed) yield* attempt(() => secrets.set(name, value));
         if (!current()) return false;
-        yield* evaluate(() => setState(key, value !== null));
+        yield* evaluate(() => bind(key, value !== null));
         if (changed) agents.add(key.split("/")[1]!);
       }),
     );

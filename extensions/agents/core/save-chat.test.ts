@@ -30,6 +30,7 @@ vi.mock("@otter/runtime/identity/account-sync", () => ({
   }),
   deviceId: () => "mac",
   entry: (key: string) => kept.entries.get(key),
+  entryRemoved: (key: string) => kept.entries.get(key) === null,
   mutate: answering(kept.mutate),
   onSynced: vi.fn(),
   ownsAccountData: () => true,

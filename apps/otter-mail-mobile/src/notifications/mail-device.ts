@@ -11,6 +11,7 @@ import {
   requestPermissionsAsync,
   IosAuthorizationStatus,
 } from "expo-notifications";
+import * as S from "effect/Schema";
 import { AppState } from "react-native";
 
 import type { Mailbox } from "@otter/extension-mail/mobile/mailboxes";
@@ -54,6 +55,12 @@ export function pushMailboxes(mailboxes: Mailbox[], connections: NotificationCon
 }
 
 type Configuration = ReturnType<typeof pushMailboxes> & { userId: string; mode: NotificationsMode };
+const isConfiguration = S.is(
+  S.Struct({ userId: S.String, mode: S.String, mailboxes: S.Array(S.String) }),
+);
+export const readConfiguration = S.decodeUnknownSync(
+  S.fromJsonString(S.declare((value): value is Configuration => isConfiguration(value))),
+);
 let pending = Promise.resolve();
 const report = (error: unknown) => console.warn("Mail notifications", error);
 

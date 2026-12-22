@@ -2,6 +2,7 @@ import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
 import { answering, gate } from "@otter/runtime/testing";
 import { onTestFinished, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -611,7 +612,7 @@ describe("agent sync", () => {
     expect(await view(mac)).toEqual({ chats: [], agents: { selected: null, agents: [] } });
     expect(await Effect.runPromise(mac.chats.getChat("c1"))).toBeNull();
     expect(await Effect.runPromise(mac.chats.searchChats("venue"))).toEqual([]);
-    expect(mac.sync.entry("agent/h1")).toBeUndefined();
+    expect(mac.sync.entry("agent/h1", S.Json)).toBeUndefined();
     await Effect.runPromise(mac.sync.syncAccountData());
     expect((await view(mac)).chats).toEqual([]);
     expect(mac.secrets.has("agent:h1:key")).toBe(false);
@@ -1067,7 +1068,7 @@ describe("agent sync", () => {
       old.resolve();
       await Promise.all([stale, fresh]);
     }
-    expect(mac.sync.entry("pref/theme")).toBe("new");
+    expect(mac.sync.entry("pref/theme", S.Json)).toBe("new");
   });
 
   it("ignores an old account's refused batch after a different sign-in", async () => {
@@ -1094,7 +1095,7 @@ describe("agent sync", () => {
     relay.hold = null;
     release();
     await stale;
-    expect(mac.sync.entry("pref/theme")).toBe("new");
+    expect(mac.sync.entry("pref/theme", S.Json)).toBe("new");
     await Effect.runPromise(mac.sync.syncAccountData());
     expect(relay.entries.get("pref/theme")?.value).toBe("new");
   });
@@ -1115,7 +1116,7 @@ describe("agent sync", () => {
     expect((await Effect.runPromise(mac.chats.getChat("cached")))?.title).toBe("Plan the offsite");
     relay.hold = null;
     await Effect.runPromise(mac.sync.syncAccountData());
-    expect(mac.sync.entry("pref/option")).toBeUndefined();
+    expect(mac.sync.entry("pref/option", S.Json)).toBeUndefined();
     expect((await Effect.runPromise(mac.chats.getChat("cached")))?.title).toBe("Plan the offsite");
   });
 

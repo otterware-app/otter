@@ -1,5 +1,6 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
 import * as Fiber from "effect/Fiber";
 import { evaluate } from "../effects.ts";
 import {
@@ -47,7 +48,7 @@ export function keepDeviceId(id: string): void {
 
 /** Before the first import finishes, only the original account may resume it after a restart. */
 export function canImportLocalAgents(): boolean {
-  const owner = state<string | true>("local-agents");
+  const owner = state("local-agents");
   return owner === null || owner === getOtterUser()?.id;
 }
 
@@ -136,7 +137,7 @@ export const mutate = Effect.fnUntraced(function* (
   }
   if (!mutations.length && !credentials.size) return;
   const user = getOtterUser();
-  const owner = state<string>("user");
+  const owner = state("user");
   if (owner && owner !== user?.id) {
     if (options.current) return yield* Effect.fail(new Error("The Otter account changed."));
     return;
@@ -170,21 +171,33 @@ export const mutate = Effect.fnUntraced(function* (
 });
 
 export function ownsAccountData(): boolean {
-  const owner = state<string>("user");
+  const owner = state("user");
   return !owner || owner === getOtterUser()?.id;
 }
 
 /** Reads one entry of the copy (never a secret's value). */
-export function entry<T>(key: string): T | null | undefined {
+function savedEntry(key: string) {
   if (!ownsAccountData()) return undefined;
-  const row = accountDb().prepare("SELECT value FROM agent_entries WHERE key = ?").get(key);
-  if (!row) return undefined;
-  return row.value === null ? null : (JSON.parse(String(row.value)) as T);
+  return accountDb().prepare("SELECT value FROM agent_entries WHERE key = ?").get(key);
 }
 
-/** The entries under `prefix` that are there (not gone) and readable: a damaged one hides only itself. */
-export function entries<T>(prefix: string): { key: string; value: T }[] {
+/** Undefined when there never was one, null once it's removed. */
+export function entry<A>(key: string, schema: S.ConstraintDecoder<A>): A | null | undefined {
+  const row = savedEntry(key);
+  if (!row) return undefined;
+  return row.value === null ? null : S.decodeUnknownSync(schema)(JSON.parse(String(row.value)));
+}
+
+export const hasEntry = (key: string) => savedEntry(key)?.value != null;
+export const entryRemoved = (key: string) => savedEntry(key)?.value === null;
+
+/** The entries under `prefix` that are there and readable: a damaged one hides only itself. */
+export function entries<A>(
+  prefix: string,
+  schema: S.ConstraintDecoder<A>,
+): { key: string; value: A }[] {
   if (!ownsAccountData()) return [];
+  const read = S.decodeUnknownSync(schema);
   return accountDb()
     .prepare(
       "SELECT key, value FROM agent_entries WHERE key >= ? AND key < ? AND value IS NOT NULL",
@@ -193,7 +206,7 @@ export function entries<T>(prefix: string): { key: string; value: T }[] {
     .flatMap((row) => {
       const key = String(row.key);
       try {
-        return [{ key, value: JSON.parse(String(row.value)) as T }];
+        return [{ key, value: read(JSON.parse(String(row.value))) }];
       } catch {
         logger.warn("agent-sync", "a saved entry can't be read", { key });
         return [];
@@ -212,7 +225,7 @@ export const selectAccountData = Effect.fnUntraced(function* (
     bindAccountEvents(state("user") ? ownId("copy") : undefined, false);
     return;
   }
-  const owner = state<string>("user");
+  const owner = state("user");
   if (!owner) yield* evaluate(() => setState("user", user));
   else if (owner !== user) yield* clearAccountData(user);
   const copy = ownId("copy");
@@ -237,7 +250,7 @@ export const clearAccountData = Effect.fnUntraced(function* (
   const secrets = new Map<string, null>();
   yield* evaluate(() =>
     transaction(db, () => {
-      const owner = state<string>("user");
+      const owner = state("user");
       if (owner && !state("local-agents")) setState("local-agents", owner);
       setState("account-cleared", true);
       clearCatalog();

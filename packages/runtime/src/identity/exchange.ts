@@ -65,14 +65,14 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
   let oneByOne = false;
   const db = accountDb();
   const pending = new Map<string, AgentChange>();
-  let since = state<number>("version") ?? 0;
+  let since = state("version") ?? 0;
   while (current()) {
     const client = ownId("client");
     const { mutations: queued, groups } = yield* evaluate(() =>
       nextBatch(db, oneByOne, client, since),
     );
     const sending = queued.at(-1)?.id ?? 0;
-    if (sending > (state<number>("sent") ?? 0)) setState("sent", sending);
+    if (sending > (state("sent") ?? 0)) setState("sent", sending);
     const mutations = yield* openBatch(queued);
     if (!current()) return;
     const reply = yield* Effect.result(

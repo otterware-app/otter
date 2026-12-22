@@ -503,8 +503,8 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
 
   it("loads the phone's agents before the event stream opens", async () => {
     await boot({ kind: "mobile", modules: [] });
-    const { entry } = await import("@otter/runtime/identity/account-sync");
-    await until(() => Boolean(entry(agentKey("gateway"))), "the agent pulled over HTTP");
+    const { hasEntry } = await import("@otter/runtime/identity/account-sync");
+    await until(() => hasEntry(agentKey("gateway")), "the agent pulled over HTTP");
     expect(socket().readyState).toBe(FakeSocket.CONNECTING);
   });
 
