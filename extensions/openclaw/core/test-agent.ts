@@ -1,3 +1,4 @@
+import { evaluate } from "@otter/core/extension-kit";
 import type { AgentContext } from "@otter/core/extension-kit";
 import { type Mock, vi } from "vite-plus/test";
 
@@ -12,9 +13,9 @@ export function testAgent(
     stored,
     recheck: vi.fn<() => void>(),
     secrets: {
-      get: async (name) => stored.get(name) ?? "",
-      set: async (name, value) => void stored.set(name, value),
-      delete: async (name) => void stored.delete(name),
+      get: (name) => evaluate(() => stored.get(name) ?? ""),
+      set: (name, value) => evaluate(() => void stored.set(name, value)),
+      delete: (name) => evaluate(() => void stored.delete(name)),
     },
   };
 }

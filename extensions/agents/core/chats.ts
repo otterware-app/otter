@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { z } from "zod";
 import * as FiberSet from "effect/FiberSet";
 import { subscribe } from "@otter/runtime/background";
@@ -21,7 +21,7 @@ import {
   accountDb,
   deviceId,
   entry,
-  mutate,
+  mutateEffect,
   onSynced,
   ownsAccountData,
 } from "@otter/runtime/identity/account-sync";
@@ -236,16 +236,14 @@ export const saveChat = (
     const fields = recovers && isOutdated(before, chat) ? {} : changedFields(before, next);
     const changes = recovers ? recoverableTurns(before, stored, save) : save;
     const storedIds = stored.map((t) => t.id);
-    return attempt(() =>
-      mutate(
-        [
-          ...(Object.keys(fields).length > 0
-            ? [{ op: "chat.set" as const, chat: { ...fields, id: chat.id } }]
-            : []),
-          ...turnMutations(chat.id, storedIds, changes, recovering),
-        ],
-        save.settled ? 100 : STREAMING_PUSH_MS,
-      ),
+    return mutateEffect(
+      [
+        ...(Object.keys(fields).length > 0
+          ? [{ op: "chat.set" as const, chat: { ...fields, id: chat.id } }]
+          : []),
+        ...turnMutations(chat.id, storedIds, changes, recovering),
+      ],
+      save.settled ? 100 : STREAMING_PUSH_MS,
     );
   }).pipe(Effect.flatten, Effect.uninterruptible);
 
@@ -314,23 +312,21 @@ export const adoptChat = (
     const updatedAt = Math.max(into.updatedAt, from.updatedAt);
     const turns = [...kept.map((t) => merged.get(t.id) ?? t), ...added];
     const put = [...merged.values(), ...added];
-    return attempt(() =>
-      mutate(
-        [
-          ...(updatedAt !== into.updatedAt
-            ? [{ op: "chat.set" as const, chat: { id: intoId, updatedAt } }]
-            : []),
-          ...(put.length > 0
-            ? [{ op: "turns" as const, chat: intoId, put, order: turns.map((t) => t.id) }]
-            : []),
-          {
-            op: "chat.delete" as const,
-            id: fromId,
-            into: { chat: intoId, known: moved.map((t) => t.id) },
-          },
-        ],
-        100,
-      ),
+    return mutateEffect(
+      [
+        ...(updatedAt !== into.updatedAt
+          ? [{ op: "chat.set" as const, chat: { id: intoId, updatedAt } }]
+          : []),
+        ...(put.length > 0
+          ? [{ op: "turns" as const, chat: intoId, put, order: turns.map((t) => t.id) }]
+          : []),
+        {
+          op: "chat.delete" as const,
+          id: fromId,
+          into: { chat: intoId, known: moved.map((t) => t.id) },
+        },
+      ],
+      100,
     ).pipe(
       Effect.flatMap(() =>
         evaluate(() => {
@@ -344,7 +340,7 @@ export const adoptChat = (
 export const deleteChat = (id: string, owner: string): Effect.Effect<void, Error> =>
   evaluate(() => {
     requireOwner(owner);
-    return attempt(() => mutate([{ op: "chat.delete", id }], 0));
+    return mutateEffect([{ op: "chat.delete", id }], 0);
   }).pipe(Effect.flatten, Effect.uninterruptible);
 
 /** Chats from before agents had ids name their kind ("openclaw"): they run on the account's agent of that kind. */
@@ -356,13 +352,11 @@ const relinkChats = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error
   for (const agent of agents) if (!ofKind.has(agent.kind)) ofKind.set(agent.kind, agent.id);
   const { chats } = yield* listChats();
   if (getOtterUser() !== owner) return;
-  yield* attempt(() =>
-    mutate(
-      chats.flatMap((chat) => {
-        const provider = ofKind.get(chat.provider);
-        return provider ? [{ op: "chat.set" as const, chat: { id: chat.id, provider } }] : [];
-      }),
-    ),
+  yield* mutateEffect(
+    chats.flatMap((chat) => {
+      const provider = ofKind.get(chat.provider);
+      return provider ? [{ op: "chat.set" as const, chat: { id: chat.id, provider } }] : [];
+    }),
   );
 });
 

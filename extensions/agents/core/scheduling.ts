@@ -29,7 +29,7 @@ export const listScheduledTasks = Effect.gen(function* () {
         if (!settings.enabled) return null;
         const schedules = (yield* evaluate(start))?.schedules;
         if (!schedules) return null;
-        const result = yield* Effect.result(attempt(() => schedules.list(settings)));
+        const result = yield* Effect.result(schedules.list(settings));
         if (!current()) return null;
         if (result._tag === "Success") {
           const found = result.success;
@@ -70,7 +70,7 @@ export const saveScheduledTask = Effect.fnUntraced(function* (
   input: ScheduledTaskInput,
 ): Effect.fn.Return<string, Error> {
   const { schedules, settings } = yield* scheduler(agent);
-  return yield* attempt(() => schedules.save(settings, id, input));
+  return yield* Effect.uninterruptible(schedules.save(settings, id, input));
 });
 
 export const setScheduledTaskEnabled = Effect.fnUntraced(function* (
@@ -79,7 +79,7 @@ export const setScheduledTaskEnabled = Effect.fnUntraced(function* (
   enabled: boolean,
 ) {
   const { schedules, settings } = yield* scheduler(agent);
-  yield* attempt(() => schedules.setEnabled(settings, id, enabled));
+  yield* Effect.uninterruptible(schedules.setEnabled(settings, id, enabled));
 });
 
 export const runScheduledTask = Effect.fnUntraced(function* (
@@ -88,9 +88,14 @@ export const runScheduledTask = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, Error> {
   const { schedules, settings, kind } = yield* scheduler(agent);
   yield* attempt(() =>
-    measure(`${kind} scheduled run`, "agent.scheduled", () => schedules.runNow(settings, id), {
-      agent: kind,
-    }),
+    measure(
+      `${kind} scheduled run`,
+      "agent.scheduled",
+      () => Effect.runPromise(schedules.runNow(settings, id)),
+      {
+        agent: kind,
+      },
+    ),
   );
 });
 
@@ -99,7 +104,7 @@ export const deleteScheduledTask = Effect.fnUntraced(function* (
   id: string,
 ): Effect.fn.Return<void, Error> {
   const { schedules, settings } = yield* scheduler(agent);
-  yield* attempt(() => schedules.remove(settings, id));
+  yield* Effect.uninterruptible(schedules.remove(settings, id));
 });
 
 export const scheduledTaskRuns = Effect.fnUntraced(function* (
@@ -108,7 +113,7 @@ export const scheduledTaskRuns = Effect.fnUntraced(function* (
   limit: number,
 ): Effect.fn.Return<TaskRun[], Error> {
   const { schedules, settings } = yield* scheduler(agent);
-  return schedules.runs ? yield* attempt(() => schedules.runs!(settings, id, limit)) : [];
+  return schedules.runs ? yield* schedules.runs(settings, id, limit) : [];
 });
 
 export const scheduledTargets = Effect.fnUntraced(function* (
@@ -117,9 +122,7 @@ export const scheduledTargets = Effect.fnUntraced(function* (
   channel: string,
 ): Effect.fn.Return<ChannelTarget[], Error> {
   const { schedules, settings } = yield* scheduler(agent);
-  return schedules.targets
-    ? yield* attempt(() => schedules.targets!(settings, ownAgent, channel))
-    : [];
+  return schedules.targets ? yield* schedules.targets(settings, ownAgent, channel) : [];
 });
 
 export const scheduledModels = Effect.fnUntraced(function* (
@@ -127,9 +130,7 @@ export const scheduledModels = Effect.fnUntraced(function* (
   ownAgent: string,
 ): Effect.fn.Return<TaskModels, Error> {
   const { schedules, settings } = yield* scheduler(agent);
-  return schedules.models
-    ? yield* attempt(() => schedules.models!(settings, ownAgent))
-    : { models: [] };
+  return schedules.models ? yield* schedules.models(settings, ownAgent) : { models: [] };
 });
 
 export const scheduledRunTranscript = Effect.fnUntraced(function* (
@@ -138,7 +139,5 @@ export const scheduledRunTranscript = Effect.fnUntraced(function* (
   runId: string,
 ): Effect.fn.Return<ChatSessionMessage[], Error> {
   const { schedules, settings } = yield* scheduler(agent);
-  return schedules.runTranscript
-    ? yield* attempt(() => schedules.runTranscript!(settings, id, runId))
-    : [];
+  return schedules.runTranscript ? yield* schedules.runTranscript(settings, id, runId) : [];
 });

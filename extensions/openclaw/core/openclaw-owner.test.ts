@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { attempt } from "@otter/core/extension-kit";
 import { setPlatform, type Platform } from "@otter/core/testing";
@@ -52,7 +53,7 @@ vi.mock("@openclaw/gateway-client/browser", async (original) => ({
 const { createOpenClaw, agentRunsSince } = await import("./openclaw.ts");
 const settings = { url: "wss://gateway.test" } as OpenClawSettings;
 let openclaw = createOpenClaw(testAgent());
-const owner = async () => (await openclaw.settingsView!(settings)).owner;
+const owner = async () => (await Effect.runPromise(openclaw.settingsView!(settings))).owner;
 function reset() {
   openclaw.shutdown();
   openclaw = createOpenClaw(testAgent());
@@ -81,10 +82,12 @@ function answer(extra: (method: string, params: unknown) => unknown = () => unde
 
 function send() {
   const events: ChatEvent[] = [];
-  void openclaw.sendTurn(
-    { requestId: "req-1", input: "Get my check-ins automation", sessionId: "s" },
-    settings,
-    (e) => events.push(e),
+  void Effect.runPromise(
+    openclaw.sendTurn(
+      { requestId: "req-1", input: "Get my check-ins automation", sessionId: "s" },
+      settings,
+      (e) => events.push(e),
+    ),
   );
   return events;
 }
@@ -251,7 +254,9 @@ describe("what you send from Otter", () => {
     answer();
     send();
     await sendsWith("otter.chat.send");
-    expect(await openclaw.steer!("req-1", "Make sure to fix everything")).toBe(true);
+    expect(await Effect.runPromise(openclaw.steer!("req-1", "Make sure to fix everything"))).toBe(
+      true,
+    );
     expect(fixture.request).toHaveBeenCalledWith(
       "otter.chat.send",
       expect.objectContaining({ sessionKey: "s", message: "Make sure to fix everything" }),
@@ -302,10 +307,10 @@ describe("listing Otter as the gateway's owner", () => {
       }
       return undefined;
     });
-    await openclaw.checkStatus(settings);
+    await Effect.runPromise(openclaw.checkStatus(settings));
     expect(await owner()).toBe(false);
 
-    await openclaw.allowOwner(settings);
+    await Effect.runPromise(openclaw.allowOwner(settings));
     expect(fixture.request).toHaveBeenCalledWith(
       "config.patch",
       expect.objectContaining({ baseHash: "h-1", replacePaths: ["commands.ownerAllowFrom"] }),
@@ -337,9 +342,9 @@ describe("listing Otter as the gateway's owner", () => {
       }
       return undefined;
     });
-    await openclaw.checkStatus(settings);
+    await Effect.runPromise(openclaw.checkStatus(settings));
     expect(await owner()).toBe(false);
-    await openclaw.allowOwner(settings);
+    await Effect.runPromise(openclaw.allowOwner(settings));
     expect(owners).toEqual(["otter:owner"]);
     expect(briefed).toBe(true);
   });
@@ -347,7 +352,7 @@ describe("listing Otter as the gateway's owner", () => {
   it("isn't asked about without the plugin", async () => {
     connect(["chat.send"]);
     answer();
-    await openclaw.checkStatus(settings);
+    await Effect.runPromise(openclaw.checkStatus(settings));
     expect(await owner()).toBe(null);
     expect(fixture.request).not.toHaveBeenCalledWith("config.get", expect.anything(), {
       signal: expect.any(AbortSignal),

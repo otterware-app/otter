@@ -26,11 +26,9 @@ export const registerRelay = Effect.fnUntraced(function* (
 ) {
   const owner = getOtterUser();
   if (!owner || !current()) return;
-  const { channel, token, relayUrl } = yield* attempt(() => makeAgentChannel(`varys · ${name}`));
+  const { channel, token, relayUrl } = yield* makeAgentChannel(`varys · ${name}`);
   const discard = Effect.suspend(() =>
-    getOtterUser() === owner
-      ? attempt(() => deleteAgentChannel(channel.id)).pipe(Effect.ignore)
-      : Effect.void,
+    getOtterUser() === owner ? deleteAgentChannel(channel.id).pipe(Effect.ignore) : Effect.void,
   );
   if (!current()) return yield* discard;
   const set = yield* attempt(() => varys.relay.set({ address: relayUrl, token })).pipe(
@@ -63,7 +61,7 @@ export const removeRelay = Effect.fnUntraced(function* (
     logger.info("agent", "varys relay not removed", { code: removed.error.code });
   const channel = settings.relayChannel;
   if (!channel) return;
-  yield* attempt(() => deleteAgentChannel(channel)).pipe(
+  yield* deleteAgentChannel(channel).pipe(
     Effect.orElseSucceed(() => logger.info("agent", "varys channel not deleted")),
   );
 }, Effect.uninterruptible);

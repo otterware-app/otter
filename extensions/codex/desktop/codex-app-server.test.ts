@@ -10,7 +10,7 @@ import { CODEX_DEFAULTS } from "./settings.ts";
 const spawn = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ spawn }));
 vi.mock("@otter/otter-desktop/extension-kit", () => ({
-  ensureShellPath: async () => {},
+  ensureShellPath: () => Effect.void,
   logger: { info: vi.fn() },
 }));
 

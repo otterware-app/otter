@@ -397,13 +397,15 @@ it("keeps the approval scope per connection and activation, with stable live too
 it("uses inventory IDs in agent tools and keeps queued requests alive across item changes", async () => {
   const { target, invoke } = await setup();
   const caller = { mode: () => "full-access" as const, turn: () => null };
-  const inventory = await runAgentTool(caller, "list_connections", {});
+  const inventory = await Effect.runPromise(runAgentTool(caller, "list_connections", {}));
   const [{ id: connectionId }] = JSON.parse(inventory.text);
   expect(connectionId).toBe(target.connectionId);
   const tool = catalogTools().find(({ readOnly }) => !readOnly)!;
   const titles = ["First", "Second"];
   const replies = await Promise.all(
-    titles.map((title) => runAgentTool(caller, tool.name, { connectionId, title })),
+    titles.map((title) =>
+      Effect.runPromise(runAgentTool(caller, tool.name, { connectionId, title })),
+    ),
   );
   expect(replies.every((reply) => !reply.isError)).toBe(true);
   const saved = await invoke({ ...target, action: "list" });

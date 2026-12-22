@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type { ChatEvent } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -51,10 +52,12 @@ function start(answer: (method: string, params: Record<string, unknown>) => unkn
     return {};
   });
   const events: ChatEvent[] = [];
-  const ended = openclaw.sendTurn(
-    { requestId: "req-1", input: "Should I split my work into separate inboxes?" },
-    settings,
-    (e) => events.push(e),
+  const ended = Effect.runPromise(
+    openclaw.sendTurn(
+      { requestId: "req-1", input: "Should I split my work into separate inboxes?" },
+      settings,
+      (e) => events.push(e),
+    ),
   );
   const end = async () => {
     await vi.waitFor(() =>
@@ -136,7 +139,9 @@ describe("retitling an OpenClaw chat", () => {
   it("keeps a name given by hand as the session's label", async () => {
     fixture.request.mockResolvedValue({});
     await expect(
-      openclaw.retitle!(settings, "agent:main:otter-mail:c-1", { title: "Inbox plan" }),
+      Effect.runPromise(
+        openclaw.retitle!(settings, "agent:main:otter-mail:c-1", { title: "Inbox plan" }),
+      ),
     ).resolves.toBe("Inbox plan");
     expect(fixture.request).toHaveBeenCalledWith(
       "sessions.patch",
@@ -158,9 +163,11 @@ describe("retitling an OpenClaw chat", () => {
       method === "sessions.title.prepare" ? { title: "Separate work inboxes" } : {},
     );
     await expect(
-      openclaw.retitle!(settings, "agent:rowan:otter-mail:c-1", {
-        message: "Should I split my work into separate inboxes?",
-      }),
+      Effect.runPromise(
+        openclaw.retitle!(settings, "agent:rowan:otter-mail:c-1", {
+          message: "Should I split my work into separate inboxes?",
+        }),
+      ),
     ).resolves.toBe("Separate work inboxes");
     expect(fixture.request).toHaveBeenCalledWith(
       "sessions.title.prepare",

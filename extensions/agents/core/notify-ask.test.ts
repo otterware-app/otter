@@ -1,3 +1,4 @@
+import { evaluate } from "@otter/runtime/effects";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as Effect from "effect/Effect";
@@ -13,7 +14,7 @@ vi.mock("@otter/runtime/platform", () => ({
 }));
 vi.mock("@otter/runtime/events", () => ({ broadcast }));
 vi.mock("@otter/runtime/preferences/settings-store", () => ({
-  getSettings: async () => mockSettings,
+  readSettings: Effect.sync(() => mockSettings),
 }));
 vi.mock("./settings.ts", () => ({
   getProviderSettings: () => ({
@@ -41,10 +42,11 @@ vi.mock("./providers.ts", () => ({
   agentPersona: (_id: string, slug: string) => personas[slug],
 }));
 vi.mock("@otter/runtime/images", () => ({
-  fetchImageAsDataUrl: async (url: string) => {
-    if (url.endsWith("gone.png")) throw new Error("offline");
-    return "data:fetched";
-  },
+  fetchImageAsDataUrlEffect: (url: string) =>
+    evaluate(() => {
+      if (url.endsWith("gone.png")) throw new Error("offline");
+      return "data:fetched";
+    }),
 }));
 
 const { makeNotifications } = await import("./notifications.ts");

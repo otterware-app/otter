@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type { ChatEvent } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -67,8 +68,8 @@ function gateway(history: () => unknown, pending: unknown[] = []) {
 
 async function resume(requestId: string) {
   const events: ChatEvent[] = [];
-  const ended = openclaw.resume!({ requestId, sessionId: "s" }, settings, (event) =>
-    events.push(event),
+  const ended = Effect.runPromise(
+    openclaw.resume!({ requestId, sessionId: "s" }, settings, (event) => events.push(event)),
   );
   return { events, ended };
 }
@@ -190,8 +191,8 @@ describe("OpenClaw runs picked up again", () => {
       },
     ]);
     await Promise.all([
-      openclaw.answerQuestion!("req-1", "ask_1", { target: ["Production"] }),
-      openclaw.answerQuestion!("req-1", "ask_1", { target: ["Production"] }),
+      Effect.runPromise(openclaw.answerQuestion!("req-1", "ask_1", { target: ["Production"] })),
+      Effect.runPromise(openclaw.answerQuestion!("req-1", "ask_1", { target: ["Production"] })),
     ]);
     expect(resolved).toHaveBeenCalledTimes(1);
     expect(resolved).toHaveBeenCalledWith({
@@ -308,8 +309,8 @@ describe("OpenClaw runs picked up again", () => {
       }),
     );
     await Promise.all([
-      openclaw.respondApproval!("req-1", "system-agent:ap-4", "once"),
-      openclaw.respondApproval!("req-1", "system-agent:ap-4", "once"),
+      Effect.runPromise(openclaw.respondApproval!("req-1", "system-agent:ap-4", "once")),
+      Effect.runPromise(openclaw.respondApproval!("req-1", "system-agent:ap-4", "once")),
     ]);
     expect(resolved).toHaveBeenCalledTimes(1);
     expect(resolved).toHaveBeenCalledWith({
@@ -318,7 +319,7 @@ describe("OpenClaw runs picked up again", () => {
       decision: "allow-once",
     });
 
-    await openclaw.respondApproval!("req-1", "ap-1", "once");
+    await Effect.runPromise(openclaw.respondApproval!("req-1", "ap-1", "once"));
     expect(resolved).toHaveBeenCalledWith({ id: "ap-1", kind: "exec", decision: "allow-once" });
     fixture.onEvent({
       event: "session.approval",

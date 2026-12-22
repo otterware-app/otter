@@ -32,7 +32,7 @@ function invalidate(key: string) {
   versions.set(key, (versions.get(key) ?? 0) + 1);
 }
 
-const readAgentSecretEffect = Effect.fnUntraced(function* (
+export const readAgentSecretEffect = Effect.fnUntraced(function* (
   key: string,
   current: () => boolean,
 ): Effect.fn.Return<string, Error> {

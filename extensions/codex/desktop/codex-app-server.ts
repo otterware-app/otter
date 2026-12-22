@@ -98,7 +98,7 @@ export class CodexAppServer {
   }
 
   static start = Effect.fnUntraced(function* (settings: CodexSettings, cwd: string) {
-    yield* attempt(() => ensureShellPath());
+    yield* ensureShellPath();
     const binary = codexBinary(settings);
     const env = { ...process.env };
     if (settings.homePath.trim()) env.CODEX_HOME = expandHome(settings.homePath.trim());

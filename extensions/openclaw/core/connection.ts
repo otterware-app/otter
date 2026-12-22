@@ -82,7 +82,7 @@ export function createConnection(
   let identity: GatewayBrowserDeviceIdentity | undefined;
   const deviceLock = Semaphore.makeUnsafe(1);
   const saved = <A>(name: string, schema: z.ZodType<A>) =>
-    attempt(() => secrets.get(name)).pipe(
+    Effect.suspend(() => secrets.get(name)).pipe(
       Effect.flatMap((raw) => evaluate(() => schema.parse(JSON.parse(raw || "null")))),
       Effect.catch(() => Effect.succeed(null)),
     );
@@ -111,7 +111,7 @@ export function createConnection(
       if (!("privateKey" in pair))
         return yield* Effect.fail(new Error("Could not create a device key."));
       const exported = yield* attempt(() => crypto.subtle.exportKey("jwk", pair.privateKey));
-      yield* attempt(() => secrets.set("device-key", JSON.stringify(exported)));
+      yield* Effect.uninterruptible(secrets.set("device-key", JSON.stringify(exported)));
       jwk = exported;
     }
     const key = yield* attempt(() =>
@@ -140,8 +140,9 @@ export function createConnection(
     loadIdentity: () => Effect.runPromise(deviceIdentity),
     tokenStore: {
       load: () => Effect.runPromise(deviceToken),
-      store: ({ token, scopes }) => secrets.set("device-token", JSON.stringify({ token, scopes })),
-      clear: () => secrets.delete("device-token"),
+      store: ({ token, scopes }) =>
+        Effect.runPromise(secrets.set("device-token", JSON.stringify({ token, scopes }))),
+      clear: () => Effect.runPromise(secrets.delete("device-token")),
     },
   });
 
@@ -163,11 +164,7 @@ export function createConnection(
   let destination: string | undefined;
   const credentials = Effect.gen(function* (): Effect.fn.Return<Credentials | null, Error> {
     const [token, bootstrapToken, device] = yield* Effect.all(
-      [
-        attempt(() => secrets.get("token")),
-        attempt(() => secrets.get("bootstrap-token")),
-        deviceToken,
-      ],
+      [secrets.get("token"), secrets.get("bootstrap-token"), deviceToken],
       { concurrency: "unbounded" },
     );
     return token || bootstrapToken || device ? { token, bootstrapToken } : null;
@@ -333,7 +330,7 @@ export function createConnection(
               activity.run(
                 supervised(
                   "OpenClaw.paired",
-                  attempt(() => secrets.delete("bootstrap-token")),
+                  Effect.uninterruptible(secrets.delete("bootstrap-token")),
                 ),
               );
             settle(null);
@@ -482,7 +479,7 @@ export function createConnection(
         if (current?.client !== client || fullAccessRequest !== requestId) return;
         done();
         if (result.status !== "approved" || !result.deviceToken) return;
-        yield* attempt(() =>
+        yield* Effect.uninterruptible(
           secrets.set(
             "device-token",
             JSON.stringify({ token: result.deviceToken, scopes: result.scopes }),

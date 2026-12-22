@@ -51,12 +51,16 @@ import { sessionMethods } from "./sessions.ts";
 import { browserMethods } from "./browser.ts";
 export type OpenClawProvider = ChatProvider<OpenClawSettings> & {
   reset(url: string): void;
-  allowFullAccess(settings: OpenClawSettings, changed: () => void): Promise<void>;
-  allowOwner(settings: OpenClawSettings): Promise<void>;
+  allowFullAccess(settings: OpenClawSettings, changed: () => void): Effect.Effect<void, Error>;
+  allowOwner(settings: OpenClawSettings): Effect.Effect<void, Error>;
   /** Null without full access, which changing them needs. */
-  models(settings: OpenClawSettings): Promise<OpenClawModels | null>;
+  models(settings: OpenClawSettings): Effect.Effect<OpenClawModels | null, Error>;
   /** Changes the gateway's defaults (agentId null), or one of its agents. */
-  change(settings: OpenClawSettings, agentId: string | null, change: OpenClawChange): Promise<void>;
+  change(
+    settings: OpenClawSettings,
+    agentId: string | null,
+    change: OpenClawChange,
+  ): Effect.Effect<void, Error>;
 };
 
 /**
@@ -118,107 +122,101 @@ export function createOpenClaw(agent: AgentContext): OpenClawProvider {
 
   return {
     reset,
-    allowFullAccess: (settings, changed) => Effect.runPromise(allowFullAccess(settings, changed)),
-    allowOwner: (settings) => Effect.runPromise(allowOwner(settings)),
+    allowFullAccess,
+    allowOwner,
 
     models(settings) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const g = yield* gateway(settings);
-          return holdsAll(g.scopes) ? yield* openClawModels(g.client.request) : null;
-        }),
-      );
+      return Effect.gen(function* () {
+        const g = yield* gateway(settings);
+        return holdsAll(g.scopes) ? yield* openClawModels(g.client.request) : null;
+      });
     },
 
     change(settings, agentId, change) {
-      return Effect.runPromise(
-        configWrite.withPermits(1)(
-          gateway(settings).pipe(
-            Effect.flatMap((g) => changeOpenClaw(g.client.request, agentId, change)),
-          ),
+      return configWrite.withPermits(1)(
+        gateway(settings).pipe(
+          Effect.flatMap((g) => changeOpenClaw(g.client.request, agentId, change)),
         ),
       );
     },
 
-    settingsView: () => Effect.runPromise(settingsView),
+    settingsView: () => settingsView,
     checkStatus(settings) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const base = {
-            version: null,
-            models: [],
-            model: null,
-            sessions: true,
+      return Effect.gen(function* () {
+        const base = {
+          version: null,
+          models: [],
+          model: null,
+          sessions: true,
+        };
+        if (!settings.url || !(yield* hasCredentials)) {
+          return {
+            ...base,
+            installed: false,
+            status: "warning" as const,
+            auth: { status: "unknown" as const },
+            message: "Paste a setup code to connect.",
           };
-          if (!settings.url || !(yield* hasCredentials)) {
-            return {
-              ...base,
-              installed: false,
-              status: "warning" as const,
-              auth: { status: "unknown" as const },
-              message: "Paste a setup code to connect.",
-            };
-          }
-          let connected = false;
-          // A connection this check opens needn't check again.
-          connection.checkFailed = false;
-          const status = yield* Effect.result(
-            Effect.gen(function* () {
-              const g = yield* gateway(settings);
-              connected = true;
-              const [{ defaultId, agents }, me, talk] = yield* Effect.all(
-                [listAgents(g), whoAmI(g), talkReady(talkGateway(g))],
-                { concurrency: "unbounded" },
-              );
-              return {
-                ...base,
-                installed: true,
-                status: "ready" as const,
-                auth: { status: "authenticated" as const, ...me },
-                talk,
-                models: agents.map((agent) => ({
-                  slug: agent.id,
-                  name: agent.identity?.name ?? agent.name ?? agent.id,
-                  ...(agent.id === defaultId ? { isDefault: true } : {}),
-                  avatar: agentAvatar(agent),
-                  emoji: agent.identity?.emoji,
-                })),
-                message: yield* evaluate(() => new URL(settings.url).host),
-              };
-            }),
-          );
-          if (status._tag === "Success") return status.success;
-          const error = status.failure;
-          connection.checkFailed = true;
-          const code = connectError(error);
-          logger.info("agent", "openclaw check failed", { code });
-          // Connected, but the gateway refused what was asked (restarting, a missing scope).
-          if (connected && error instanceof GatewayRefused)
+        }
+        let connected = false;
+        // A connection this check opens needn't check again.
+        connection.checkFailed = false;
+        const status = yield* Effect.result(
+          Effect.gen(function* () {
+            const g = yield* gateway(settings);
+            connected = true;
+            const [{ defaultId, agents }, me, talk] = yield* Effect.all(
+              [listAgents(g), whoAmI(g), talkReady(talkGateway(g))],
+              { concurrency: "unbounded" },
+            );
             return {
               ...base,
               installed: true,
-              status: "error" as const,
-              auth: { status: "authenticated" as const },
-              message: `The gateway answered: ${error.message}`,
+              status: "ready" as const,
+              auth: { status: "authenticated" as const, ...me },
+              talk,
+              models: agents.map((agent) => ({
+                slug: agent.id,
+                name: agent.identity?.name ?? agent.name ?? agent.id,
+                ...(agent.id === defaultId ? { isDefault: true } : {}),
+                avatar: agentAvatar(agent),
+                emoji: agent.identity?.emoji,
+              })),
+              message: yield* evaluate(() => new URL(settings.url).host),
             };
+          }),
+        );
+        if (status._tag === "Success") return status.success;
+        const error = status.failure;
+        connection.checkFailed = true;
+        const code = connectError(error);
+        logger.info("agent", "openclaw check failed", { code });
+        // Connected, but the gateway refused what was asked (restarting, a missing scope).
+        if (connected && error instanceof GatewayRefused)
           return {
             ...base,
-            installed: code !== "unreachable",
-            status: code === "pairing_required" ? ("warning" as const) : ("error" as const),
-            auth: {
-              status: code === "unreachable" ? ("unknown" as const) : ("unauthenticated" as const),
-            },
-            message:
-              code === "pairing_required"
-                ? "Approve this device on the gateway."
-                : code === "origin_not_allowed"
-                  ? "The gateway doesn't allow this site yet."
-                  : code === "unauthorized"
-                    ? "The gateway refused the setup code or token. Make a new setup code."
-                    : "Can't reach the gateway.",
+            installed: true,
+            status: "error" as const,
+            auth: { status: "authenticated" as const },
+            message: `The gateway answered: ${error.message}`,
           };
-        }),
-      );
+        return {
+          ...base,
+          installed: code !== "unreachable",
+          status: code === "pairing_required" ? ("warning" as const) : ("error" as const),
+          auth: {
+            status: code === "unreachable" ? ("unknown" as const) : ("unauthenticated" as const),
+          },
+          message:
+            code === "pairing_required"
+              ? "Approve this device on the gateway."
+              : code === "origin_not_allowed"
+                ? "The gateway doesn't allow this site yet."
+                : code === "unauthorized"
+                  ? "The gateway refused the setup code or token. Make a new setup code."
+                  : "Can't reach the gateway.",
+        };
+      });
     },
 
     ...turnMethods(session, calls, tools, watcher),
@@ -227,63 +225,48 @@ export function createOpenClaw(agent: AgentContext): OpenClawProvider {
     ...watcher.methods,
     schedules: {
       list(settings) {
-        return Effect.runPromise(
-          Effect.gen(function* () {
-            if (!settings.url || !(yield* hasCredentials)) return null;
-            const g = yield* cronGateway(settings);
-            const { defaultId } = yield* listAgents(yield* gateway(settings)).pipe(
-              Effect.catch(() => Effect.succeed({ defaultId: "main" })),
-            );
-            return yield* listTasks(g, defaultId);
-          }),
-        );
+        return Effect.gen(function* () {
+          if (!settings.url || !(yield* hasCredentials)) return null;
+          const g = yield* cronGateway(settings);
+          const { defaultId } = yield* listAgents(yield* gateway(settings)).pipe(
+            Effect.catch(() => Effect.succeed({ defaultId: "main" })),
+          );
+          return yield* listTasks(g, defaultId);
+        });
       },
       save: (settings, id, input) =>
-        Effect.runPromise(
-          cronGateway(settings).pipe(Effect.flatMap((g) => saveTask(g, id, input))),
-        ),
+        cronGateway(settings).pipe(Effect.flatMap((g) => saveTask(g, id, input))),
       setEnabled: (settings, id, enabled) =>
-        Effect.runPromise(
-          cronGateway(settings).pipe(Effect.flatMap((g) => setTaskEnabled(g, id, enabled))),
-        ),
-      runNow: (settings, id) =>
-        Effect.runPromise(cronGateway(settings).pipe(Effect.flatMap((g) => runTask(g, id)))),
+        cronGateway(settings).pipe(Effect.flatMap((g) => setTaskEnabled(g, id, enabled))),
+      runNow: (settings, id) => cronGateway(settings).pipe(Effect.flatMap((g) => runTask(g, id))),
       remove: (settings, id) =>
-        Effect.runPromise(cronGateway(settings).pipe(Effect.flatMap((g) => removeTask(g, id)))),
+        cronGateway(settings).pipe(Effect.flatMap((g) => removeTask(g, id))),
       runs: (settings, id, limit) =>
-        Effect.runPromise(
-          cronGateway(settings).pipe(Effect.flatMap((g) => taskRuns(g, id, limit))),
-        ),
+        cronGateway(settings).pipe(Effect.flatMap((g) => taskRuns(g, id, limit))),
       runTranscript: (settings, id, runId) =>
-        Effect.runPromise(
-          cronGateway(settings).pipe(
-            Effect.flatMap((g) => runRows(g, id, runId)),
-            Effect.map((rows) => transcript(rows)),
-          ),
+        cronGateway(settings).pipe(
+          Effect.flatMap((g) => runRows(g, id, runId)),
+          Effect.map((rows) => transcript(rows)),
         ),
       targets: (settings, agent, channel) =>
-        Effect.runPromise(
-          cronGateway(settings).pipe(Effect.flatMap((g) => channelTargets(g, agent, channel))),
-        ),
+        cronGateway(settings).pipe(Effect.flatMap((g) => channelTargets(g, agent, channel))),
       models: (settings, agent) =>
-        Effect.runPromise(cronGateway(settings).pipe(Effect.flatMap((g) => taskModels(g, agent)))),
+        cronGateway(settings).pipe(Effect.flatMap((g) => taskModels(g, agent))),
     },
 
     talk: {
       start(settings, sessionId, emit) {
-        return Effect.runPromise(
-          Effect.gen(function* () {
-            const g = yield* connect(settings);
-            const sessionKey =
-              sessionId ||
-              `agent:${yield* startingAgent(g, settings)}:otter-mail:${crypto.randomUUID()}`;
-            return yield* calls.startTalk(talkGateway(g), sessionKey, emit);
-          }),
-        );
+        return Effect.gen(function* () {
+          const g = yield* connect(settings);
+          const sessionKey =
+            sessionId ||
+            `agent:${yield* startingAgent(g, settings)}:otter-mail:${crypto.randomUUID()}`;
+          return yield* calls.startTalk(talkGateway(g), sessionKey, emit);
+        });
       },
-      audio: (id, audio) => Effect.runPromise(calls.talkAudio(id, audio)),
-      played: (id, mark) => Effect.runPromise(calls.talkPlayed(id, mark)),
-      end: (id) => Effect.runPromise(calls.endTalk(id)),
+      audio: (id, audio) => calls.talkAudio(id, audio),
+      played: (id, mark) => calls.talkPlayed(id, mark),
+      end: (id) => calls.endTalk(id),
     },
 
     shutdown() {

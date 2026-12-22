@@ -17,7 +17,7 @@ export {
   OUTLOOK_SIGNED_OUT_MESSAGE,
   signInFromMe,
 } from "@otter/runtime/identity/microsoft";
-export { readJson, writeJson } from "@otter/runtime/json-file";
+export { readJson, writeJson, readJsonEffect, writeJsonEffect } from "@otter/runtime/json-file";
 export { logger, UserError } from "@otter/runtime/logger";
 export type * from "@otter/runtime/platform";
 export type { CoreModule } from "@otter/runtime/modules";

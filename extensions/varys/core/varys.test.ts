@@ -1,3 +1,4 @@
+import { evaluate } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type {
@@ -34,7 +35,11 @@ const { varysAgent } = await import("./varys.ts");
 
 const paired = (id: string): AgentContext => ({
   id,
-  secrets: { get: async () => "varys-token", set: async () => {}, delete: async () => {} },
+  secrets: {
+    get: () => evaluate(() => "varys-token"),
+    set: () => evaluate(() => {}),
+    delete: () => evaluate(() => {}),
+  },
   recheck: () => {},
 });
 
@@ -290,10 +295,12 @@ afterEach(() => varysProvider.shutdown());
 
 function send(input: Partial<SendTurnInput> = {}, picked = settings) {
   const events: ChatEvent[] = [];
-  const sending = varysProvider.sendTurn(
-    { requestId: "req-1", input: "Draft a friendly yes", sessionId: "t1", ...input },
-    picked,
-    (event) => events.push(event),
+  const sending = Effect.runPromise(
+    varysProvider.sendTurn(
+      { requestId: "req-1", input: "Draft a friendly yes", sessionId: "t1", ...input },
+      picked,
+      (event) => events.push(event),
+    ),
   );
   return { events, sending };
 }
@@ -331,7 +338,7 @@ describe("varys turns", () => {
     const token = new Promise<string>((resolve) => {
       release = resolve;
     });
-    context.secrets.get = vi.fn(() => token);
+    context.secrets.get = vi.fn(() => Effect.promise(() => token));
     const provider = varysAgent.create(context);
     const connecting = Effect.runPromise(provider.client(settings));
     await vi.waitFor(() => expect(context.secrets.get).toHaveBeenCalled());
@@ -423,14 +430,16 @@ describe("varys turns", () => {
   });
 
   it("offers varys's skills, and names the one you pick in your message", async () => {
-    expect(await varysProvider.listSkills(settings)).toEqual([
+    expect(await Effect.runPromise(varysProvider.listSkills(settings))).toEqual([
       { name: "invoices", description: "Files invoices in Drive.", category: null },
     ]);
     const events: ChatEvent[] = [];
-    const sending = varysProvider.sendTurn(
-      { requestId: "req-1", input: "This month's", sessionId: "t1", skill: { name: "invoices" } },
-      settings,
-      (event) => events.push(event),
+    const sending = Effect.runPromise(
+      varysProvider.sendTurn(
+        { requestId: "req-1", input: "This month's", sessionId: "t1", skill: { name: "invoices" } },
+        settings,
+        (event) => events.push(event),
+      ),
     );
     await fake.play("req-1", [{ type: "done" }]);
     await sending;
@@ -470,9 +479,9 @@ describe("varys turns", () => {
         choices: ["once", "session", "deny"],
       },
     });
-    await varysProvider.respondApproval("req-1", "a1", "session");
+    await Effect.runPromise(varysProvider.respondApproval("req-1", "a1", "session"));
     expect(fake.varys.inbox.decide).toHaveBeenCalledWith("a1", { approve: true, inThread: true });
-    await varysProvider.answerQuestion!("req-1", "q1", { q1: ["Friday"] });
+    await Effect.runPromise(varysProvider.answerQuestion!("req-1", "q1", { q1: ["Friday"] }));
     expect(fake.varys.inbox.answer).toHaveBeenCalledWith("q1", "Friday");
     expect(events.filter((e) => e.type.endsWith("Resolved")).map((e) => e.type)).toEqual([
       "approvalResolved",
@@ -491,7 +500,7 @@ describe("varys turns", () => {
       { type: "waiting" },
       { type: "approval", approval },
     ]);
-    await varysProvider.respondApproval("req-1", "a1", "once");
+    await Effect.runPromise(varysProvider.respondApproval("req-1", "a1", "once"));
     expect(fake.varys.inbox.decide).toHaveBeenCalledWith("a1", { approve: true });
     await fake.play("req-1", [
       { type: "approvalResolved", id: "a1" },
@@ -518,7 +527,7 @@ describe("varys turns", () => {
   it("steers the run with your message", async () => {
     const { sending } = send();
     await fake.play("req-1", [{ type: "started", since: null }]);
-    expect(await varysProvider.steer("req-1", "Make it shorter")).toBe(true);
+    expect(await Effect.runPromise(varysProvider.steer("req-1", "Make it shorter"))).toBe(true);
     expect(fake.varys.threads.steer).toHaveBeenCalledWith("t1", { text: "Make it shorter" });
     await fake.play("req-1", [{ type: "done" }]);
     await sending;
@@ -533,10 +542,10 @@ describe("varys turns", () => {
 
     varysProvider = varysAgent.create(paired("agent-a"));
     const resumed: ChatEvent[] = [];
-    const resuming = varysProvider.resume!(
-      { requestId: "req-1", sessionId: "t1" },
-      settings,
-      (event) => resumed.push(event),
+    const resuming = Effect.runPromise(
+      varysProvider.resume!({ requestId: "req-1", sessionId: "t1" }, settings, (event) =>
+        resumed.push(event),
+      ),
     );
     await fake.play("req-1", [
       { type: "started", since: null },
@@ -555,9 +564,9 @@ describe("varys turns", () => {
       { type: "started", since: null },
       { type: "approval", approval },
     ]);
-    await other.respondApproval("req-1", "a1", "once");
+    await Effect.runPromise(other.respondApproval("req-1", "a1", "once"));
     expect(fake.varys.inbox.decide).not.toHaveBeenCalled();
-    expect(await other.steer("req-1", "Make it shorter")).toBe(false);
+    expect(await Effect.runPromise(other.steer("req-1", "Make it shorter"))).toBe(false);
     other.shutdown();
     await fake.play("req-1", [{ type: "text", delta: "Still here." }, { type: "done" }]);
     await sending;
@@ -579,15 +588,17 @@ describe("varys turns", () => {
         ],
       }),
     );
-    const sessions = await varysProvider.listSessions!(settings, 10);
+    const sessions = await Effect.runPromise(varysProvider.listSessions!(settings, 10));
     expect(sessions.map((s) => s.source)).toEqual(["varys", "Scheduled · Invoices"]);
   });
 
   it("leaves a turn detached when its receipt cannot be checked", async () => {
     fake.varys.receipt.mockReturnValueOnce(errAsync({ code: "unreachable", message: "Offline" }));
     const events: ChatEvent[] = [];
-    await varysProvider.resume!({ requestId: "uncertain", sessionId: "t1" }, settings, (e) =>
-      events.push(e),
+    await Effect.runPromise(
+      varysProvider.resume!({ requestId: "uncertain", sessionId: "t1" }, settings, (e) =>
+        events.push(e),
+      ),
     );
     expect(events).toEqual([{ requestId: "uncertain", type: "error", message: "detached" }]);
     expect(fake.varys.threads.send).not.toHaveBeenCalled();
@@ -596,8 +607,10 @@ describe("varys turns", () => {
 
   it("says a message never got there when varys has no receipt for it", async () => {
     const events: ChatEvent[] = [];
-    await varysProvider.resume!({ requestId: "lost", sessionId: "t1" }, settings, (e) =>
-      events.push(e),
+    await Effect.runPromise(
+      varysProvider.resume!({ requestId: "lost", sessionId: "t1" }, settings, (e) =>
+        events.push(e),
+      ),
     );
     expect(events).toEqual([{ requestId: "lost", type: "error", message: "not_received" }]);
   });
@@ -607,7 +620,7 @@ describe("varys's models", () => {
   const deep = { ...settings, model: "rehearsal::rehearsal-deep", reasoningEffort: "high" };
 
   it("lists the models the owner's logins can use, with what each can do", async () => {
-    const status = await varysProvider.checkStatus(settings);
+    const status = await Effect.runPromise(varysProvider.checkStatus(settings));
     expect(status.models).toEqual([
       {
         slug: "rehearsal::rehearsal-quick",
@@ -648,7 +661,7 @@ describe("varys's models", () => {
     fake.varys.models.list.mockReturnValueOnce(
       errAsync({ code: "FORBIDDEN", message: "This grant can't read settings." }),
     );
-    const status = await varysProvider.checkStatus(settings);
+    const status = await Effect.runPromise(varysProvider.checkStatus(settings));
     expect(status.models).toEqual([{ slug: "", name: "varys", isDefault: true }]);
     expect(status.message).toMatch(/Pair again to pick varys's models here/);
   });
@@ -756,10 +769,10 @@ describe("what varys does on its own", () => {
     });
 
     const events: ChatEvent[] = [];
-    await varysProvider.resume!(
-      { requestId: runs[0].requestId, sessionId: "t1" },
-      settings,
-      (event) => events.push(event),
+    await Effect.runPromise(
+      varysProvider.resume!({ requestId: runs[0].requestId, sessionId: "t1" }, settings, (event) =>
+        events.push(event),
+      ),
     );
     await fake.playThread("t1", [
       { type: "answer", answer: answer("7", "Your routine found two invoices.") },
@@ -783,17 +796,17 @@ describe("what varys does on its own", () => {
     waiting.conversation.waiting = true;
     fake.views.set("t1", waiting);
     const events: ChatEvent[] = [];
-    const resuming = varysProvider.resume!(
-      { requestId: "agent:t1:old", sessionId: "t1" },
-      settings,
-      (event) => events.push(event),
+    const resuming = Effect.runPromise(
+      varysProvider.resume!({ requestId: "agent:t1:old", sessionId: "t1" }, settings, (event) =>
+        events.push(event),
+      ),
     );
     await fake.playThread("t1", [
       { type: "started", since: null },
       { type: "waiting" },
       { type: "approval", approval },
     ]);
-    await varysProvider.respondApproval("agent:t1:old", "a1", "once");
+    await Effect.runPromise(varysProvider.respondApproval("agent:t1:old", "a1", "once"));
     expect(fake.varys.inbox.decide).toHaveBeenCalledWith("a1", { approve: true });
     await fake.playThread("t1", [
       { type: "resumed", since: "2026-11-09T10:00:09.000Z" },
@@ -841,8 +854,10 @@ describe("what varys does on its own", () => {
     expect(order).toEqual(["started", "read"]);
 
     const events: ChatEvent[] = [];
-    await varysProvider.resume!({ requestId: "delivered:t1@2", sessionId: "t1" }, settings, (e) =>
-      events.push(e),
+    await Effect.runPromise(
+      varysProvider.resume!({ requestId: "delivered:t1@2", sessionId: "t1" }, settings, (e) =>
+        events.push(e),
+      ),
     );
     expect(events).toEqual([
       {

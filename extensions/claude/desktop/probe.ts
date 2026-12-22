@@ -137,7 +137,7 @@ type ProbeResult = {
 
 export const probe = Effect.fn("Claude.probe")(function* (settings: ClaudeSettings) {
   const { query } = yield* attempt(loadClaudeSdk);
-  const cwd = yield* attempt(agentWorkspace);
+  const cwd = yield* agentWorkspace;
 
   const prompts = yield* Effect.acquireRelease(Effect.sync(promptQueue), (q) =>
     Effect.sync(() => q.close()),

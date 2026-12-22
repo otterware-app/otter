@@ -10,7 +10,7 @@ import type * as Fiber from "effect/Fiber";
  */
 
 import { z } from "zod";
-import { agentSettings, logger, attempt } from "@otter/core/extension-kit";
+import { agentSettings, logger } from "@otter/core/extension-kit";
 import type {
   AgentContext,
   AgentRun,
@@ -235,7 +235,7 @@ const isDelivery = (rows: RawMessage[]) =>
 const checkDeliveries = Effect.fn("Hermes.checkDeliveries")(function* (d: Deliveries) {
   const w = d.watching;
   if (!w) return;
-  const settings = deliverySettings.safeParse(yield* attempt(() => agentSettings(d.agent.id))).data;
+  const settings = deliverySettings.safeParse(yield* agentSettings(d.agent.id)).data;
   if (!settings) return;
   const ready = yield* requireReady(settings, d.agent.secrets);
   const [cron, sent, recent, { jobs }] = yield* Effect.all(

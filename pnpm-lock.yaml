@@ -2000,6 +2000,9 @@ importers:
       '@otterware/sdk':
         specifier: workspace:*
         version: link:../extension-sdk
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
       zod:
         specifier: ^4.6.5
         version: 4.6.5

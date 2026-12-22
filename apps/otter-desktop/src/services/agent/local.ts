@@ -22,32 +22,27 @@ const directory = Effect.fnUntraced(function* (name: string) {
   yield* attempt(() => fs.mkdir(dir, { recursive: true }));
   return dir;
 });
-const workspace = directory("assistant-workspace");
-const attachments = directory(ATTACHMENTS_DIR);
-export const agentWorkspace = () => Effect.runPromise(workspace);
-export const attachmentsDir = () => Effect.runPromise(attachments);
-
+export const agentWorkspace = directory("assistant-workspace");
+export const attachmentsDir = directory(ATTACHMENTS_DIR);
 export function readAgentFile(href: string) {
-  return Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const file = yield* evaluate(() => chatFilePath(href));
-        const resolved = file.startsWith("~/")
-          ? path.join(os.homedir(), file.slice(2))
-          : path.resolve(yield* workspace, file);
-        const handle = yield* Effect.acquireRelease(
-          attempt(() => fs.open(resolved, "r")),
-          (handle) => Effect.promise(() => handle.close()),
-        );
-        const stat = yield* attempt(() => handle.stat());
-        if (!stat.isFile())
-          return yield* Effect.fail(new Error("That link doesn't point to a file."));
-        if (stat.size > MAX_CHAT_FILE_BYTES)
-          return yield* Effect.fail(new Error("That file is too large to preview (50 MB max)."));
-        const bytes = yield* attempt((signal) => handle.readFile({ signal }));
-        return yield* evaluate(() => chatFile(path.basename(resolved), new Uint8Array(bytes)));
-      }),
-    ),
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const file = yield* evaluate(() => chatFilePath(href));
+      const resolved = file.startsWith("~/")
+        ? path.join(os.homedir(), file.slice(2))
+        : path.resolve(yield* agentWorkspace, file);
+      const handle = yield* Effect.acquireRelease(
+        attempt(() => fs.open(resolved, "r")),
+        (handle) => Effect.promise(() => handle.close()),
+      );
+      const stat = yield* attempt(() => handle.stat());
+      if (!stat.isFile())
+        return yield* Effect.fail(new Error("That link doesn't point to a file."));
+      if (stat.size > MAX_CHAT_FILE_BYTES)
+        return yield* Effect.fail(new Error("That file is too large to preview (50 MB max)."));
+      const bytes = yield* attempt((signal) => handle.readFile({ signal }));
+      return yield* evaluate(() => chatFile(path.basename(resolved), new Uint8Array(bytes)));
+    }),
   );
 }
 
@@ -59,7 +54,7 @@ export const deviceFiles: ToolFiles = {
   save: (name, bytes) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const dir = path.join(yield* attachments, "mail", randomUUID());
+        const dir = path.join(yield* attachmentsDir, "mail", randomUUID());
         yield* attempt(() => fs.mkdir(dir, { recursive: true }));
         const file = path.join(dir, path.basename(name).replace(/^\.+/, "_") || "attachment");
         yield* attempt(() => fs.writeFile(file, bytes));

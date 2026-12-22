@@ -1,3 +1,4 @@
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { toBase64 } from "@otter/shared/bytes";
@@ -93,21 +94,24 @@ export const stageAttachment = Effect.fnUntraced(function* (
   };
 });
 
-const read = Effect.fnUntraced(function* (attachment: ChatAttachment) {
+export class TurnRefused extends Data.TaggedError("TurnRefused")<{ error: UserError }> {
+  constructor(message: string, reported?: string) {
+    super({ error: new UserError(message, reported) });
+  }
+}
+
+export const readAttachment = Effect.fnUntraced(function* (attachment: ChatAttachment) {
   const bytes = yield* attempt(() => platform().files.read(attachment.path)).pipe(
     Effect.mapError(
       () =>
-        new UserError(`Couldn't read '${attachment.name}'.`, "Couldn't read a chat attachment."),
+        new TurnRefused(`Couldn't read '${attachment.name}'.`, "Couldn't read a chat attachment."),
     ),
   );
   if (!bytes)
-    return yield* Effect.fail(new UserError(`'${attachment.name}' is no longer attached.`));
+    return yield* Effect.fail(new TurnRefused(`'${attachment.name}' is no longer attached.`));
   return bytes;
 });
-export const readAttachment = (attachment: ChatAttachment) => Effect.runPromise(read(attachment));
 export const dataUrl = (attachment: ChatAttachment) =>
-  Effect.runPromise(
-    Effect.flatMap(read(attachment), (bytes) =>
-      evaluate(() => `data:${attachment.mime};base64,${toBase64(bytes)}`),
-    ),
+  Effect.flatMap(readAttachment(attachment), (bytes) =>
+    evaluate(() => `data:${attachment.mime};base64,${toBase64(bytes)}`),
   );

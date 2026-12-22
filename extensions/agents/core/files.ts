@@ -64,13 +64,11 @@ const download = Effect.fnUntraced(function* (url: string) {
   );
 });
 export const downloadChatFile = (url: string) =>
-  Effect.runPromise(
-    download(url).pipe(
-      Effect.scoped,
-      Effect.timeoutOrElse({
-        duration: 30_000,
-        orElse: () =>
-          Effect.fail(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
-      }),
-    ),
+  download(url).pipe(
+    Effect.scoped,
+    Effect.timeoutOrElse({
+      duration: 30_000,
+      orElse: () =>
+        Effect.fail(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+    }),
   );

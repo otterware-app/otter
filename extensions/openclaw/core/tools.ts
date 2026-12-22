@@ -7,7 +7,6 @@ import * as Schedule from "effect/Schedule";
 import {
   REMOTE_TOOL_INSTRUCTIONS,
   agentSettings,
-  attempt,
   hostsTools,
   platform,
   logger,
@@ -43,7 +42,7 @@ export function createToolHost(
 ) {
   /** This device, to the gateway's plugin: which of the user's devices runs a call. */
   const toolDevice = crypto.randomUUID();
-  const settings = attempt(() => agentSettings(id)).pipe(
+  const settings = agentSettings(id).pipe(
     Effect.map((value) => ({
       ...OPENCLAW_DEFAULTS,
       ...value,

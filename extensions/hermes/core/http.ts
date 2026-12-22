@@ -36,7 +36,7 @@ export const requireReady = Effect.fnUntraced(function* (
   settings: Pick<HermesSettings, "baseUrl" | "agentModel">,
   secrets: AgentSecrets,
 ) {
-  const key = yield* attempt(() => secrets.get("key"));
+  const key = yield* secrets.get("key");
   const { baseUrl, agentModel } = settings;
   if (!baseUrl || !key) return yield* Effect.fail(new Error("not_configured"));
   return { baseUrl, root: apiRoot(baseUrl), key, agentModel };

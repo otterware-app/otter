@@ -1,3 +1,5 @@
+import { evaluate } from "@otter/core/extension-kit";
+import * as Effect from "effect/Effect";
 import type { ScheduledTaskInput } from "@otter/contracts/scheduled";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { HermesSettings } from "./settings.ts";
@@ -5,11 +7,16 @@ import type { HermesSettings } from "./settings.ts";
 const saved = vi.hoisted(() => [] as unknown[]);
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
-  saveAgentSettings: async (agent: string, change: unknown) => void saved.push([agent, change]),
+  saveAgentSettings: (agent: string, change: unknown) =>
+    evaluate(() => void saved.push([agent, change])),
 }));
 const { hermesAgent, hermesSchedule, hermesTask } = await import("./hermes.ts");
 const settings = { baseUrl: "https://hermes.test/v1", enabled: true } as HermesSettings;
-const secrets = { get: async () => "test-key", set: async () => {}, delete: async () => {} };
+const secrets = {
+  get: () => evaluate(() => "test-key"),
+  set: () => evaluate(() => {}),
+  delete: () => evaluate(() => {}),
+};
 const schedules = hermesAgent.create({ id: "hermes-1", secrets, recheck: () => {} }).schedules!;
 
 afterEach(() => vi.unstubAllGlobals());
@@ -160,7 +167,7 @@ describe("Hermes's jobs API", () => {
           })
         : Response.json({ jobs: [job] }),
     );
-    const listed = await schedules.list(settings);
+    const listed = await Effect.runPromise(schedules.list(settings));
     const jobs = calls.find((c) => c.url.pathname === "/api/jobs")!;
     expect(jobs.url.href).toBe("https://hermes.test/api/jobs?include_disabled=true");
     expect((jobs.init.headers as Record<string, string>).Authorization).toBe("Bearer test-key");
@@ -171,34 +178,40 @@ describe("Hermes's jobs API", () => {
 
   it("isn't listed until Hermes is set up", async () => {
     const calls = serve(() => Response.json({ jobs: [] }));
-    expect(await schedules.list({ ...settings, baseUrl: "" })).toBeNull();
+    expect(await Effect.runPromise(schedules.list({ ...settings, baseUrl: "" }))).toBeNull();
     expect(calls).toHaveLength(0);
   });
 
   it("creates, edits, pauses, resumes, runs and deletes", async () => {
     const calls = serve(() => Response.json({ job }));
     expect(
-      await schedules.save(settings, null, {
+      await Effect.runPromise(
+        schedules.save(settings, null, {
+          name: "Brief",
+          prompt: "Go",
+          schedule: { kind: "every", everyMs: 1_800_000 },
+        }),
+      ),
+    ).toBe("a1b2c3");
+    calls.length = 0;
+    await Effect.runPromise(
+      schedules.save(settings, null, {
         name: "Brief",
         prompt: "Go",
         schedule: { kind: "every", everyMs: 1_800_000 },
       }),
-    ).toBe("a1b2c3");
-    calls.length = 0;
-    await schedules.save(settings, null, {
-      name: "Brief",
-      prompt: "Go",
-      schedule: { kind: "every", everyMs: 1_800_000 },
-    });
-    await schedules.save(settings, "a1b2c3", {
-      name: "Brief",
-      prompt: "Go further",
-      schedule: { kind: "cron", expr: "0 9 * * *" },
-    });
-    await schedules.setEnabled(settings, "a1b2c3", false);
-    await schedules.setEnabled(settings, "a1b2c3", true);
-    await schedules.runNow(settings, "a1b2c3");
-    await schedules.remove(settings, "a1b2c3");
+    );
+    await Effect.runPromise(
+      schedules.save(settings, "a1b2c3", {
+        name: "Brief",
+        prompt: "Go further",
+        schedule: { kind: "cron", expr: "0 9 * * *" },
+      }),
+    );
+    await Effect.runPromise(schedules.setEnabled(settings, "a1b2c3", false));
+    await Effect.runPromise(schedules.setEnabled(settings, "a1b2c3", true));
+    await Effect.runPromise(schedules.runNow(settings, "a1b2c3"));
+    await Effect.runPromise(schedules.remove(settings, "a1b2c3"));
     expect(calls.map((c) => `${c.init.method} ${c.url.pathname}`)).toEqual([
       "POST /api/jobs",
       "GET /api/jobs/a1b2c3",
@@ -223,11 +236,13 @@ describe("Hermes's jobs API", () => {
 
   it("doesn't send an unchanged schedule, which would push its next run back", async () => {
     const calls = serve(() => Response.json({ job }));
-    await schedules.save(settings, "a1b2c3", {
-      name: "Renamed",
-      prompt: "Summarise my inbox",
-      schedule: { kind: "cron", expr: "0 9 * * 1-5" },
-    });
+    await Effect.runPromise(
+      schedules.save(settings, "a1b2c3", {
+        name: "Renamed",
+        prompt: "Summarise my inbox",
+        schedule: { kind: "cron", expr: "0 9 * * 1-5" },
+      }),
+    );
     expect(JSON.parse(String(calls[1].init.body))).toEqual({
       name: "Renamed",
       prompt: "Summarise my inbox",
@@ -236,16 +251,22 @@ describe("Hermes's jobs API", () => {
 
   it("says why it failed", async () => {
     serve(() => Response.json({ error: "Cron module not available" }, { status: 501 }));
-    await expect(schedules.list(settings)).rejects.toThrow(/doesn't run scheduled tasks/);
+    await expect(Effect.runPromise(schedules.list(settings))).rejects.toThrow(
+      /doesn't run scheduled tasks/,
+    );
     serve(() => Response.json({ error: "Job not found" }, { status: 404 }));
-    await expect(schedules.runNow(settings, "gone")).rejects.toThrow(/gone from Hermes/);
+    await expect(Effect.runPromise(schedules.runNow(settings, "gone"))).rejects.toThrow(
+      /gone from Hermes/,
+    );
     serve(() => Response.json({ error: "Invalid schedule 'x'" }, { status: 400 }));
     await expect(
-      schedules.save(settings, null, {
-        name: "x",
-        prompt: "x",
-        schedule: { kind: "cron", expr: "x x x x x" },
-      }),
+      Effect.runPromise(
+        schedules.save(settings, null, {
+          name: "x",
+          prompt: "x",
+          schedule: { kind: "cron", expr: "x x x x x" },
+        }),
+      ),
     ).rejects.toThrow("Invalid schedule 'x'");
   });
 
@@ -253,18 +274,22 @@ describe("Hermes's jobs API", () => {
     const calls = serve(() => Response.json({ job }));
     saved.length = 0;
     const mine = { ...settings, mutedJobs: "" };
-    await schedules.save(mine, "a1b2c3", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 9 * * 1-5" },
-      resultsTo: { kind: "off" },
-    });
+    await Effect.runPromise(
+      schedules.save(mine, "a1b2c3", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 9 * * 1-5" },
+        resultsTo: { kind: "off" },
+      }),
+    );
     expect(JSON.parse(String(calls[1].init.body))).toMatchObject({ deliver: "local" });
     expect(saved).toEqual([["hermes-1", { mutedJobs: "a1b2c3" }]]);
-    await schedules.save(mine, "a1b2c3", {
-      name: "Morning brief",
-      schedule: { kind: "cron", expr: "0 9 * * 1-5" },
-      resultsTo: { kind: "new-chat" },
-    });
+    await Effect.runPromise(
+      schedules.save(mine, "a1b2c3", {
+        name: "Morning brief",
+        schedule: { kind: "cron", expr: "0 9 * * 1-5" },
+        resultsTo: { kind: "new-chat" },
+      }),
+    );
     expect(saved).toEqual([
       ["hermes-1", { mutedJobs: "a1b2c3" }],
       ["hermes-1", { mutedJobs: "" }],
@@ -278,11 +303,13 @@ describe("Hermes's jobs API", () => {
         : Response.json({ job }),
     );
     const edit = (resultsTo: ScheduledTaskInput["resultsTo"]) =>
-      schedules.save({ ...settings }, "a1b2c3", {
-        name: "Morning brief",
-        schedule: { kind: "cron", expr: "0 9 * * 1-5" },
-        resultsTo,
-      });
+      Effect.runPromise(
+        schedules.save({ ...settings }, "a1b2c3", {
+          name: "Morning brief",
+          schedule: { kind: "cron", expr: "0 9 * * 1-5" },
+          resultsTo,
+        }),
+      );
     const sent = () =>
       JSON.parse(String(calls.findLast((c) => c.init.method === "PATCH")!.init.body));
     await edit({ kind: "new-chat" });
@@ -333,7 +360,7 @@ describe("Hermes's jobs API", () => {
         ],
       });
     });
-    expect(await schedules.runs!(settings, "a1b2c3", 10)).toEqual([
+    expect(await Effect.runPromise(schedules.runs!(settings, "a1b2c3", 10))).toEqual([
       { id: "local-1", at: at * 1000, status: "ok", durationMs: 42_000, model: "gpt-5" },
       {
         id: "cron_a1b2c3_20261107_090000",
@@ -346,8 +373,8 @@ describe("Hermes's jobs API", () => {
     expect(calls.find((c) => c.url.pathname === "/api/sessions")?.url.search).toBe(
       "?source=cron&limit=200",
     );
-    expect(await schedules.runTranscript!(settings, "a1b2c3", "local-1")).toEqual([
-      { role: "assistant", text: "Three new threads." },
-    ]);
+    expect(
+      await Effect.runPromise(schedules.runTranscript!(settings, "a1b2c3", "local-1")),
+    ).toEqual([{ role: "assistant", text: "Three new threads." }]);
   });
 });

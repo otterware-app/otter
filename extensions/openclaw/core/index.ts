@@ -1,7 +1,6 @@
 import { z } from "zod";
 import * as Effect from "effect/Effect";
 import {
-  attempt,
   background,
   evaluate,
   extensionAgent,
@@ -75,7 +74,7 @@ const operations = {
       logger.info("agent", "OpenClaw connecting", {
         with: "code" in params ? "setup code" : "token",
       });
-      yield* background("OpenClaw.refresh", attempt(connection.refresh));
+      yield* background("OpenClaw.refresh", Effect.suspend(connection.refresh));
       return yield* connection.run(() => providersState(false));
     }),
   "agent:allowOpenClawFullAccess": (params) =>
@@ -83,7 +82,7 @@ const operations = {
       const { provider, settings, run, refresh } = yield* agent(params);
       yield* run(() =>
         provider.allowFullAccess(settings, () => {
-          void refresh();
+          Effect.runFork(refresh());
         }),
       );
       return yield* run(() => providersState());
@@ -99,7 +98,7 @@ const operations = {
       const change = params.change ?? {};
       yield* run(() => provider.change(settings, str(params.gatewayAgent) || null, change));
       if ("name" in change || "avatar" in change)
-        yield* background("OpenClaw.refresh", attempt(refresh));
+        yield* background("OpenClaw.refresh", Effect.suspend(refresh));
     }),
   "agent:allowOpenClawOwner": (params) =>
     Effect.gen(function* () {

@@ -134,68 +134,60 @@ export function browserMethods(
 ): Methods<"browserView" | "browserInput" | "browserEvents" | "browserUpload"> {
   return {
     browserView(settings, sessionId, { width, height, except }) {
-      return Effect.runPromise(
-        Effect.gen(function* (): Effect.fn.Return<BrowserView | null, Error> {
-          const g = yield* gateway(settings).pipe(
-            Effect.catchTag("NotConfigured", () => Effect.succeed(null)),
-          );
-          if (!g) return null;
-          const target = yield* ownBrowserTarget(g, sessionId);
-          switch (target.kind) {
-            case "none":
-              return null;
-            case "node":
-              return { url: null, page: target.url, unsupported: NODE_BROWSER_UNSUPPORTED };
-            case "pending":
-              return { url: null, page: target.url, pending: true };
-            case "host":
-              if (target.targetId === except) return { targetId: except, url: null };
-              return yield* hostTabView(g, settings.url, target, { width, height });
-          }
-        }),
-      );
+      return Effect.gen(function* (): Effect.fn.Return<BrowserView | null, Error> {
+        const g = yield* gateway(settings).pipe(
+          Effect.catchTag("NotConfigured", () => Effect.succeed(null)),
+        );
+        if (!g) return null;
+        const target = yield* ownBrowserTarget(g, sessionId);
+        switch (target.kind) {
+          case "none":
+            return null;
+          case "node":
+            return { url: null, page: target.url, unsupported: NODE_BROWSER_UNSUPPORTED };
+          case "pending":
+            return { url: null, page: target.url, pending: true };
+          case "host":
+            if (target.targetId === except) return { targetId: except, url: null };
+            return yield* hostTabView(g, settings.url, target, { width, height });
+        }
+      });
     },
 
     // Through the Otter plugin on the gateway (otter.browser.*), which replays it in Chromium.
     browserInput(settings, { targetId, profile, take, seq, events }) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const g = yield* gateway(settings);
-          yield* g.client
-            .request(
-              take === undefined ? "otter.browser.input" : "otter.browser.control",
-              take === undefined ? { targetId, profile, seq, events } : { targetId, profile, take },
-            )
-            .pipe(Effect.mapError(pluginOutdated));
-        }),
-      );
+      return Effect.gen(function* () {
+        const g = yield* gateway(settings);
+        yield* g.client
+          .request(
+            take === undefined ? "otter.browser.input" : "otter.browser.control",
+            take === undefined ? { targetId, profile, seq, events } : { targetId, profile, take },
+          )
+          .pipe(Effect.mapError(pluginOutdated));
+      });
     },
 
     browserEvents(settings, { targetId, profile, since, run, waitMs }) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const g = yield* gateway(settings);
-          return yield* g.client
-            .request(
-              "otter.browser.events",
-              { targetId, profile, since, run, waitMs },
-              { timeoutMs: waitMs + 15_000 },
-            )
-            .pipe(read(browserEvents))
-            .pipe(Effect.mapError(pluginOutdated));
-        }),
-      );
+      return Effect.gen(function* () {
+        const g = yield* gateway(settings);
+        return yield* g.client
+          .request(
+            "otter.browser.events",
+            { targetId, profile, since, run, waitMs },
+            { timeoutMs: waitMs + 15_000 },
+          )
+          .pipe(read(browserEvents))
+          .pipe(Effect.mapError(pluginOutdated));
+      });
     },
 
     browserUpload(settings, { targetId, profile, files }) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const g = yield* gateway(settings);
-          yield* g.client
-            .request("otter.browser.upload", { targetId, profile, files }, { timeoutMs: 60_000 })
-            .pipe(Effect.mapError(pluginOutdated));
-        }),
-      );
+      return Effect.gen(function* () {
+        const g = yield* gateway(settings);
+        yield* g.client
+          .request("otter.browser.upload", { targetId, profile, files }, { timeoutMs: 60_000 })
+          .pipe(Effect.mapError(pluginOutdated));
+      });
     },
   };
 }

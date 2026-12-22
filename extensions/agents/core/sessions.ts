@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import {
   type AgentId,
@@ -34,7 +34,7 @@ export const watchSessions = Effect.fnUntraced(function* (
 });
 
 /** An agent's gateway delivered something to Otter: the agents that watch catch up on it. */
-export const deliver = (sessionKey?: string, kind?: string) =>
+export const agentDelivered = (sessionKey?: string, kind?: string) =>
   evaluate(() => {
     for (const { entry, type } of runnable()) {
       const provider = instance(entry, type);
@@ -42,14 +42,12 @@ export const deliver = (sessionKey?: string, kind?: string) =>
       if (provider.delivered && settings.enabled) provider.delivered(settings, sessionKey, kind);
     }
   });
-export const agentDelivered = (sessionKey?: string, kind?: string) =>
-  Effect.runPromise(deliver(sessionKey, kind));
 
 export const listSkills = Effect.fnUntraced(function* (
   id: AgentId,
 ): Effect.fn.Return<Skill[], Error> {
   const { provider, settings } = yield* agentOf(id);
-  return yield* attempt(() => provider.listSkills(settings));
+  return yield* provider.listSkills(settings);
 });
 
 export const listSessions = Effect.fnUntraced(function* (
@@ -58,9 +56,7 @@ export const listSessions = Effect.fnUntraced(function* (
   everywhere = false,
 ): Effect.fn.Return<ChatSession[], Error> {
   const { provider, settings } = yield* agentOf(id);
-  return yield* attempt(() =>
-    provider.listSessions(settings, Math.min(Math.max(limit, 1), 200), everywhere),
-  );
+  return yield* provider.listSessions(settings, Math.min(Math.max(limit, 1), 200), everywhere);
 });
 
 export const readSession = Effect.fnUntraced(function* (
@@ -68,7 +64,7 @@ export const readSession = Effect.fnUntraced(function* (
   sessionId: string,
 ): Effect.fn.Return<ChatSessionMessage[], Error> {
   const { provider, settings } = yield* agentOf(id);
-  return yield* attempt(() => provider.readSession(settings, sessionId));
+  return yield* provider.readSession(settings, sessionId);
 });
 
 export const deleteSession = Effect.fnUntraced(function* (
@@ -76,7 +72,7 @@ export const deleteSession = Effect.fnUntraced(function* (
   sessionId: string,
 ): Effect.fn.Return<void, Error> {
   const { provider, settings } = yield* agentOf(id);
-  yield* attempt(() => provider.deleteSession(settings, sessionId));
+  yield* Effect.uninterruptible(provider.deleteSession(settings, sessionId));
 });
 
 export const forkSession = Effect.fnUntraced(function* (
@@ -86,7 +82,7 @@ export const forkSession = Effect.fnUntraced(function* (
 ) {
   const { provider, settings, entry } = yield* agentOf(id);
   if (!provider.fork) return yield* Effect.fail(new Error(`${entry.name} chats can't be forked.`));
-  return yield* attempt(() => provider.fork!(settings, sessionId, before));
+  return yield* Effect.uninterruptible(provider.fork(settings, sessionId, before));
 });
 
 export const retitleSession = Effect.fnUntraced(function* (
@@ -97,7 +93,7 @@ export const retitleSession = Effect.fnUntraced(function* (
   const { provider, settings, entry } = yield* agentOf(id);
   if (!provider.retitle)
     return yield* Effect.fail(new Error(`${entry.name} chats can't be retitled.`));
-  return yield* attempt(() => provider.retitle!(settings, sessionId, name));
+  return yield* Effect.uninterruptible(provider.retitle(settings, sessionId, name));
 });
 
 export const browserView = Effect.fnUntraced(function* (
@@ -107,14 +103,14 @@ export const browserView = Effect.fnUntraced(function* (
 ) {
   const { provider, settings } = yield* agentOf(id);
   if (!provider.browserView) return null;
-  return yield* attempt(() => provider.browserView!(settings, sessionId, request));
+  return yield* provider.browserView(settings, sessionId, request);
 });
 
 export const browserInput = Effect.fnUntraced(function* (id: AgentId, input: BrowserInput) {
   const { provider, settings, entry } = yield* agentOf(id);
   if (!provider.browserInput)
     return yield* Effect.fail(new Error(`${entry.name}'s browser can't be controlled.`));
-  yield* attempt(() => provider.browserInput!(settings, input));
+  yield* Effect.uninterruptible(provider.browserInput(settings, input));
 });
 
 export const browserEvents = Effect.fnUntraced(function* (
@@ -123,7 +119,7 @@ export const browserEvents = Effect.fnUntraced(function* (
 ) {
   const { provider, settings } = yield* agentOf(id);
   if (!provider.browserEvents) return null;
-  return yield* attempt(() => provider.browserEvents!(settings, request));
+  return yield* provider.browserEvents(settings, request);
 });
 
 export const browserUpload = Effect.fnUntraced(function* (
@@ -133,7 +129,7 @@ export const browserUpload = Effect.fnUntraced(function* (
   const { provider, settings, entry } = yield* agentOf(id);
   if (!provider.browserUpload)
     return yield* Effect.fail(new Error(`${entry.name}'s browser can't take files.`));
-  yield* attempt(() => provider.browserUpload!(settings, upload));
+  yield* Effect.uninterruptible(provider.browserUpload(settings, upload));
 });
 
 const talker = Effect.fnUntraced(function* (id: AgentId) {
@@ -146,7 +142,7 @@ const talker = Effect.fnUntraced(function* (id: AgentId) {
 export const talkStart = Effect.fnUntraced(function* (id: AgentId, sessionId: string | undefined) {
   const { talk, settings, current } = yield* talker(id);
   if (!current()) return yield* Effect.fail(new Error("The Otter account changed."));
-  return yield* attempt(() =>
+  return yield* Effect.uninterruptible(
     talk.start(settings, sessionId, (event) => {
       if (current()) broadcast("agent:talkEvent", event);
     }),
@@ -155,17 +151,17 @@ export const talkStart = Effect.fnUntraced(function* (id: AgentId, sessionId: st
 
 export const talkAudio = Effect.fnUntraced(function* (id: AgentId, talkId: string, audio: string) {
   const { talk } = yield* talker(id);
-  return yield* attempt(() => talk.audio(talkId, audio));
+  return yield* Effect.uninterruptible(talk.audio(talkId, audio));
 });
 
 export const talkPlayed = Effect.fnUntraced(function* (id: AgentId, talkId: string, mark: string) {
   const { talk } = yield* talker(id);
-  return yield* attempt(() => talk.played(talkId, mark));
+  return yield* Effect.uninterruptible(talk.played(talkId, mark));
 });
 
 export const talkEnd = Effect.fnUntraced(function* (id: AgentId, talkId: string) {
   const { talk } = yield* talker(id);
-  return yield* attempt(() => talk.end(talkId));
+  return yield* Effect.uninterruptible(talk.end(talkId));
 });
 
 export const readFile = Effect.fnUntraced(function* (id: AgentId, sessionId: string, href: string) {
@@ -176,5 +172,5 @@ export const readFile = Effect.fnUntraced(function* (id: AgentId, sessionId: str
         `${entry.name} hasn't made this file available. Ask it to attach the image directly.`,
       ),
     );
-  return yield* attempt(() => provider.readFile!(settings, sessionId, href));
+  return yield* provider.readFile(settings, sessionId, href);
 });

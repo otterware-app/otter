@@ -1,7 +1,6 @@
 import { rowSchema } from "./rows.ts";
 import * as Effect from "effect/Effect";
 import {
-  attempt,
   evaluate,
   agentTools,
   runAgentTool,
@@ -63,8 +62,7 @@ export const callGatewayTool = Effect.fnUntraced(function* (
   args: Record<string, unknown>,
   signal: AbortSignal,
 ) {
-  if (!name.startsWith("ext_"))
-    return yield* attempt(() => runAgentTool(caller, name, args, signal));
+  if (!name.startsWith("ext_")) return yield* runAgentTool(caller, name, args, signal);
   if (signal.aborted) return fail("Stopped by the user.");
   const offered = yield* evaluate(() => agentTools(caller).filter(installed));
   if (name === "ext_list_tools") {
@@ -87,5 +85,5 @@ export const callGatewayTool = Effect.fnUntraced(function* (
     return fail("Choose an extension tool and supply its parameters.");
   const tool = offered.find((item) => handles.get(caller)?.get(item) === handle);
   if (!tool) return fail("This tool changed or is unavailable. Check ext_list_tools again.");
-  return yield* attempt(() => runAgentTool(caller, tool.name, parsed.data, signal));
+  return yield* runAgentTool(caller, tool.name, parsed.data, signal);
 });

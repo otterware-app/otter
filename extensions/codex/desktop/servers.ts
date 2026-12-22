@@ -2,15 +2,12 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as RcRef from "effect/RcRef";
 import * as Scope from "effect/Scope";
-import { attempt } from "@otter/core/extension-kit";
 import { agentWorkspace } from "@otter/otter-desktop/extension-kit";
 import { CodexAppServer } from "./codex-app-server.ts";
 import type { CodexSettings } from "./settings.ts";
 
 export const serverFor = (settings: CodexSettings) =>
-  attempt(() => agentWorkspace()).pipe(
-    Effect.flatMap((cwd) => CodexAppServer.start(settings, cwd)),
-  );
+  agentWorkspace.pipe(Effect.flatMap((cwd) => CodexAppServer.start(settings, cwd)));
 
 // Calls for skills and history can overlap. Only the last release starts the idle timeout.
 export function utilityServer() {

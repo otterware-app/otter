@@ -1,3 +1,4 @@
+import { evaluate } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import type { Routine } from "@generalpursuit/varys";
 import { errAsync, okAsync } from "neverthrow";
@@ -9,7 +10,8 @@ import type { VarysSettings } from "./settings.ts";
 const saved = vi.hoisted(() => [] as unknown[]);
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
-  saveAgentSettings: async (agent: string, change: unknown) => void saved.push({ agent, change }),
+  saveAgentSettings: (agent: string, change: unknown) =>
+    evaluate(() => void saved.push({ agent, change })),
 }));
 
 // As varys's routine list view has it.
@@ -114,12 +116,14 @@ describe("saving a routine", () => {
 
   it("sets one up on a schedule in your time zone, its runs each a new chat", async () => {
     routines.create.mockReturnValueOnce(okAsync({ ...receipt, result: { routineId: "r2" } }));
-    const id = await schedules.save({ ...settings }, null, {
-      name: "Morning brief",
-      prompt: "Summarise my inbox",
-      schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Berlin" },
-      resultsTo: { kind: "new-chat" },
-    });
+    const id = await Effect.runPromise(
+      schedules.save({ ...settings }, null, {
+        name: "Morning brief",
+        prompt: "Summarise my inbox",
+        schedule: { kind: "cron", expr: "0 8 * * 1-5", tz: "Europe/Berlin" },
+        resultsTo: { kind: "new-chat" },
+      }),
+    );
     expect(id).toBe("r2");
     expect(routines.create).toHaveBeenCalledWith({
       title: "Morning brief",
@@ -136,12 +140,14 @@ describe("saving a routine", () => {
     routines.read.mockReturnValueOnce(okAsync({ routine, runs: [] }));
     routines.edit.mockReturnValueOnce(okAsync(receipt));
     saved.length = 0;
-    await schedules.save({ ...settings }, "r1", {
-      name: "Invoices",
-      prompt: "File new invoices in Drive",
-      schedule: { kind: "every", everyMs: 3_600_000 },
-      resultsTo: { kind: "off" },
-    });
+    await Effect.runPromise(
+      schedules.save({ ...settings }, "r1", {
+        name: "Invoices",
+        prompt: "File new invoices in Drive",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        resultsTo: { kind: "off" },
+      }),
+    );
     expect(routines.edit).toHaveBeenCalledWith("r1", {
       title: "Invoices",
       instructions: "File new invoices in Drive",
@@ -155,10 +161,12 @@ describe("saving a routine", () => {
 
   it("refuses a schedule that runs once", async () => {
     await expect(
-      schedules.save({ ...settings }, null, {
-        name: "Once",
-        schedule: { kind: "at", at: "2026-11-10T08:00:00.000Z" },
-      }),
+      Effect.runPromise(
+        schedules.save({ ...settings }, null, {
+          name: "Once",
+          schedule: { kind: "at", at: "2026-11-10T08:00:00.000Z" },
+        }),
+      ),
     ).rejects.toThrow("varys's routines repeat");
   });
 });
@@ -166,7 +174,7 @@ describe("saving a routine", () => {
 describe("deleting a routine", () => {
   it("deletes it in varys", async () => {
     routines.delete.mockReturnValueOnce(okAsync({ requestId: "x", result: { routineId: "r1" } }));
-    await schedules.remove({ ...settings }, "r1");
+    await Effect.runPromise(schedules.remove({ ...settings }, "r1"));
     expect(routines.delete).toHaveBeenCalledWith("r1");
   });
 
@@ -174,7 +182,7 @@ describe("deleting a routine", () => {
     routines.delete.mockReturnValueOnce(
       errAsync({ code: "ROUTINE_BUILT_IN", message: "Dream is built in: pause it instead." }),
     );
-    await expect(schedules.remove({ ...settings }, "dream")).rejects.toThrow(
+    await expect(Effect.runPromise(schedules.remove({ ...settings }, "dream"))).rejects.toThrow(
       "Dream is built in: pause it instead.",
     );
   });

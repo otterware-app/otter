@@ -38,6 +38,7 @@
   },
   "dependencies": {
     "@otterware/sdk": "workspace:*",
+    "effect": "catalog:",
     "zod": "^4.6.5"
   },
   "devDependencies": {

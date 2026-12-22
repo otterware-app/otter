@@ -30,7 +30,12 @@ import {
   maskSecrets,
 } from "./agent-secrets.ts";
 export { accountDb, transaction } from "./account-store.ts";
-export { readAgentSecret, writeDeviceSecret } from "./agent-secrets.ts";
+export {
+  readAgentSecret,
+  writeDeviceSecret,
+  readAgentSecretEffect,
+  commitSecrets,
+} from "./agent-secrets.ts";
 import { logger } from "../logger.ts";
 import type { SqlDatabase } from "../platform.ts";
 import { getOtterUser, RelayError } from "./otter-account.ts";

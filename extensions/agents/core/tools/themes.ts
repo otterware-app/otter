@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import {
   APP_THEMES,
@@ -9,7 +9,7 @@ import {
   type ThemeDefinition,
 } from "@otter/shared/themes";
 import { displayedThemeColors, PAINTED_ROLES } from "@otter/shared/theme-display";
-import { getUiPreferences, setUiPreference } from "@otter/runtime/preferences/preferences";
+import { readUiPreferences, changeUiPreference } from "@otter/runtime/preferences/preferences";
 import { optBool, optStr, str, type AgentTool, type ToolArgs } from "@otter/runtime/tool-input";
 
 const LIBRARY = "otter:themes:v1";
@@ -65,7 +65,7 @@ function paletteOf(id: string, own: StoredTheme[]): Partial<Record<ThemeAppearan
 }
 
 const preferences = Effect.gen(function* () {
-  const ui = yield* attempt(() => getUiPreferences());
+  const ui = yield* readUiPreferences();
   const own = library(ui[LIBRARY]);
   const id = ui[WORN];
   const wearing = id && (builtIn(id) || own.some((t) => t.id === id)) ? id : OTTER_THEME.id;
@@ -250,7 +250,7 @@ export const themeTools: AgentTool[] = [
           const next = yield* evaluate(() =>
             own.map((t) => (t.id === existing.id ? stored(t.id, label, modes) : t)),
           );
-          yield* attempt(() => setUiPreference(LIBRARY, JSON.stringify(next)));
+          yield* changeUiPreference(LIBRARY, JSON.stringify(next));
           ctx.changed?.({
             action: "updated",
             title: label,
@@ -278,11 +278,9 @@ export const themeTools: AgentTool[] = [
             ...changed,
           ].join("\n"),
         );
-        yield* attempt(() =>
-          setUiPreference(LIBRARY, JSON.stringify([...own, stored(id, label, modes)])),
-        );
+        yield* changeUiPreference(LIBRARY, JSON.stringify([...own, stored(id, label, modes)]));
         ctx.changed?.({ action: "created", title: label, target: { kind: "theme", id } });
-        if (wear) yield* attempt(() => setUiPreference(WORN, id));
+        if (wear) yield* changeUiPreference(WORN, id);
         return {
           id,
           name: label,
@@ -311,7 +309,7 @@ export const themeTools: AgentTool[] = [
         if (!name)
           return yield* Effect.fail(new Error(`No theme "${id}". Use list_themes to see them.`));
         yield* ctx.confirm(`Wear the theme “${name}”`);
-        yield* attempt(() => setUiPreference(WORN, id));
+        yield* changeUiPreference(WORN, id);
         ctx.changed?.({ action: "updated", title: name, target: { kind: "theme", id } });
         return { wearing: id };
       }),

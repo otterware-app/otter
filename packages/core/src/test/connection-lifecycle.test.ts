@@ -11,10 +11,8 @@ import { boot, personal, work } from "./connection-host.ts";
 afterEach(() => vi.unstubAllGlobals());
 
 async function agentInventory() {
-  const response = await runAgentTool(
-    { turn: () => null, mode: () => "full-access" },
-    "list_connections",
-    {},
+  const response = await Effect.runPromise(
+    runAgentTool({ turn: () => null, mode: () => "full-access" }, "list_connections", {}),
   );
   expect(response.isError).toBe(false);
   return JSON.parse(response.text);

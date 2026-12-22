@@ -4,14 +4,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { serverFor, utilityServer } from "./servers.ts";
 import { CodexSpawnError } from "./codex-app-server.ts";
-import {
-  agentActivity,
-  attempt,
-  evaluate,
-  codexStep,
-  dataUrl,
-  TextStream,
-} from "@otter/core/extension-kit";
+import { agentActivity, evaluate, codexStep, dataUrl, TextStream } from "@otter/core/extension-kit";
 import {
   agentWorkspace,
   logger,
@@ -173,7 +166,7 @@ export function createCodex(): ChatProvider<CodexSettings> {
           orElse: () => Effect.fail(new Error("Timed out while checking Codex.")),
         }),
       );
-      return Effect.runPromise(
+      return activity.owned(
         probe.pipe(
           Effect.catch((error) =>
             Effect.sync(() => {
@@ -205,138 +198,137 @@ export function createCodex(): ChatProvider<CodexSettings> {
             }),
           ),
         ),
-        { signal: activity.signal },
       );
     },
 
     sendTurn(turn: SendTurnInput, settings: CodexSettings, emit: Emit) {
-      const { requestId } = turn;
-      const cancelled = Deferred.makeUnsafe<void>();
-      starting.set(requestId, cancelled);
-      const send = Effect.scoped(
-        Effect.gen(function* () {
-          const attached = turn.attachments ?? [];
-          const images = yield* Effect.forEach(
-            attached.filter((a) => a.kind === "image"),
-            (image) =>
-              attempt(() => dataUrl(image)).pipe(Effect.map((url) => ({ type: "image", url }))),
-            { concurrency: "unbounded" },
-          );
-          const opened = yield* Effect.result(openSession(sessions, settings, turn.sessionId));
-          if (opened._tag === "Failure") {
-            const error = opened.failure;
-            logger.info("agent", "codex session failed", {
-              error: String(error),
-            });
-            const message =
-              error instanceof CodexSpawnError
-                ? "not_installed"
-                : `agent_error: ${String(error instanceof Error ? error.message : error)}`;
-            return emit({ requestId, type: "error", message });
-          }
-          const session = opened.success;
-          let interrupted = false;
-          yield* Effect.addFinalizer((exit) =>
-            Effect.sync(() => {
-              turnsByRequest.delete(requestId);
-              if (session.turn?.requestId === requestId) session.turn = null;
-              if (interrupted || exit._tag === "Failure") stopSession(sessions, session);
-              else armIdle(sessions, session);
-            }),
-          );
-          if (session.threadId !== turn.sessionId)
-            emit({ requestId, type: "session", sessionId: session.threadId });
-          session.idleTimer?.interruptUnsafe();
-          session.mode = settings.runtimeMode;
-
-          const finished = Deferred.makeUnsafe<void>();
-          session.turn = {
-            requestId,
-            emit,
-            turnId: null,
-            cancelRequested: false,
-            text: new TextStream(requestId, emit),
-            error: null,
-            approvals: new Map(),
-            finish: () => {
-              if (session.turn?.requestId === requestId) {
-                interrupted = session.turn.cancelRequested;
-                session.turn = null;
+      return activity.owned(
+        Effect.suspend(() => {
+          const { requestId } = turn;
+          const cancelled = Deferred.makeUnsafe<void>();
+          starting.set(requestId, cancelled);
+          const send = Effect.scoped(
+            Effect.gen(function* () {
+              const attached = turn.attachments ?? [];
+              const images = yield* Effect.forEach(
+                attached.filter((a) => a.kind === "image"),
+                (image) => dataUrl(image).pipe(Effect.map((url) => ({ type: "image", url }))),
+                { concurrency: "unbounded" },
+              );
+              const opened = yield* Effect.result(openSession(sessions, settings, turn.sessionId));
+              if (opened._tag === "Failure") {
+                const error = opened.failure;
+                logger.info("agent", "codex session failed", {
+                  error: String(error),
+                });
+                const message =
+                  error instanceof CodexSpawnError
+                    ? "not_installed"
+                    : `agent_error: ${String(error instanceof Error ? error.message : error)}`;
+                return emit({ requestId, type: "error", message });
               }
-              Deferred.doneUnsafe(finished, Effect.void);
-            },
-          };
-          starting.delete(requestId);
-          turnsByRequest.set(requestId, session);
-          const input: unknown[] = [];
-          if (turn.skill?.path)
-            input.push({
-              type: "skill",
-              name: turn.skill.name,
-              path: turn.skill.path,
-            });
-          const base =
-            turn.input || (attached.length ? "" : `Use the ${turn.skill?.name ?? ""} skill.`);
-          input.push(
-            { type: "text", text: withAttachmentPaths(base, attached), text_elements: [] },
-            ...images,
-          );
-          const result = yield* Effect.result(
-            session.server.request(
-              "turn/start",
-              {
-                threadId: session.threadId,
-                input,
-                ...(settings.model ? { model: settings.model } : {}),
-                ...turnOptions(settings, knownModels),
-                ...turnPolicy(settings),
-              },
-              REQUEST_TIMEOUT_MS,
-              startedTurn,
-            ),
-          );
-          if (result._tag === "Failure") {
-            const error = result.failure;
-            if (Deferred.isDoneUnsafe(finished)) return;
-            emit({
-              requestId,
-              type: "error",
-              message: `agent_error: ${String(error instanceof Error ? error.message : error)}`,
-            });
-            session.turn = null;
-            stopSession(sessions, session);
-            return;
-          }
-          const active: ActiveTurn | null = session.turn;
-          if (active?.requestId === requestId) {
-            active.turnId ??= result.success.turn.id;
-            if (active.cancelRequested && !Deferred.isDoneUnsafe(finished))
-              provider.cancel(requestId);
-          }
-          yield* Deferred.await(finished);
-        }),
-      );
-      return Effect.runPromise(
-        Effect.raceFirst(
-          send,
-          Deferred.await(cancelled).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => emit({ requestId, type: "error", message: "cancelled" })),
-            ),
-          ),
-        ).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
+              const session = opened.success;
+              let interrupted = false;
+              yield* Effect.addFinalizer((exit) =>
+                Effect.sync(() => {
+                  turnsByRequest.delete(requestId);
+                  if (session.turn?.requestId === requestId) session.turn = null;
+                  if (interrupted || exit._tag === "Failure") stopSession(sessions, session);
+                  else armIdle(sessions, session);
+                }),
+              );
+              if (session.threadId !== turn.sessionId)
+                emit({ requestId, type: "session", sessionId: session.threadId });
+              session.idleTimer?.interruptUnsafe();
+              session.mode = settings.runtimeMode;
+
+              const finished = Deferred.makeUnsafe<void>();
+              session.turn = {
+                requestId,
+                emit,
+                turnId: null,
+                cancelRequested: false,
+                text: new TextStream(requestId, emit),
+                error: null,
+                approvals: new Map(),
+                finish: () => {
+                  if (session.turn?.requestId === requestId) {
+                    interrupted = session.turn.cancelRequested;
+                    session.turn = null;
+                  }
+                  Deferred.doneUnsafe(finished, Effect.void);
+                },
+              };
               starting.delete(requestId);
+              turnsByRequest.set(requestId, session);
+              const input: unknown[] = [];
+              if (turn.skill?.path)
+                input.push({
+                  type: "skill",
+                  name: turn.skill.name,
+                  path: turn.skill.path,
+                });
+              const base =
+                turn.input || (attached.length ? "" : `Use the ${turn.skill?.name ?? ""} skill.`);
+              input.push(
+                { type: "text", text: withAttachmentPaths(base, attached), text_elements: [] },
+                ...images,
+              );
+              const result = yield* Effect.result(
+                session.server.request(
+                  "turn/start",
+                  {
+                    threadId: session.threadId,
+                    input,
+                    ...(settings.model ? { model: settings.model } : {}),
+                    ...turnOptions(settings, knownModels),
+                    ...turnPolicy(settings),
+                  },
+                  REQUEST_TIMEOUT_MS,
+                  startedTurn,
+                ),
+              );
+              if (result._tag === "Failure") {
+                const error = result.failure;
+                if (Deferred.isDoneUnsafe(finished)) return;
+                emit({
+                  requestId,
+                  type: "error",
+                  message: `agent_error: ${String(error instanceof Error ? error.message : error)}`,
+                });
+                session.turn = null;
+                stopSession(sessions, session);
+                return;
+              }
+              const active: ActiveTurn | null = session.turn;
+              if (active?.requestId === requestId) {
+                active.turnId ??= result.success.turn.id;
+                if (active.cancelRequested && !Deferred.isDoneUnsafe(finished))
+                  provider.cancel(requestId);
+              }
+              yield* Deferred.await(finished);
             }),
-          ),
-        ),
-        { signal: activity.signal },
+          );
+          return Effect.raceFirst(
+            send,
+            Deferred.await(cancelled).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => emit({ requestId, type: "error", message: "cancelled" })),
+              ),
+            ),
+          ).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                starting.delete(requestId);
+              }),
+            ),
+          );
+        }),
       );
     },
 
     steer(requestId, input) {
-      return Effect.runPromise(
+      return activity.owned(
         Effect.gen(function* () {
           const session = turnsByRequest.get(requestId);
           const turn = session?.turn;
@@ -361,7 +353,6 @@ export function createCodex(): ChatProvider<CodexSettings> {
               ),
             );
         }),
-        { signal: activity.signal },
       );
     },
 
@@ -401,23 +392,21 @@ export function createCodex(): ChatProvider<CodexSettings> {
     },
 
     respondApproval(requestId, approvalId, decision) {
-      return Effect.runPromise(
-        evaluate(() => {
-          const session = turnsByRequest.get(requestId);
-          const turn = session?.turn;
-          const request = turn?.approvals.get(approvalId);
-          if (!session || !turn || !request) return;
-          turn.approvals.delete(approvalId);
-          session.server.respond(request.id, approvalResponse(request, decision));
-          turn.emit({ requestId, type: "approvalResolved", approvalId });
-        }),
-      );
+      return evaluate(() => {
+        const session = turnsByRequest.get(requestId);
+        const turn = session?.turn;
+        const request = turn?.approvals.get(approvalId);
+        if (!session || !turn || !request) return;
+        turn.approvals.delete(approvalId);
+        session.server.respond(request.id, approvalResponse(request, decision));
+        turn.emit({ requestId, type: "approvalResolved", approvalId });
+      });
     },
 
     listSkills(settings) {
-      return Effect.runPromise(
+      return activity.owned(
         Effect.gen(function* () {
-          const cwd = yield* attempt(() => agentWorkspace());
+          const cwd = yield* agentWorkspace;
           const response = yield* utility.use(settings, (server) =>
             server.request("skills/list", { cwds: [cwd] }, PROBE_TIMEOUT_MS, skills),
           );
@@ -439,14 +428,13 @@ export function createCodex(): ChatProvider<CodexSettings> {
             }),
           ),
         ),
-        { signal: activity.signal },
       );
     },
 
     listSessions(settings, limit) {
-      return Effect.runPromise(
+      return activity.owned(
         Effect.gen(function* () {
-          const cwd = yield* attempt(() => agentWorkspace());
+          const cwd = yield* agentWorkspace;
           const response = yield* utility.use(settings, (server) =>
             server.request(
               "thread/list",
@@ -464,12 +452,11 @@ export function createCodex(): ChatProvider<CodexSettings> {
             preview: t.preview ?? null,
           }));
         }),
-        { signal: activity.signal },
       );
     },
 
     readSession(settings, sessionId) {
-      return Effect.runPromise(
+      return activity.owned(
         Effect.gen(function* () {
           const response = yield* utility.use(settings, (server) =>
             server.request(
@@ -500,18 +487,13 @@ export function createCodex(): ChatProvider<CodexSettings> {
           }
           return messages;
         }),
-        { signal: activity.signal },
       );
     },
 
-    readFile: (_settings, _sessionId, href) =>
-      Effect.runPromise(
-        attempt(() => readAgentFile(href)),
-        { signal: activity.signal },
-      ),
+    readFile: (_settings, _sessionId, href) => activity.owned(readAgentFile(href)),
 
     deleteSession(settings, sessionId) {
-      return Effect.runPromise(
+      return activity.owned(
         Effect.gen(function* () {
           const live = sessions.get(sessionId);
           if (live) stopSession(sessions, live);
@@ -519,7 +501,6 @@ export function createCodex(): ChatProvider<CodexSettings> {
             server.request("thread/archive", { threadId: sessionId }, PROBE_TIMEOUT_MS),
           );
         }),
-        { signal: activity.signal },
       );
     },
 

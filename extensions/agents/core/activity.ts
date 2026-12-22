@@ -1,6 +1,6 @@
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as Scope from "effect/Scope";
 
@@ -11,16 +11,16 @@ export function agentActivity() {
   const signal = Effect.runSync(Scope.provide(Effect.abortSignal, scope));
   return {
     run,
-    signal,
+    owned<A, E>(work: Effect.Effect<A, E>) {
+      return Effect.suspend(() => Fiber.join(run(work)));
+    },
     get closed() {
       return signal.aborted;
     },
     after(ms: number, action: () => void) {
       return run(Effect.delay(Effect.sync(action), ms));
     },
-    wait(ms: number) {
-      return Effect.runPromise(Effect.map(Fiber.await(run(Effect.sleep(ms))), Exit.isSuccess));
-    },
+
     close() {
       if (signal.aborted) return;
       Effect.runFork(Scope.close(scope, Exit.void));

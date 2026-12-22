@@ -12,9 +12,9 @@ import {
   agentTools,
   backendCache,
   cancelToolApprovals,
-  readJson,
+  readJsonEffect,
   runAgentTool,
-  writeJson,
+  writeJsonEffect,
   type ToolCaller,
 } from "@otter/core";
 import { asError, attempt, evaluate } from "@otter/shared/effects";
@@ -88,9 +88,7 @@ function mcpServer(
     const active = AbortSignal.any([lifetime, signal]);
     active.throwIfAborted();
     const running = Effect.runFork(
-      attempt(() =>
-        runAgentTool(caller, request.params.name, request.params.arguments ?? {}, active),
-      ),
+      runAgentTool(caller, request.params.name, request.params.arguments ?? {}, active),
     );
     pending.add(running);
     running.addObserver(() => pending.delete(running));
@@ -233,7 +231,7 @@ function start(state: Host) {
   const lifetime = Effect.gen(function* () {
     const configuration = z
       .looseObject({ port: z.number().catch(0) })
-      .safeParse(yield* attempt(() => readJson<unknown>(PORT_FILE))).data;
+      .safeParse(yield* readJsonEffect<unknown>(PORT_FILE)).data;
     const saved = configuration?.port ?? 0;
     if (state !== host()) return yield* Effect.fail(new Error(CLOSED));
     const run = yield* FiberSet.makeRuntime();
@@ -257,9 +255,7 @@ function start(state: Host) {
       run(handle(req, res, chats, request), { signal: request.signal });
     });
     if (port !== saved)
-      yield* Effect.uninterruptible(
-        attempt(() => writeJson(PORT_FILE, { ...configuration, port })),
-      );
+      yield* Effect.uninterruptible(writeJsonEffect(PORT_FILE, { ...configuration, port }));
     if (state !== host() || controller.signal.aborted) return yield* Effect.fail(new Error(CLOSED));
     active = true;
     logger.info("agent", "mcp server listening", { port });
@@ -314,27 +310,25 @@ export function closeMcpServer(): Promise<void> {
   return state.closing;
 }
 
-export function toolAccess(caller: Omit<ToolCaller, "files">): Promise<ToolAccess> {
-  return Effect.runPromise(
-    Effect.gen(function* () {
-      const current = yield* evaluate(listener);
-      const url = yield* current.url;
-      if (host().listener !== current || current.controller.signal.aborted)
-        return yield* Effect.fail(new Error(CLOSED));
-      const token = randomBytes(32).toString("base64url");
-      const chat = { caller: { ...caller, files: deviceFiles }, controller: new AbortController() };
-      current.chats.set(token, chat);
-      return {
-        url,
-        headers: { Authorization: `Bearer ${token}` },
-        cancelApprovals: () => {
-          if (!chat.controller.signal.aborted) cancelToolApprovals(chat.caller);
-        },
-        revoke() {
-          current.chats.delete(token);
-          revoke(chat);
-        },
-      };
-    }),
-  );
+export function toolAccess(caller: Omit<ToolCaller, "files">): Effect.Effect<ToolAccess, Error> {
+  return Effect.gen(function* () {
+    const current = yield* evaluate(listener);
+    const url = yield* current.url;
+    if (host().listener !== current || current.controller.signal.aborted)
+      return yield* Effect.fail(new Error(CLOSED));
+    const token = randomBytes(32).toString("base64url");
+    const chat = { caller: { ...caller, files: deviceFiles }, controller: new AbortController() };
+    current.chats.set(token, chat);
+    return {
+      url,
+      headers: { Authorization: `Bearer ${token}` },
+      cancelApprovals: () => {
+        if (!chat.controller.signal.aborted) cancelToolApprovals(chat.caller);
+      },
+      revoke() {
+        current.chats.delete(token);
+        revoke(chat);
+      },
+    };
+  });
 }

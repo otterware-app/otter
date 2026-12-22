@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import { supervised } from "@otter/runtime/background";
 import type { Operations } from "@otter/runtime/effects";
-import { agentChannels, removeChannel, createChannel } from "./channels.ts";
+import { agentChannels, deleteAgentChannel, makeAgentChannel } from "./channels.ts";
 import * as providers from "./providers.ts";
 import { attachmentOperations } from "./operations/attachments.ts";
 import { browserOperations } from "./operations/browser.ts";
@@ -18,20 +18,21 @@ export const agentOperations = Effect.gen(function* () {
   const turns = yield* turnOperations;
   const run = yield* FiberSet.makeRuntime();
   const operations: Operations<AgentOperations> = {
-    providers: () => providers.readState(true),
+    providers: () => providers.providersState(true),
     refreshProviders: (p) =>
       signal(() => {
         const ids = p?.provider === undefined ? undefined : [providerOf(p)];
         run(supervised("Agents.refresh", providers.refreshProviders(ids)));
       }),
     updateSettings: (p) => providers.updateProviderSettings(p ?? {}),
-    add: (p) =>
-      validated(() => providers.createAgent(required(p?.kind, "Choose a kind of agent."))),
+    add: (p) => validated(() => providers.addAgent(required(p?.kind, "Choose a kind of agent."))),
     remove: (p) => validated(() => providers.removeAgent(providerOf(p))),
 
     channels: () => agentChannels,
-    makeChannel: (p) => validated(() => createChannel(required(p?.label, "A label is required."))),
-    deleteChannel: (p) => command(() => removeChannel(required(p?.id, "A channel is required."))),
+    makeChannel: (p) =>
+      validated(() => makeAgentChannel(required(p?.label, "A label is required."))),
+    deleteChannel: (p) =>
+      command(() => deleteAgentChannel(required(p?.id, "A channel is required."))),
 
     ...turns,
     ...notifications,

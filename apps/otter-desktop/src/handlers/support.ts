@@ -39,7 +39,7 @@ export function requestSupportReport(): void {
 
 const launchAgents = Effect.gen(function* () {
   const [, state] = yield* Effect.all(
-    [attempt(ensureShellPath), attempt(() => invokeBackend("agent:providers"))],
+    [ensureShellPath(), attempt(() => invokeBackend("agent:providers"))],
     { concurrency: "unbounded" },
   );
   const agents = yield* Effect.forEach(

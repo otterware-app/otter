@@ -13,7 +13,7 @@ import { mutate, syncAccountData } from "@otter/runtime/identity/account-sync";
 import { SESSION_SECRET, signInWithSession } from "@otter/runtime/identity/otter-account";
 import { startCore } from "../core.ts";
 import type { Platform } from "@otter/runtime/platform";
-import { gate } from "@otter/runtime/testing";
+import { gate, answering } from "@otter/runtime/testing";
 
 const user = (id: string) => ({ id, email: `${id}@example.test`, name: null, picture: null });
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -290,7 +290,7 @@ it("does not give a new Hermes key to a caller holding the old endpoint", async 
   const before = await Effect.runPromise(agentOf("1"));
   await connect();
   requests.length = 0;
-  await before.provider.schedules!.list(before.settings);
+  await Effect.runPromise(before.provider.schedules!.list(before.settings));
   expect(requests.filter(({ host }) => host === "1.test")).toEqual([]);
 });
 
@@ -422,11 +422,11 @@ it.each(["restart", "reconnect", "same account", "other account", "late error"])
     const { provider } = await Effect.runPromise(agentOf("1"));
     const removing = gate();
     const release = gate();
-    provider.remove = async () => {
+    provider.remove = answering(async () => {
       removing.resolve();
       await release.promise;
       if (change === "late error") throw new Error("old agent failed");
-    };
+    });
     const pending = expect(core.invoke("agent:remove", { provider: "1" })).rejects.toThrow(
       /changed/i,
     );
@@ -498,10 +498,10 @@ it("does not continue a remote removal in a new account with the same agent ids"
   const removing = gate();
   const release = gate();
   const { provider } = await Effect.runPromise(agentOf("1"));
-  provider.remove = async () => {
+  provider.remove = answering(async () => {
     removing.resolve();
     await release.promise;
-  };
+  });
   intercept.mockImplementation(async ({ pathname }) => {
     if (pathname === "/v1/agent-sync")
       return Response.json({
@@ -543,11 +543,13 @@ it.each(["edit", "sign-in"])(
     const { provider } = await Effect.runPromise(agentOf("1"));
     const reading = gate();
     const release = gate();
-    vi.spyOn(provider, "settingsView").mockImplementationOnce(async () => {
-      reading.resolve();
-      await release.promise;
-      return { previous: true };
-    });
+    vi.spyOn(provider, "settingsView").mockImplementationOnce(
+      answering(async () => {
+        reading.resolve();
+        await release.promise;
+        return { previous: true };
+      }),
+    );
     const first = core.invoke("agent:updateSettings", { "1": { model: "chosen" } });
     await reading.promise;
     if (change === "edit")

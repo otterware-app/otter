@@ -1,8 +1,10 @@
+import { evaluate } from "@otter/core/extension-kit";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import {
   UserError,
+  TurnRefused,
   type AgentRun,
   type ChatAttachment,
   type ChatEvent,
@@ -24,11 +26,15 @@ const platform = {
 const current = vi.hoisted(() => ({ settings: {} as Record<string, unknown> }));
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
-  saveAgentSettings: vi.fn(async () => {}),
-  agentSettings: async () => current.settings,
+  saveAgentSettings: vi.fn(() => Effect.void),
+  agentSettings: () => evaluate(() => current.settings),
 }));
 const { hermesAgent } = await import("./hermes.ts");
-const secrets = { get: async () => "test-key", set: async () => {}, delete: async () => {} };
+const secrets = {
+  get: () => evaluate(() => "test-key"),
+  set: () => evaluate(() => {}),
+  delete: () => evaluate(() => {}),
+};
 const create = (id = "hermes-1") => hermesAgent.create({ id, secrets, recheck: () => {} });
 let hermes: ReturnType<typeof create>;
 const settings = {
@@ -88,10 +94,12 @@ async function send(
   input: { requestId?: string; sessionId?: string; previousResponseId?: string } = {},
 ) {
   const events: ChatEvent[] = [];
-  await hermes.sendTurn(
-    { requestId: "req-1", input: "Check", sessionId: "session-1", ...input },
-    settings,
-    (event) => events.push(event),
+  await Effect.runPromise(
+    hermes.sendTurn(
+      { requestId: "req-1", input: "Check", sessionId: "session-1", ...input },
+      settings,
+      (event) => events.push(event),
+    ),
   );
   return events;
 }
@@ -125,7 +133,7 @@ describe("Hermes replies", () => {
       ...started,
       "GET /v1/runs/run-1/events": () => sse([{ event: "run.completed", output: "Done." }]),
     });
-    expect((await hermes.checkStatus(settings)).status).toBe("ready");
+    expect((await Effect.runPromise(hermes.checkStatus(settings))).status).toBe("ready");
     await send();
     const body = JSON.parse(String(calls.find((c) => c.url.pathname === "/v1/runs")!.init.body));
     expect(body.instructions).toContain('"otter:session-1": this chat.');
@@ -372,11 +380,11 @@ it("keeps a rejected authorization header out of the connection error", async ()
   });
   const provider = hermesAgent.create({
     id: "bad-key",
-    secrets: { ...secrets, get: async () => "private-key\nsecond-line" },
+    secrets: { ...secrets, get: () => evaluate(() => "private-key\nsecond-line") },
     recheck: () => {},
   });
   try {
-    const status = await provider.checkStatus(settings);
+    const status = await Effect.runPromise(provider.checkStatus(settings));
     expect(status.status).toBe("error");
     expect(status.message).not.toContain("private-key");
   } finally {
@@ -412,7 +420,7 @@ it("offers the models Hermes is signed in to, the current one as default", async
         ],
       }),
   });
-  const { models } = await hermes.checkStatus(settings);
+  const { models } = await Effect.runPromise(hermes.checkStatus(settings));
   expect(
     models!.map(({ options, ...model }) => ({ ...model, options: options!.map(({ id }) => id) })),
   ).toEqual([
@@ -434,12 +442,15 @@ describe("Attachments Hermes can't take", () => {
     kind: mime.startsWith("image/") ? "image" : "file",
   });
   const refusal = (attachments: ChatAttachment[]) =>
-    hermes
-      .sendTurn({ requestId: "req-1", input: "Read it", attachments }, settings, () => {})
-      .then(
-        () => null,
-        (error: unknown) => error as UserError,
-      );
+    Effect.runPromise(
+      hermes.sendTurn({ requestId: "req-1", input: "Read it", attachments }, settings, () => {}),
+    ).then(
+      () => null,
+      (error: unknown) => {
+        expect(error).toBeInstanceOf(TurnRefused);
+        return (error as TurnRefused).error;
+      },
+    );
 
   it("are refused by name for the user, before anything is sent", async () => {
     serve(started);
@@ -464,8 +475,10 @@ describe("Attachments Hermes can't take", () => {
 describe("A run picked up again", () => {
   async function resume(requestId: string) {
     const events: ChatEvent[] = [];
-    await hermes.resume!({ requestId, sessionId: "session-1" }, settings, (event) =>
-      events.push(event),
+    await Effect.runPromise(
+      hermes.resume!({ requestId, sessionId: "session-1" }, settings, (event) =>
+        events.push(event),
+      ),
     );
     return events;
   }
@@ -573,8 +586,10 @@ describe("A run picked up again", () => {
     });
     const other = create("hermes-2");
     const events: ChatEvent[] = [];
-    await other.resume!({ requestId: "req-7", sessionId: "session-1" }, settings, (event) =>
-      events.push(event),
+    await Effect.runPromise(
+      other.resume!({ requestId: "req-7", sessionId: "session-1" }, settings, (event) =>
+        events.push(event),
+      ),
     );
     expect(calls.map((c) => c.url.pathname)).toEqual(["/api/sessions/session-1/messages"]);
     expect(events.at(-1)).toMatchObject({ message: "detached" });
@@ -813,10 +828,10 @@ describe("Scheduled runs that come to Otter", () => {
         }),
     });
     const events: ChatEvent[] = [];
-    await hermes.resume!(
-      { requestId: "delivered:local-abc", sessionId: "local-abc" },
-      settings,
-      (e) => events.push(e),
+    await Effect.runPromise(
+      hermes.resume!({ requestId: "delivered:local-abc", sessionId: "local-abc" }, settings, (e) =>
+        events.push(e),
+      ),
     );
     expect(events).toEqual([
       {
@@ -927,8 +942,10 @@ describe("What Hermes sends to Otter", () => {
     expect(runs).toHaveLength(1);
 
     const events: ChatEvent[] = [];
-    await hermes.resume!({ requestId: "delivered:chat-1@8", sessionId: "chat-1" }, settings, (e) =>
-      events.push(e),
+    await Effect.runPromise(
+      hermes.resume!({ requestId: "delivered:chat-1@8", sessionId: "chat-1" }, settings, (e) =>
+        events.push(e),
+      ),
     );
     expect(events[0]).toMatchObject({
       type: "transcript",
@@ -1078,7 +1095,7 @@ describe("The sessions listed", () => {
 
   it("are Otter's own, newest first: the chats started here and what Hermes sent", async () => {
     expect(hermes.otherSessions).toBe(true);
-    expect((await hermes.listSessions(settings, 2)).map((s) => s.id)).toEqual([
+    expect((await Effect.runPromise(hermes.listSessions(settings, 2))).map((s) => s.id)).toEqual([
       "chat-new",
       "delivered",
     ]);
@@ -1086,7 +1103,7 @@ describe("The sessions listed", () => {
       "?source=api_server&limit=2",
       "?source=otter&limit=2",
     ]);
-    expect((await hermes.listSessions(settings, 10)).map((s) => s.id)).toEqual([
+    expect((await Effect.runPromise(hermes.listSessions(settings, 10))).map((s) => s.id)).toEqual([
       "chat-new",
       "delivered",
       "chat-old",
@@ -1094,13 +1111,9 @@ describe("The sessions listed", () => {
   });
 
   it("are every one when asked for those from elsewhere", async () => {
-    expect((await hermes.listSessions(settings, 10, true)).map((s) => s.id)).toEqual([
-      "cron-run",
-      "chat-new",
-      "slack-dm",
-      "delivered",
-      "chat-old",
-    ]);
+    expect(
+      (await Effect.runPromise(hermes.listSessions(settings, 10, true))).map((s) => s.id),
+    ).toEqual(["cron-run", "chat-new", "slack-dm", "delivered", "chat-old"]);
     expect(calls.map((c) => c.url.search)).toEqual(["?limit=10"]);
   });
 });

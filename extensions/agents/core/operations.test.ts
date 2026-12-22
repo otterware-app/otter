@@ -42,7 +42,7 @@ vi.mock("./turns.ts", () => ({
 }));
 vi.mock("./sessions.ts", () => ({
   watchSessions: answering(watch),
-  deliver: answering(delivered),
+  agentDelivered: answering(delivered),
   readFile: answering(read),
   browserUpload: answering(upload),
   browserInput: answering(browserInput),

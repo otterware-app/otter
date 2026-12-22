@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type { AgentRun, ChatEvent } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -85,10 +86,12 @@ const say = (runId: string, itemId: string, text: string) =>
 
 function send() {
   const events: ChatEvent[] = [];
-  const ended = openclaw.sendTurn(
-    { requestId: "req-1", input: "Watch the checks", sessionId: "s" },
-    settings,
-    (e) => events.push(e),
+  const ended = Effect.runPromise(
+    openclaw.sendTurn(
+      { requestId: "req-1", input: "Watch the checks", sessionId: "s" },
+      settings,
+      (e) => events.push(e),
+    ),
   );
   return { events, ended };
 }
@@ -261,7 +264,9 @@ describe("an OpenClaw turn that hands off with sessions_yield", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    void openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e));
+    void Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
+    );
     await vi.waitFor(() =>
       expect(events.find((e) => e.type === "waiting")).toEqual({
         requestId: "req-1",
@@ -326,7 +331,7 @@ describe("an OpenClaw turn that hands off with sessions_yield", () => {
       ),
     );
     event("chat", { runId: "req-1", state: "final", yielded: true });
-    expect(await openclaw.steer("req-1", "and the docs?")).toBe(false);
+    expect(await Effect.runPromise(openclaw.steer("req-1", "and the docs?"))).toBe(false);
     await ended;
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "done", responseId: null });
   });
@@ -350,7 +355,7 @@ describe("an OpenClaw turn that hands off with sessions_yield", () => {
         expect.anything(),
       ),
     );
-    const steered = openclaw.steer("req-1", "and the docs?");
+    const steered = Effect.runPromise(openclaw.steer("req-1", "and the docs?"));
     await vi.waitFor(() => expect(steerKey).not.toBe(""));
     event("chat", { runId: "req-1", state: "final", yielded: true });
     event("session.message", {
@@ -420,8 +425,8 @@ describe("an OpenClaw turn that hands off with sessions_yield", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    const ended = openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) =>
-      events.push(e),
+    const ended = Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
     );
     await vi.waitFor(() => expect(events.map((e) => e.type)).toEqual(["transcript", "waiting"]));
     expect(events[0]).toMatchObject({ messages: [] });
@@ -466,8 +471,8 @@ describe("a turn picked up again", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    const ended = openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) =>
-      events.push(e),
+    const ended = Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
     );
     await vi.waitFor(() => expect(events.map((e) => e.type)).toEqual(["transcript"]));
     event("chat", { runId: "announce:1", state: "final" });
@@ -502,7 +507,9 @@ describe("a turn picked up again", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e));
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
+    );
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "done", responseId: null });
   });
 
@@ -679,8 +686,10 @@ describe("runs the agent starts on its own", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!({ requestId: "run:wake-1", sessionId: "s" }, settings, (e) =>
-      events.push(e),
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "run:wake-1", sessionId: "s" }, settings, (e) =>
+        events.push(e),
+      ),
     );
     expect(events).toEqual([
       {
@@ -691,8 +700,8 @@ describe("runs the agent starts on its own", () => {
       { requestId: "run:wake-1", type: "done", responseId: null },
     ]);
     events.length = 0;
-    await openclaw.resume!({ requestId: "run:quiet", sessionId: "s" }, settings, (e) =>
-      events.push(e),
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "run:quiet", sessionId: "s" }, settings, (e) => events.push(e)),
     );
     expect(events).toEqual([{ requestId: "run:quiet", type: "done", responseId: null }]);
   });
@@ -776,8 +785,10 @@ describe("runs the agent starts on its own", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!({ requestId: "run:wake-1", sessionId: "s" }, settings, (e) =>
-      events.push(e),
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "run:wake-1", sessionId: "s" }, settings, (e) =>
+        events.push(e),
+      ),
     );
     expect(events[0]).toEqual({
       requestId: "run:wake-1",
@@ -1560,10 +1571,12 @@ describe("what an agent delivers to Otter", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!(
-      { requestId: "run:delivery:d-1", sessionId: "agent:main:otter-mail:n-1" },
-      settings,
-      (e) => events.push(e),
+    await Effect.runPromise(
+      openclaw.resume!(
+        { requestId: "run:delivery:d-1", sessionId: "agent:main:otter-mail:n-1" },
+        settings,
+        (e) => events.push(e),
+      ),
     );
     expect(events).toEqual([
       {
@@ -1583,10 +1596,12 @@ describe("what an agent delivers to Otter", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!(
-      { requestId: "run:delivery:d-1", sessionId: "agent:main:otter-mail:n-1" },
-      settings,
-      (e) => events.push(e),
+    await Effect.runPromise(
+      openclaw.resume!(
+        { requestId: "run:delivery:d-1", sessionId: "agent:main:otter-mail:n-1" },
+        settings,
+        (e) => events.push(e),
+      ),
     );
     expect(events[0]).toMatchObject({ messages: [{ role: "assistant", text: "Hi Chris." }] });
   });
@@ -1708,7 +1723,9 @@ describe("compaction in an OpenClaw turn", () => {
     });
     gateway();
     const events: ChatEvent[] = [];
-    await openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e));
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
+    );
     expect(events.find((e) => e.type === "transcript")).toMatchObject({
       messages: [
         { role: "assistant", text: "Looking." },

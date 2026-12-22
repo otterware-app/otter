@@ -15,12 +15,12 @@ vi.mock("@otter/core/extension-kit", async (original) => ({
 vi.mock("@otter/otter-desktop/extension-kit", () => ({
   AGENT_INSTRUCTIONS: "",
   MCP_SERVER_NAME: "otter",
-  agentWorkspace: async () => "/workspace",
-  attachmentsDir: async () => "/attachments",
-  ensureShellPath: async () => {},
+  agentWorkspace: Effect.succeed("/workspace"),
+  attachmentsDir: Effect.succeed("/attachments"),
+  ensureShellPath: () => Effect.void,
   logger: { info: vi.fn() },
   readAgentFile: vi.fn(),
-  toolAccess: async () => ({ url: "https://tools.test", headers: {}, revoke: () => {} }),
+  toolAccess: () => Effect.succeed({ url: "https://tools.test", headers: {}, revoke: () => {} }),
   withAttachmentPaths: (text: string) => text,
 }));
 vi.mock("./codex-app-server.ts", () => ({
@@ -70,7 +70,7 @@ describe("Codex status", () => {
       .mockRejectedValueOnce(new Error("workspace routing discovery failed"))
       .mockResolvedValueOnce({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
 
-    await expect(codexProvider.checkStatus(settings)).resolves.toMatchObject({
+    await expect(Effect.runPromise(codexProvider.checkStatus(settings))).resolves.toMatchObject({
       status: "ready",
       auth: { status: "authenticated" },
     });
@@ -81,7 +81,7 @@ describe("Codex status", () => {
   it("is a warning, not an error, when the workspace routing lookup fails again", async () => {
     fixture.readAccount.mockRejectedValue(new Error("workspace routing discovery failed"));
 
-    await expect(codexProvider.checkStatus(settings)).resolves.toMatchObject({
+    await expect(Effect.runPromise(codexProvider.checkStatus(settings))).resolves.toMatchObject({
       installed: true,
       status: "warning",
       auth: { status: "unknown" },
@@ -97,7 +97,7 @@ describe("Codex status", () => {
       ),
     );
 
-    await expect(codexProvider.checkStatus(settings)).resolves.toMatchObject({
+    await expect(Effect.runPromise(codexProvider.checkStatus(settings))).resolves.toMatchObject({
       status: "error",
       auth: { status: "unauthenticated" },
       message: expect.stringMatching(/codex login/),
@@ -110,7 +110,7 @@ describe("Codex status", () => {
   ])("reports a different probe failure (%s)", async (reason) => {
     fixture.readAccount.mockRejectedValue(new Error(reason));
 
-    await expect(codexProvider.checkStatus(settings)).resolves.toMatchObject({
+    await expect(Effect.runPromise(codexProvider.checkStatus(settings))).resolves.toMatchObject({
       installed: true,
       status: "error",
       auth: { status: "unknown" },
@@ -171,8 +171,10 @@ describe("Codex transcripts", () => {
       { method: "turn/completed", params: { turn: { id: "turn", status: "completed" } } },
     ];
     const events: ChatEvent[] = [];
-    await codexProvider.sendTurn({ requestId: "codex", input: "Check" }, settings, (event) =>
-      events.push(event),
+    await Effect.runPromise(
+      codexProvider.sendTurn({ requestId: "codex", input: "Check" }, settings, (event) =>
+        events.push(event),
+      ),
     );
     expect(text(events)).toEqual(["I'll check.", "Done.\n[View screenshot](/tmp/image.png)"]);
     expect(events.at(-1)?.type).toBe("done");
@@ -184,8 +186,10 @@ it("closes the process after an interrupted turn instead of keeping it idle", as
     { method: "turn/completed", params: { turn: { id: "turn", status: "interrupted" } } },
   ];
   const events: ChatEvent[] = [];
-  await codexProvider.sendTurn({ requestId: "stopped", input: "Check" }, settings, (event) =>
-    events.push(event),
+  await Effect.runPromise(
+    codexProvider.sendTurn({ requestId: "stopped", input: "Check" }, settings, (event) =>
+      events.push(event),
+    ),
   );
   expect(events.at(-1)).toMatchObject({ type: "error", message: "cancelled" });
   expect(fixture.killed).toHaveBeenCalledOnce();
@@ -195,8 +199,10 @@ it("ends a turn once when another completion arrives before turn/start replies",
   const end = { method: "turn/completed", params: { turn: { id: "turn", status: "completed" } } };
   fixture.codex = [end, end];
   const events: ChatEvent[] = [];
-  await codexProvider.sendTurn({ requestId: "once", input: "Check" }, settings, (event) =>
-    events.push(event),
+  await Effect.runPromise(
+    codexProvider.sendTurn({ requestId: "once", input: "Check" }, settings, (event) =>
+      events.push(event),
+    ),
   );
   expect(events.filter((event) => event.type === "done" || event.type === "error")).toEqual([
     { requestId: "once", type: "done", responseId: null },

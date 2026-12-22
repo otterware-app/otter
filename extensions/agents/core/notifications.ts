@@ -2,13 +2,12 @@ import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import type * as Fiber from "effect/Fiber";
 import { getOtterUser, onOtterAccountChange } from "@otter/runtime/identity/otter-account";
-import { attempt } from "@otter/runtime/effects";
 import { subscribe, supervised } from "@otter/runtime/background";
 import { accountDataId } from "@otter/runtime/account-copy";
 import { broadcast } from "@otter/runtime/events";
 import { platform, type NotificationSpec } from "@otter/runtime/platform";
-import { fetchImageAsDataUrl } from "@otter/runtime/images";
-import { getSettings } from "@otter/runtime/preferences/settings-store";
+import { fetchImageAsDataUrlEffect } from "@otter/runtime/images";
+import { readSettings } from "@otter/runtime/preferences/settings-store";
 import { getProviderSettings } from "./settings.ts";
 import {
   type AgentEntry,
@@ -103,7 +102,7 @@ function senderOf(id: AgentId, ask: Ask, agents: AgentEntry[]) {
 
 const ownPicture = Effect.fn("Agents.noticePicture")(function* ({ avatar }: Sender) {
   if (!avatar?.startsWith("https:")) return avatar;
-  const fetched = yield* attempt(() => fetchImageAsDataUrl(avatar)).pipe(
+  const fetched = yield* fetchImageAsDataUrlEffect(avatar).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   );
   return fetched ?? undefined;
@@ -139,7 +138,7 @@ function osNotice(
 const deliver = Effect.fn("Agents.deliverNotice")(function* (id: AgentId, ask: Ask, entry: Entry) {
   yield* Effect.sleep(ASK_SETTLE_MS);
   if (entry.viewing) return;
-  const settings = yield* attempt(getSettings);
+  const settings = yield* readSettings;
   const { agents } = getProviderSettings();
   if (entry.viewing) return;
   const mode = settings.agentNotificationsMode ?? "all";

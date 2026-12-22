@@ -1,3 +1,4 @@
+import { answering } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type { ChatRecord } from "@otter/contracts/agent-sync";
@@ -23,7 +24,7 @@ vi.mock("@otter/runtime/identity/account-sync", () => ({
   }),
   deviceId: () => "mac",
   entry: (key: string) => kept.entries.get(key),
-  mutate: kept.mutate,
+  mutateEffect: answering(kept.mutate),
   onSynced: vi.fn(),
   ownsAccountData: () => true,
 }));

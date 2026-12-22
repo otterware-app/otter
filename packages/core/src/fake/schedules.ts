@@ -1,3 +1,4 @@
+import { evaluate } from "@otter/runtime/effects";
 /**
  * The made-up agents' scheduled tasks: what each runs on its own, with a history, as a gateway
  * keeps them (OpenClaw's own jobs among them). rata's fail to load and varys's can't be changed.
@@ -277,86 +278,101 @@ export function scriptedSchedules(agent: string): ScheduleSupport<AgentSettings>
     });
   };
   return {
-    async list(): Promise<Omit<AgentScheduledTasks, "provider">> {
-      if (agent === DEMO_AGENTS.rata) throw new Error("The request timed out after 30 seconds.");
-      return {
-        ...(agent === DEMO_AGENTS.varys ? { readOnly: "These tasks are read-only in Otter." } : {}),
-        tasks: tasks.map((task) => ({ ...task, provider: agent })),
-        channels: [{ id: "slack", label: "Slack", accounts: ["acme"] }],
-        can: { create: true, deliverToOtter: true, webhooks: true, history: true, timeZones: true },
-      };
-    },
-    async save(_settings, id, input) {
-      const now = Date.now();
-      const delivery: TaskDelivery =
-        input.resultsTo?.kind === "off"
-          ? { kind: "none" }
-          : input.resultsTo?.kind === "channel"
-            ? slack(input.resultsTo.to)
-            : input.resultsTo?.kind === "webhook"
-              ? { kind: "webhook", url: input.resultsTo.url }
-              : toOtter;
-      if (id) {
-        Object.assign(find(id), {
+    list: () =>
+      evaluate((): Omit<AgentScheduledTasks, "provider"> => {
+        if (agent === DEMO_AGENTS.rata) throw new Error("The request timed out after 30 seconds.");
+        return {
+          ...(agent === DEMO_AGENTS.varys
+            ? { readOnly: "These tasks are read-only in Otter." }
+            : {}),
+          tasks: tasks.map((task) => ({ ...task, provider: agent })),
+          channels: [{ id: "slack", label: "Slack", accounts: ["acme"] }],
+          can: {
+            create: true,
+            deliverToOtter: true,
+            webhooks: true,
+            history: true,
+            timeZones: true,
+          },
+        };
+      }),
+    save: (_settings, id, input) =>
+      evaluate(() => {
+        const now = Date.now();
+        const delivery: TaskDelivery =
+          input.resultsTo?.kind === "off"
+            ? { kind: "none" }
+            : input.resultsTo?.kind === "channel"
+              ? slack(input.resultsTo.to)
+              : input.resultsTo?.kind === "webhook"
+                ? { kind: "webhook", url: input.resultsTo.url }
+                : toOtter;
+        if (id) {
+          Object.assign(find(id), {
+            name: input.name,
+            prompt: input.prompt,
+            schedule: input.schedule,
+            nextRunAt: nextOf(input.schedule, now),
+            ...(input.resultsTo ? { delivery } : {}),
+            ...(input.model !== undefined ? { model: input.model ?? undefined } : {}),
+          });
+          return id;
+        }
+        const task: Task = {
+          id: `task-${now.toString(36)}`,
+          agent: input.agent,
           name: input.name,
           prompt: input.prompt,
           schedule: input.schedule,
+          enabled: true,
+          running: false,
           nextRunAt: nextOf(input.schedule, now),
-          ...(input.resultsTo ? { delivery } : {}),
-          ...(input.model !== undefined ? { model: input.model ?? undefined } : {}),
-        });
-        return id;
-      }
-      const task: Task = {
-        id: `task-${now.toString(36)}`,
-        agent: input.agent,
-        name: input.name,
-        prompt: input.prompt,
-        schedule: input.schedule,
-        enabled: true,
-        running: false,
-        nextRunAt: nextOf(input.schedule, now),
-        delivery,
-        ...(input.model ? { model: input.model } : {}),
-      };
-      tasks.push(task);
-      return task.id;
-    },
-    async setEnabled(_settings, id, enabled) {
-      const task = find(id);
-      task.enabled = enabled;
-      task.autoPaused = undefined;
-    },
-    async runNow(_settings, id) {
-      const task = find(id);
-      task.running = true;
-      setTimeout(() => {
-        task.running = false;
-        task.lastRun = { at: Date.now(), status: "ok", durationMs: 6_000 };
-      }, 6_000);
-    },
-    async remove(_settings, id) {
-      const at = tasks.findIndex((t) => t.id === id);
-      if (at >= 0) tasks.splice(at, 1);
-    },
-    runs: async (_settings, id, limit) => history(find(id)).slice(0, limit),
-    async runTranscript(_settings, id, runId): Promise<ChatSessionMessage[]> {
-      const run = history(find(id)).find((r) => r.id === runId);
-      return [
-        { role: "user", text: find(id).prompt ?? find(id).description ?? find(id).name },
-        {
-          role: "assistant",
-          text: run?.error
-            ? `I couldn't finish: ${run.error}`
-            : "Two threads need you today:\n\n- **Priya** asked you to own the hiring plan for Thursday\n- **Olu** is waiting on the Northwind renewal\n\nI archived 6 newsletters and 2 receipts.",
-        },
-      ];
-    },
-    ...(agent === DEMO_AGENTS.studio ? { models: async () => STUDIO_MODELS } : {}),
-    targets: async () => [
-      { target: "#product", label: "#product" },
-      { target: "#general", label: "#general" },
-      { target: "@priya", label: "Priya Natarajan" },
-    ],
+          delivery,
+          ...(input.model ? { model: input.model } : {}),
+        };
+        tasks.push(task);
+        return task.id;
+      }),
+    setEnabled: (_settings, id, enabled) =>
+      evaluate(() => {
+        const task = find(id);
+        task.enabled = enabled;
+        task.autoPaused = undefined;
+      }),
+    runNow: (_settings, id) =>
+      evaluate(() => {
+        const task = find(id);
+        task.running = true;
+        setTimeout(() => {
+          task.running = false;
+          task.lastRun = { at: Date.now(), status: "ok", durationMs: 6_000 };
+        }, 6_000);
+      }),
+    remove: (_settings, id) =>
+      evaluate(() => {
+        const at = tasks.findIndex((t) => t.id === id);
+        if (at >= 0) tasks.splice(at, 1);
+      }),
+    runs: (_settings, id, limit) => evaluate(() => history(find(id)).slice(0, limit)),
+    runTranscript: (_settings, id, runId) =>
+      evaluate((): ChatSessionMessage[] => {
+        const run = history(find(id)).find((r) => r.id === runId);
+        return [
+          { role: "user", text: find(id).prompt ?? find(id).description ?? find(id).name },
+          {
+            role: "assistant",
+            text: run?.error
+              ? `I couldn't finish: ${run.error}`
+              : "Two threads need you today:\n\n- **Priya** asked you to own the hiring plan for Thursday\n- **Olu** is waiting on the Northwind renewal\n\nI archived 6 newsletters and 2 receipts.",
+          },
+        ];
+      }),
+    ...(agent === DEMO_AGENTS.studio ? { models: () => evaluate(() => STUDIO_MODELS) } : {}),
+    targets: () =>
+      evaluate(() => [
+        { target: "#product", label: "#product" },
+        { target: "#general", label: "#general" },
+        { target: "@priya", label: "Priya Natarajan" },
+      ]),
   };
 }

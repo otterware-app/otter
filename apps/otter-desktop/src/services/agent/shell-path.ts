@@ -32,20 +32,18 @@ const loginShellPath = Effect.callback<string | null>((resume) => {
   return Effect.sync(() => child.kill());
 });
 
-export function ensureShellPath(): Promise<void> {
-  return Effect.runPromise(
-    (fixed ??= Effect.runSync(
-      Effect.cached(
-        loginShellPath.pipe(
-          Effect.map((shellPath) => {
-            if (!shellPath) return;
-            const merged = [...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")].filter(
-              (entry, i, all) => entry && all.indexOf(entry) === i,
-            );
-            process.env.PATH = merged.join(":");
-          }),
-        ),
+export function ensureShellPath() {
+  return (fixed ??= Effect.runSync(
+    Effect.cached(
+      loginShellPath.pipe(
+        Effect.map((shellPath) => {
+          if (!shellPath) return;
+          const merged = [...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")].filter(
+            (entry, i, all) => entry && all.indexOf(entry) === i,
+          );
+          process.env.PATH = merged.join(":");
+        }),
       ),
-    )),
-  );
+    ),
+  ));
 }

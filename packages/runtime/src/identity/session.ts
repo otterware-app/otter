@@ -48,7 +48,7 @@ const refresh = Effect.fn("Identity.refresh")(function* () {
     if (resource.onRelayRefresh) yield* resource.onRelayRefresh(pushTopic);
 });
 
-type AgentDelivery = (sessionKey?: string) => Promise<void>;
+type AgentDelivery = (sessionKey?: string) => Effect.Effect<void, Error>;
 
 const handleEvent = Effect.fn("Identity.event")(function* (
   event: RealtimeEvent,
@@ -62,7 +62,7 @@ const handleEvent = Effect.fn("Identity.event")(function* (
     case "agent": {
       const session =
         event.pointer.kind === "message" ? (event.pointer.sessionKey ?? undefined) : undefined;
-      return yield* attempt(() => agentDelivered(session));
+      return yield* agentDelivered(session);
     }
     case "calendar":
     case "mail": {

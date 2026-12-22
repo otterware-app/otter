@@ -2,7 +2,6 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import {
-  attempt,
   logger,
   readAttachment,
   toBase64,
@@ -299,97 +298,92 @@ export function turnMethods(
 
   return {
     sendTurn(input, settings, emit) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const { requestId } = input;
-          const opened = yield* Effect.result(gateway(settings));
-          if (opened._tag === "Failure")
-            return emit({ requestId, type: "error", message: connectError(opened.failure) });
-          const g = opened.success;
-          let sessionKey = input.sessionId;
-          if (!sessionKey) {
-            sessionKey = `agent:${yield* startingAgent(g, settings)}:otter-mail:${crypto.randomUUID()}`;
-            emit({ requestId, type: "session", sessionId: sessionKey });
-            activity.run(
-              nameSession(g, sessionKey, input.input, (title) =>
-                emit({ requestId, type: "title", title }),
-              ),
-            );
-          }
-
-          const attachments = yield* Effect.all(
-            (input.attachments ?? []).map((a) =>
-              attempt(() => readAttachment(a)).pipe(
-                Effect.map((bytes) => ({
-                  type: a.kind,
-                  mimeType: a.mime,
-                  fileName: a.name,
-                  content: toBase64(bytes),
-                })),
-              ),
+      return Effect.gen(function* () {
+        const { requestId } = input;
+        const opened = yield* Effect.result(gateway(settings));
+        if (opened._tag === "Failure")
+          return emit({ requestId, type: "error", message: connectError(opened.failure) });
+        const g = opened.success;
+        let sessionKey = input.sessionId;
+        if (!sessionKey) {
+          sessionKey = `agent:${yield* startingAgent(g, settings)}:otter-mail:${crypto.randomUUID()}`;
+          emit({ requestId, type: "session", sessionId: sessionKey });
+          activity.run(
+            nameSession(g, sessionKey, input.input, (title) =>
+              emit({ requestId, type: "title", title }),
             ),
-            { concurrency: "unbounded" },
           );
+        }
 
-          const turn = newTurn(requestId, sessionKey, g, emit);
-          const message = {
-            sessionKey,
-            message: input.input,
-            idempotencyKey: requestId,
-            ...(attachments.length > 0 ? { attachments } : {}),
-          };
-          if (JSON.stringify(message).length > MAX_MESSAGE_BYTES)
-            return emit({
-              requestId,
-              type: "error",
-              message: "refused: Those files are too large for OpenClaw: about 18 MB per message.",
-            });
-          yield* follow(turn, settings, (going) =>
-            Effect.gen(function* () {
-              const accepted = yield* sendUntilReceived(turn, message, settings, going);
-              if (accepted === "gave up") return;
-              turn.runId = accepted.runId ?? requestId;
-              yield* asks.watchSession(turn);
-            }),
-          );
-        }),
-      );
+        const attachments = yield* Effect.all(
+          (input.attachments ?? []).map((a) =>
+            readAttachment(a).pipe(
+              Effect.map((bytes) => ({
+                type: a.kind,
+                mimeType: a.mime,
+                fileName: a.name,
+                content: toBase64(bytes),
+              })),
+            ),
+          ),
+          { concurrency: "unbounded" },
+        );
+
+        const turn = newTurn(requestId, sessionKey, g, emit);
+        const message = {
+          sessionKey,
+          message: input.input,
+          idempotencyKey: requestId,
+          ...(attachments.length > 0 ? { attachments } : {}),
+        };
+        if (JSON.stringify(message).length > MAX_MESSAGE_BYTES)
+          return emit({
+            requestId,
+            type: "error",
+            message: "refused: Those files are too large for OpenClaw: about 18 MB per message.",
+          });
+        yield* follow(turn, settings, (going) =>
+          Effect.gen(function* () {
+            const accepted = yield* sendUntilReceived(turn, message, settings, going);
+            if (accepted === "gave up") return;
+            turn.runId = accepted.runId ?? requestId;
+            yield* asks.watchSession(turn);
+          }),
+        );
+      });
     },
 
     resume({ requestId, sessionId }, settings, emit) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const following = turns.get(requestId);
-          if (following) return yield* showFollowed(following, emit);
-          const resumed = yield* Effect.result(
-            Effect.gen(function* () {
-              const turn = newTurn(requestId, sessionId, yield* gateway(settings), emit);
-              return { turn, state: yield* runState(turn) };
-            }),
-          );
-          if (resumed._tag === "Failure")
-            return emit({ requestId, type: "error", message: "detached" });
-          const { turn, state } = resumed.success;
-          logger.info("agent", "openclaw resume", {
-            requestId,
-            found: state.found,
-            active: state.active.length,
-            waiting: state.waiting,
-          });
-          if (
-            requestId.startsWith(AGENT_RUN) &&
-            going.has(turn.runId) &&
-            !state.active.includes(turn.runId)
-          )
-            state.active.push(turn.runId);
-          if (!state.found && !state.active.includes(turn.runId))
-            return emit(unknownRun(requestId));
-          takeOver(turn, state);
-          if (state.active.length === 0 && !state.waiting)
-            return emit({ requestId, type: "done", responseId: null });
-          yield* follow(turn, settings, () => asks.watchSession(turn));
-        }),
-      );
+      return Effect.gen(function* () {
+        const following = turns.get(requestId);
+        if (following) return yield* showFollowed(following, emit);
+        const resumed = yield* Effect.result(
+          Effect.gen(function* () {
+            const turn = newTurn(requestId, sessionId, yield* gateway(settings), emit);
+            return { turn, state: yield* runState(turn) };
+          }),
+        );
+        if (resumed._tag === "Failure")
+          return emit({ requestId, type: "error", message: "detached" });
+        const { turn, state } = resumed.success;
+        logger.info("agent", "openclaw resume", {
+          requestId,
+          found: state.found,
+          active: state.active.length,
+          waiting: state.waiting,
+        });
+        if (
+          requestId.startsWith(AGENT_RUN) &&
+          going.has(turn.runId) &&
+          !state.active.includes(turn.runId)
+        )
+          state.active.push(turn.runId);
+        if (!state.found && !state.active.includes(turn.runId)) return emit(unknownRun(requestId));
+        takeOver(turn, state);
+        if (state.active.length === 0 && !state.waiting)
+          return emit({ requestId, type: "done", responseId: null });
+        yield* follow(turn, settings, () => asks.watchSession(turn));
+      });
     },
 
     cancel(requestId) {
@@ -416,43 +410,41 @@ export function turnMethods(
     },
 
     steer(requestId, input) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const turn = turns.get(requestId);
-          if (!turn) return false;
-          // What a call asked of the agent takes nothing once the call is over: the message waits for it.
-          if (calls.isCallWork(turn.runId)) return false;
-          // A message sent after a hand-off starts a turn of its own; the
-          // continuation, when it comes, is a run the agent started.
-          if (turn.yielded) {
-            continuing.delete(turn.sessionKey);
-            turn.finish({ requestId, type: "done", responseId: null });
-            return false;
-          }
-          // The gateway runs a send under its key: the turn owns it before its message
-          // row can arrive, which would otherwise read as one sent from elsewhere.
-          const key = crypto.randomUUID();
-          turn.steers.add(key);
-          const result = yield* Effect.result(
-            sendAsOwner(
-              turn.gateway,
-              {
-                sessionKey: turn.sessionKey,
-                message: input,
-                idempotencyKey: key,
-                queueMode: "steer",
-              },
-              tools.device,
-            ),
-          );
-          if (result._tag === "Failure") {
-            turn.steers.delete(key);
-            return false;
-          }
-          if (result.success.runId) turn.steers.add(result.success.runId);
-          return true;
-        }),
-      );
+      return Effect.gen(function* () {
+        const turn = turns.get(requestId);
+        if (!turn) return false;
+        // What a call asked of the agent takes nothing once the call is over: the message waits for it.
+        if (calls.isCallWork(turn.runId)) return false;
+        // A message sent after a hand-off starts a turn of its own; the
+        // continuation, when it comes, is a run the agent started.
+        if (turn.yielded) {
+          continuing.delete(turn.sessionKey);
+          turn.finish({ requestId, type: "done", responseId: null });
+          return false;
+        }
+        // The gateway runs a send under its key: the turn owns it before its message
+        // row can arrive, which would otherwise read as one sent from elsewhere.
+        const key = crypto.randomUUID();
+        turn.steers.add(key);
+        const result = yield* Effect.result(
+          sendAsOwner(
+            turn.gateway,
+            {
+              sessionKey: turn.sessionKey,
+              message: input,
+              idempotencyKey: key,
+              queueMode: "steer",
+            },
+            tools.device,
+          ),
+        );
+        if (result._tag === "Failure") {
+          turn.steers.delete(key);
+          return false;
+        }
+        if (result.success.runId) turn.steers.add(result.success.runId);
+        return true;
+      });
     },
 
     ...asks.methods,

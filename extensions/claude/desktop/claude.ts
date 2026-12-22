@@ -58,14 +58,14 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
 
   return {
     checkStatus(settings) {
-      return Effect.runPromise(
+      return activity.owned(
         Effect.gen(function* () {
           const base = {
             models: [] as ProviderModel[],
             model: settings.model || null,
             sessions: true,
           };
-          yield* attempt(() => ensureShellPath());
+          yield* ensureShellPath();
           const checked = yield* Effect.result(claudeVersion(settings, activity));
           if (checked._tag === "Failure") {
             const missing = z
@@ -114,136 +114,134 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
             };
           }
         }),
-        { signal: activity.signal },
       );
     },
 
     sendTurn(turn, settings, emit) {
-      const { requestId } = turn;
-      const cancelled = Deferred.makeUnsafe<void>();
-      starting.set(requestId, cancelled);
-      const send = Effect.scoped(
-        Effect.gen(function* () {
-          // T3 Code: images as base64 blocks, then the text with every
-          // attachment's path (Claude reads documents itself). Text last so a
-          // /skill command still expands.
-          const attached = turn.attachments ?? [];
-          const images = yield* Effect.forEach(
-            attached.filter((a) => a.kind === "image" && CLAUDE_IMAGE_TYPES.has(a.mime)),
-            (a) =>
-              attempt(() => readAttachment(a)).pipe(
-                Effect.map((bytes) => ({
-                  type: "image" as const,
-                  source: {
-                    type: "base64" as const,
-                    media_type: a.mime,
-                    data: toBase64(bytes),
-                  },
-                })),
-              ),
-            { concurrency: "unbounded" },
-          );
-          const opened = yield* Effect.result(
-            openSession(sessions, settings, turn.sessionId, activity),
-          );
-          if (opened._tag === "Failure") {
-            const error = opened.failure;
-            logger.info("agent", "claude session failed", {
-              error: String(error),
-            });
-            return emit({ requestId, type: "error", message: "not_installed" });
-          }
-          const session = opened.success;
-          yield* Effect.addFinalizer((exit) =>
-            Effect.sync(() => {
-              turnsByRequest.delete(requestId);
-              if (exit._tag === "Failure") closeSession(sessions, session);
-              if (session.turn?.requestId === requestId) session.turn = null;
-              if (!session.closed) armIdle(sessions, session);
-            }),
-          );
-          if (session.sessionId !== turn.sessionId)
-            emit({ requestId, type: "session", sessionId: session.sessionId });
-          session.idleTimer?.interruptUnsafe();
+      return activity.owned(
+        Effect.suspend(() => {
+          const { requestId } = turn;
+          const cancelled = Deferred.makeUnsafe<void>();
+          starting.set(requestId, cancelled);
+          const send = Effect.scoped(
+            Effect.gen(function* () {
+              // T3 Code: images as base64 blocks, then the text with every
+              // attachment's path (Claude reads documents itself). Text last so a
+              // /skill command still expands.
+              const attached = turn.attachments ?? [];
+              const images = yield* Effect.forEach(
+                attached.filter((a) => a.kind === "image" && CLAUDE_IMAGE_TYPES.has(a.mime)),
+                (a) =>
+                  readAttachment(a).pipe(
+                    Effect.map((bytes) => ({
+                      type: "image" as const,
+                      source: {
+                        type: "base64" as const,
+                        media_type: a.mime,
+                        data: toBase64(bytes),
+                      },
+                    })),
+                  ),
+                { concurrency: "unbounded" },
+              );
+              const opened = yield* Effect.result(
+                openSession(sessions, settings, turn.sessionId, activity),
+              );
+              if (opened._tag === "Failure") {
+                const error = opened.failure;
+                logger.info("agent", "claude session failed", {
+                  error: String(error),
+                });
+                return emit({ requestId, type: "error", message: "not_installed" });
+              }
+              const session = opened.success;
+              yield* Effect.addFinalizer((exit) =>
+                Effect.sync(() => {
+                  turnsByRequest.delete(requestId);
+                  if (exit._tag === "Failure") closeSession(sessions, session);
+                  if (session.turn?.requestId === requestId) session.turn = null;
+                  if (!session.closed) armIdle(sessions, session);
+                }),
+              );
+              if (session.sessionId !== turn.sessionId)
+                emit({ requestId, type: "session", sessionId: session.sessionId });
+              session.idleTimer?.interruptUnsafe();
 
-          if (session.mode !== settings.runtimeMode) {
-            session.mode = settings.runtimeMode;
-            yield* attempt(() =>
-              session.query.setPermissionMode(permissionMode(session.mode)),
-            ).pipe(Effect.ignore);
-          }
-          if (session.model !== settings.model) {
-            session.model = settings.model;
-            yield* attempt(() => session.query.setModel(session.model || undefined)).pipe(
-              Effect.ignore,
-            );
-          }
+              if (session.mode !== settings.runtimeMode) {
+                session.mode = settings.runtimeMode;
+                yield* attempt(() =>
+                  session.query.setPermissionMode(permissionMode(session.mode)),
+                ).pipe(Effect.ignore);
+              }
+              if (session.model !== settings.model) {
+                session.model = settings.model;
+                yield* attempt(() => session.query.setModel(session.model || undefined)).pipe(
+                  Effect.ignore,
+                );
+              }
 
-          if (session.closed || activity.closed)
-            return emit({ requestId, type: "error", message: "cancelled" });
-          const finished = Deferred.makeUnsafe<void>();
-          session.turn = {
-            requestId,
-            emit,
-            text: new TextStream(requestId, emit),
-            approvals: new Map(),
-            steers: 0,
-            settle: null,
-            finish: () => {
-              if (session.turn?.requestId === requestId) session.turn = null;
-              Deferred.doneUnsafe(finished, Effect.void);
-            },
-          };
-          starting.delete(requestId);
-          turnsByRequest.set(requestId, session);
-          const text = turn.skill
-            ? `/${turn.skill.name}${turn.input ? ` ${turn.input}` : ""}`
-            : turn.input;
-          session.prompts.push({
-            type: "user",
-            parent_tool_use_id: null,
-            message: {
-              role: "user",
-              content: [...images, { type: "text", text: withAttachmentPaths(text, attached) }],
-            },
-          } as SDKUserMessage);
-          yield* Deferred.await(finished);
-        }),
-      );
-      return Effect.runPromise(
-        Effect.raceFirst(
-          send,
-          Deferred.await(cancelled).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => emit({ requestId, type: "error", message: "cancelled" })),
-            ),
-          ),
-        ).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
+              if (session.closed || activity.closed)
+                return emit({ requestId, type: "error", message: "cancelled" });
+              const finished = Deferred.makeUnsafe<void>();
+              session.turn = {
+                requestId,
+                emit,
+                text: new TextStream(requestId, emit),
+                approvals: new Map(),
+                steers: 0,
+                settle: null,
+                finish: () => {
+                  if (session.turn?.requestId === requestId) session.turn = null;
+                  Deferred.doneUnsafe(finished, Effect.void);
+                },
+              };
               starting.delete(requestId);
+              turnsByRequest.set(requestId, session);
+              const text = turn.skill
+                ? `/${turn.skill.name}${turn.input ? ` ${turn.input}` : ""}`
+                : turn.input;
+              session.prompts.push({
+                type: "user",
+                parent_tool_use_id: null,
+                message: {
+                  role: "user",
+                  content: [...images, { type: "text", text: withAttachmentPaths(text, attached) }],
+                },
+              } as SDKUserMessage);
+              yield* Deferred.await(finished);
             }),
-          ),
-        ),
-        { signal: activity.signal },
+          );
+          return Effect.raceFirst(
+            send,
+            Deferred.await(cancelled).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => emit({ requestId, type: "error", message: "cancelled" })),
+              ),
+            ),
+          ).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                starting.delete(requestId);
+              }),
+            ),
+          );
+        }),
       );
     },
 
     steer(requestId, input) {
-      return Effect.runPromise(
-        evaluate(() => {
-          const session = turnsByRequest.get(requestId);
-          if (!session || session.closed || session.turn?.requestId !== requestId) return false;
-          session.turn.steers += 1;
-          session.prompts.push({
-            type: "user",
-            priority: "now",
-            parent_tool_use_id: null,
-            message: { role: "user", content: [{ type: "text", text: input }] },
-          } as SDKUserMessage);
-          return true;
-        }),
-      );
+      return evaluate(() => {
+        const session = turnsByRequest.get(requestId);
+        if (!session || session.closed || session.turn?.requestId !== requestId) return false;
+        session.turn.steers += 1;
+        session.prompts.push({
+          type: "user",
+          priority: "now",
+          parent_tool_use_id: null,
+          message: { role: "user", content: [{ type: "text", text: input }] },
+        } as SDKUserMessage);
+        return true;
+      });
     },
 
     cancel(requestId) {
@@ -257,23 +255,21 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
     },
 
     respondApproval(requestId, approvalId, decision) {
-      return Effect.runPromise(
-        Effect.sync(() => {
-          const pending = turnsByRequest.get(requestId)?.turn?.approvals.get(approvalId);
-          if (pending) Deferred.doneUnsafe(pending, Effect.succeed(decision));
-        }),
-      );
+      return Effect.sync(() => {
+        const pending = turnsByRequest.get(requestId)?.turn?.approvals.get(approvalId);
+        if (pending) Deferred.doneUnsafe(pending, Effect.succeed(decision));
+      });
     },
 
     listSkills() {
-      return Effect.runPromise(Effect.succeed(knownSkills));
+      return Effect.succeed(knownSkills);
     },
 
     listSessions(_settings, limit) {
-      return Effect.runPromise(
+      return activity.owned(
         Effect.gen(function* () {
           const { listSessions } = yield* attempt(loadClaudeSdk);
-          const dir = yield* attempt(() => agentWorkspace());
+          const dir = yield* agentWorkspace;
           const result = yield* attempt(() => listSessions({ dir, limit }));
           const sessionsInfo = yield* evaluate(() =>
             z
@@ -297,38 +293,31 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
             preview: s.firstPrompt ?? null,
           }));
         }),
-        { signal: activity.signal },
       );
     },
 
     readSession(_settings, sessionId) {
-      return Effect.runPromise(
+      return activity.owned(
         Effect.gen(function* () {
           const { getSessionMessages } = yield* attempt(loadClaudeSdk);
-          const dir = yield* attempt(() => agentWorkspace());
+          const dir = yield* agentWorkspace;
           const messages = yield* attempt(() => getSessionMessages(sessionId, { dir }));
           return yield* evaluate(() => chatHistory(messages));
         }),
-        { signal: activity.signal },
       );
     },
 
-    readFile: (_settings, _sessionId, href) =>
-      Effect.runPromise(
-        attempt(() => readAgentFile(href)),
-        { signal: activity.signal },
-      ),
+    readFile: (_settings, _sessionId, href) => activity.owned(readAgentFile(href)),
 
     deleteSession(_settings, sessionId) {
-      return Effect.runPromise(
+      return activity.owned(
         Effect.gen(function* () {
           const live = sessions.get(sessionId);
           if (live) closeSession(sessions, live);
           const { deleteSession } = yield* attempt(loadClaudeSdk);
-          const dir = yield* attempt(() => agentWorkspace());
+          const dir = yield* agentWorkspace;
           yield* attempt(() => deleteSession(sessionId, { dir })).pipe(Effect.uninterruptible);
         }),
-        { signal: activity.signal },
       );
     },
 

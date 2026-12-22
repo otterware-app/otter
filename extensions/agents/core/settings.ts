@@ -1,6 +1,6 @@
 import { z } from "zod";
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import {
   SELECTED_KEY,
   agentDeviceKey,
@@ -15,9 +15,9 @@ import {
   deviceId,
   entries,
   entry,
-  mutate,
-  readAgentSecret,
-  writeDeviceSecret,
+  mutateEffect,
+  readAgentSecretEffect,
+  commitSecrets,
 } from "@otter/runtime/identity/account-sync";
 import { getOtterUser } from "@otter/runtime/identity/otter-account";
 import type {
@@ -99,7 +99,7 @@ export const changedSettings = (before: Record<string, unknown>, after: Record<s
 
 /** Writes what differs from the agents as they are: each change its own mutation, so devices don't overwrite one another. */
 export const saveProviderSettings = (next: ProviderSettings) =>
-  attempt(() => {
+  evaluate(() => {
     const current = getProviderSettings();
     const device = deviceId();
     const mutations: AgentMutation[] = [];
@@ -145,8 +145,8 @@ export const saveProviderSettings = (next: ProviderSettings) =>
       if (!next.agents.some((a) => a.id === agent.id))
         mutations.push({ op: "agent.remove", id: agent.id });
     if (next.selected !== current.selected) mutations.push({ op: "select", id: next.selected });
-    return mutate(mutations);
-  });
+    return mutateEffect(mutations);
+  }).pipe(Effect.flatten);
 
 export const forgetAgentSettings = (
   id: AgentId,
@@ -154,14 +154,14 @@ export const forgetAgentSettings = (
   remote: boolean,
   current: () => boolean,
 ) =>
-  attempt(() => {
+  evaluate(() => {
     // An older install may have device secrets with no corresponding entry in the copy.
     const deviceSecrets = new Map(names.map((name) => [secretKey(id, name), null] as const));
-    return mutate(remote ? [] : [{ op: "agent.remove", id }], undefined, {
+    return mutateEffect(remote ? [] : [{ op: "agent.remove", id }], undefined, {
       current,
       deviceSecrets,
     });
-  });
+  }).pipe(Effect.flatten);
 
 /** A new destination and its credentials must become readable together. */
 export const saveAgentConnection = (
@@ -171,7 +171,7 @@ export const saveAgentConnection = (
   secrets: Record<string, string | null>,
   current: () => boolean,
 ) =>
-  attempt(() => {
+  evaluate(() => {
     const mutations: AgentMutation[] = [];
     const deviceSecrets = new Map<string, string | null>();
     for (const [name, value] of Object.entries(secrets)) {
@@ -184,8 +184,8 @@ export const saveAgentConnection = (
       mutations.push({ op: "agent.set", id, kind: type.kind, settings: shared });
     if (Object.keys(device).length)
       mutations.push({ op: "agent.device", id, device: deviceId(), settings: device });
-    return mutate(mutations, undefined, { current, deviceSecrets });
-  });
+    return mutateEffect(mutations, undefined, { current, deviceSecrets });
+  }).pipe(Effect.flatten);
 
 /** `deviceSecrets` stay on this device; the others are the account's, kept by the relay. */
 export function agentSecrets(
@@ -197,20 +197,19 @@ export function agentSecrets(
   function write(name: string, value: string | null) {
     const current = capture();
     const key = secretKey(id, name);
-    return Effect.runPromise(
-      attempt(() => {
-        if (own(name) || (value === null && entry(key) == null))
-          return writeDeviceSecret(key, value, current);
-        return mutate([{ op: "secret.set", agent: id, name, value }], undefined, { current });
-      }).pipe(
-        Effect.when(Effect.sync(current)),
-        Effect.asVoid,
-        Effect.catch((error) => (current() ? Effect.fail(error) : Effect.void)),
-      ),
+    return evaluate(() => {
+      if (own(name) || (value === null && entry(key) == null))
+        return commitSecrets(new Map([[key, value]]), current, () => undefined);
+      return mutateEffect([{ op: "secret.set", agent: id, name, value }], undefined, { current });
+    }).pipe(
+      Effect.flatten,
+      Effect.when(Effect.sync(current)),
+      Effect.asVoid,
+      Effect.catch((error) => (current() ? Effect.fail(error) : Effect.void)),
     );
   }
   return {
-    get: (name) => readAgentSecret(secretKey(id, name), capture()),
+    get: (name) => readAgentSecretEffect(secretKey(id, name), capture()),
     set: write,
     delete: (name) => write(name, null),
   };

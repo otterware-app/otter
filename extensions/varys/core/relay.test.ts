@@ -1,3 +1,4 @@
+import { evaluate } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type { Varys } from "@generalpursuit/varys";
@@ -19,15 +20,16 @@ vi.mock("@otter/core/extension-kit", async (original) => ({
 
   getOtterUser: () => account.user,
   onOtterAccountChange: () => {},
-  makeAgentChannel: async (label: string) => {
-    channels.made.push(label);
-    return {
-      channel: { id: "ch-1", label, createdAt: 0, lastUsedAt: null },
-      token: "otter_ch_secret",
-      relayUrl: "https://relay.otterware.app",
-    };
-  },
-  deleteAgentChannel: async (id: string) => void channels.deleted.push(id),
+  makeAgentChannel: (label: string) =>
+    evaluate(() => {
+      channels.made.push(label);
+      return {
+        channel: { id: "ch-1", label, createdAt: 0, lastUsedAt: null },
+        token: "otter_ch_secret",
+        relayUrl: "https://relay.otterware.app",
+      };
+    }),
+  deleteAgentChannel: (id: string) => evaluate(() => void channels.deleted.push(id)),
 }));
 
 const { registerRelay, removeRelay, revokeGrant } = await import("./relay.ts");

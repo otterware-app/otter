@@ -6,7 +6,7 @@ import { registeredAgents, onAgentTypesChanged } from "@otter/runtime/extensions
 import { broadcast } from "@otter/runtime/events";
 import { logger } from "@otter/runtime/logger";
 import { subscribe, supervised } from "@otter/runtime/background";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { onAgentsChanged } from "@otter/runtime/identity/account-sync";
 import { getOtterUser, onOtterAccountChange } from "@otter/runtime/identity/otter-account";
 import {
@@ -154,9 +154,9 @@ export function captureAgent({ entry, type }: { entry: AgentEntry; type: AgentTy
   function requireCurrent() {
     if (!current()) throw new Error("This agent changed. Try again.");
   }
-  const run = Effect.fnUntraced(function* <A>(work: () => PromiseLike<A>) {
+  const run = Effect.fnUntraced(function* <A>(work: () => Effect.Effect<A, Error>) {
     yield* evaluate(requireCurrent);
-    const outcome = yield* Effect.result(attempt(work));
+    const outcome = yield* Effect.result(Effect.uninterruptible(Effect.flatten(evaluate(work))));
     yield* evaluate(requireCurrent);
     return yield* Effect.fromResult(outcome);
   });
@@ -236,14 +236,13 @@ export function extensionAgent<S extends AgentSettings, P extends ChatProvider<S
       ) => scope.save(patch, secrets, reset && ((settings) => reset(settings as S))),
       refresh: () => {
         if (scope.current()) return refreshProvider(id);
-        return Promise.resolve();
+        return Effect.void;
       },
     };
   });
 }
 
-export const agentSettings = (id: AgentId) =>
-  Effect.runPromise(Effect.map(agentOf(id), (agent) => agent.settings));
+export const agentSettings = (id: AgentId) => Effect.map(agentOf(id), (agent) => agent.settings);
 
 function selectedOf(
   settings: ProviderSettings,
@@ -306,7 +305,7 @@ const snapshotOf = Effect.fnUntraced(function* (
     otherSessions: Boolean(provider.otherSessions),
     settings: {
       ...settings,
-      ...(provider.settingsView ? yield* attempt(() => provider.settingsView!(settings)) : {}),
+      ...(provider.settingsView ? yield* provider.settingsView(settings) : {}),
     },
   };
 });
@@ -342,8 +341,8 @@ const snapshot = Effect.fnUntraced(function* (): Effect.fn.Return<ProvidersState
   };
 });
 
-export const readState = Effect.fnUntraced(function* (
-  refresh: boolean,
+export const providersState = Effect.fnUntraced(function* (
+  refresh = true,
   publish?: () => boolean,
 ): Effect.fn.Return<ProvidersState, Error> {
   const sameAccount = captureAccount();
@@ -363,8 +362,7 @@ export const readState = Effect.fnUntraced(function* (
   }
 });
 
-export const providersState = (refresh = true) => Effect.runPromise(readState(refresh));
-const broadcastState = (refresh = true, current = () => true) => readState(refresh, current);
+const broadcastState = (refresh = true, current = () => true) => providersState(refresh, current);
 
 function forgetCheck(id: AgentId) {
   stateVersion++;
@@ -399,7 +397,7 @@ function check(id: AgentId) {
     const provider = start();
     if (!provider) return;
     const kind = type.kind;
-    const result = yield* attempt(() => provider.checkStatus(settings)).pipe(Effect.result);
+    const result = yield* provider.checkStatus(settings).pipe(Effect.result);
     if (!current()) return;
     if (result._tag === "Failure") {
       logger.failure("agent", "An agent's check failed", result.failure, {
@@ -444,7 +442,7 @@ function recheck(id: AgentId) {
 }
 
 export const refreshProvider = (id: AgentId) =>
-  Effect.runPromise(Effect.asVoid(Fiber.await(recheck(id))));
+  Effect.suspend(() => Effect.asVoid(Fiber.await(recheck(id))));
 
 const saveEntries = Effect.fnUntraced(function* (
   update: (agents: AgentEntry[]) => AgentEntry[],
@@ -467,11 +465,9 @@ const saveEntries = Effect.fnUntraced(function* (
 export function saveAgentSettings(
   id: AgentId,
   patch: Partial<AgentSettings> & Record<string, unknown>,
-): Promise<void> {
-  return Effect.runPromise(
-    saveEntries((agents) =>
-      agents.map((a) => (a.id === id ? { ...a, settings: { ...a.settings, ...patch } } : a)),
-    ),
+) {
+  return saveEntries((agents) =>
+    agents.map((a) => (a.id === id ? { ...a, settings: { ...a.settings, ...patch } } : a)),
   );
 }
 
@@ -485,8 +481,7 @@ function nameFor(type: AgentType, taken: AgentEntry[]): string {
 }
 
 /** Adds an agent of this kind, as it comes, named for its kind: its form connects it. */
-export const addAgent = (kind: ProviderKind) => Effect.runPromise(createAgent(kind));
-export const createAgent = Effect.fnUntraced(function* (
+export const addAgent = Effect.fnUntraced(function* (
   kind: ProviderKind,
 ): Effect.fn.Return<{ id: AgentId; state: ProvidersState }, Error> {
   const type = registeredAgents().get(kind);
@@ -532,9 +527,7 @@ const forget = Effect.fnUntraced(function* (
     (remote ? !agentExists(id) : JSON.stringify(getAgentEntry(id)) === JSON.stringify(entry));
   if (!current()) return false;
   if (type && active?.provider.remove) {
-    const removed = yield* Effect.result(
-      attempt(() => active.provider.remove!(settingsOf(type, entry))),
-    );
+    const removed = yield* Effect.result(active.provider.remove(settingsOf(type, entry)));
     if (!current()) return false;
     if (removed._tag === "Failure")
       logger.info("agent", "not removed elsewhere", { id, error: String(removed.failure) });
@@ -618,7 +611,7 @@ export const removeAgent = Effect.fnUntraced(function* (
 ): Effect.fn.Return<ProvidersState, Error> {
   const sameAccount = captureAccount();
   const entry = yield* evaluate(() => getAgentEntry(id));
-  if (!entry) return yield* readState(true);
+  if (!entry) return yield* providersState(true);
   const removed = yield* forget(entry, false);
   yield* evaluate(() => requireAccount(sameAccount));
   if (!removed) return yield* Effect.fail(new Error("This agent changed. Try again."));

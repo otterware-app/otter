@@ -80,11 +80,11 @@ export const openSession = Effect.fnUntraced(function* (
   if (existing && !existing.closed && existing.launchKey === launchKey) return existing;
   if (existing) closeSession(sessions, existing);
 
-  yield* attempt(() => ensureShellPath());
-  const cwd = yield* attempt(() => agentWorkspace());
+  yield* ensureShellPath();
+  const cwd = yield* agentWorkspace;
   const id = sessionId ?? randomUUID();
   const { query } = yield* attempt(loadClaudeSdk);
-  const attachments = yield* attempt(() => attachmentsDir());
+  const attachments = yield* attachmentsDir;
   const scope = yield* Scope.make();
   return yield* Effect.gen(function* () {
     const prompts = yield* Effect.acquireRelease(Effect.sync(promptQueue), (q) =>
@@ -93,12 +93,10 @@ export const openSession = Effect.fnUntraced(function* (
     const mode = settings.runtimeMode;
     let active: Session | undefined;
     const tools = yield* Effect.acquireRelease(
-      attempt(() =>
-        toolAccess({
-          mode: () => active?.mode ?? mode,
-          turn: () => active?.turn ?? null,
-        }),
-      ),
+      toolAccess({
+        mode: () => active?.mode ?? mode,
+        turn: () => active?.turn ?? null,
+      }),
       (tools) => Effect.sync(() => tools.revoke()),
     );
 

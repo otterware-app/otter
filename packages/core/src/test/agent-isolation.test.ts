@@ -274,7 +274,9 @@ it("keeps local edits, secrets and exchange identity when the same account recon
   expect(await core.invoke("agent:providers")).toMatchObject({ selected: "first" });
   expect(queued()).toEqual(expect.arrayContaining(pending));
   expect(secrets.get("agent:first:key")).toBe("private");
-  expect(await create.mock.calls.at(-1)![0].secrets.get("pairing")).toBe("device-only");
+  expect(await Effect.runPromise(create.mock.calls.at(-1)![0].secrets.get("pairing"))).toBe(
+    "device-only",
+  );
   expect(deviceId()).toBe(device);
   await syncAccountData();
   expect(exchanges.at(-1)).toMatchObject({ client: exchanges[0]!.client, since: 1 });
@@ -308,12 +310,14 @@ it("keeps installed pairings private when a different account reuses an agent id
   await mutate([{ op: "agent.set", id: "first", name: "New", kind: "fixture" }]);
   await reopened.invoke("agent:providers");
   const context = create.mock.calls.at(-1)![0];
-  expect(await context.secrets.get("pairing")).toBe("");
+  expect(await Effect.runPromise(context.secrets.get("pairing"))).toBe("");
   vi.spyOn(host.secrets, "set").mockRejectedValueOnce(new Error("locked"));
-  await expect(context.secrets.set("pairing", "new-device")).rejects.toThrow("locked");
-  expect(await context.secrets.get("pairing")).toBe("");
-  await context.secrets.set("pairing", "new-device");
-  expect(await context.secrets.get("pairing")).toBe("new-device");
+  await expect(Effect.runPromise(context.secrets.set("pairing", "new-device"))).rejects.toThrow(
+    "locked",
+  );
+  expect(await Effect.runPromise(context.secrets.get("pairing"))).toBe("");
+  await Effect.runPromise(context.secrets.set("pairing", "new-device"));
+  expect(await Effect.runPromise(context.secrets.get("pairing"))).toBe("new-device");
 });
 
 it("isolates throwing account observers and never notifies them in a replacement backend", async () => {
@@ -407,9 +411,9 @@ it("detaches a stopped provider's callbacks even if the new account uses the sam
   started({ sessionId: "previous", requestId: "previous" });
   read?.("previous", "1");
   context.recheck();
-  expect(await context.secrets.get("key")).toBe("");
-  await context.secrets.set("key", "old");
-  await context.secrets.delete("key");
+  expect(await Effect.runPromise(context.secrets.get("key"))).toBe("");
+  await Effect.runPromise(context.secrets.set("key", "old"));
+  await Effect.runPromise(context.secrets.delete("key"));
   expect(secrets.get("agent:first:key")).toBe("new");
   expect(queued()).toEqual(pending);
   expect(broadcast).not.toHaveBeenCalled();
@@ -424,11 +428,12 @@ it("drops a previous account's scheduled tasks and doesn't start its queued prov
   for (const { value } of create.mock.results) {
     const schedules: NonNullable<ChatProvider["schedules"]> = value.schedules;
     const list = schedules.list;
-    schedules.list = async (settings) => {
-      if (++started === 4) listing.resolve();
-      await finish.promise;
-      return list(settings);
-    };
+    schedules.list = (settings) =>
+      Effect.gen(function* () {
+        if (++started === 4) listing.resolve();
+        yield* Effect.promise(() => finish.promise);
+        return yield* list(settings);
+      });
   }
   const pending = core.invoke("agent:scheduled");
   await listing.promise;
@@ -459,7 +464,7 @@ it.each(["key", "pairing"])(
       }
       await set(keychain, value);
     };
-    const pending = create.mock.calls[0]![0].secrets.set(name, "pending");
+    const pending = Effect.runPromise(create.mock.calls[0]![0].secrets.set(name, "pending"));
     await writing.promise;
     if (name === "pairing") expect(JSON.stringify(queued())).not.toContain("pending");
     const switching = signInWithSession("b");
@@ -687,7 +692,7 @@ it("never delivers a previous session's channel token after an account switch", 
     await response.promise;
     return Response.json({ token: "only-for-a", channel: { id: "old" } });
   });
-  const result = makeAgentChannel("local");
+  const result = Effect.runPromise(makeAgentChannel("local"));
   await signInWithSession("b");
   response.resolve();
   await expect(result).rejects.toThrow("The Otter account changed.");

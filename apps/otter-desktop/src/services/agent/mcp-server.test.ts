@@ -76,7 +76,10 @@ afterEach(async () => {
 
 it("shares one listener, revokes old chat tokens and keeps installed credentials on restart", async () => {
   const { files, data } = fixture();
-  const [url, chat] = await Promise.all([Effect.runPromise(serverUrl), toolAccess(caller)]);
+  const [url, chat] = await Promise.all([
+    Effect.runPromise(serverUrl),
+    Effect.runPromise(toolAccess(caller)),
+  ]);
   expect(files.write).toHaveBeenCalledTimes(1);
   expect(chat.url).toBe(url);
   expect(new URL(url).hostname).toBe("127.0.0.1");
@@ -105,7 +108,7 @@ it("stops a pending startup before a delayed port read can bind a new listener",
     await read.wait;
     return null;
   });
-  const opening = expect(toolAccess(caller)).rejects.toThrow(/closed/);
+  const opening = expect(Effect.runPromise(toolAccess(caller))).rejects.toThrow(/closed/);
   await vi.waitFor(() => expect(files.read).toHaveBeenCalledWith(portFile));
   const stopping = closeMcpServer();
   expect(closeMcpServer()).toBe(stopping);
@@ -195,12 +198,14 @@ it("cancels a request when the persisted permission changes or the token is revo
   ]) {
     const started = gate();
     const cancelled = gate();
-    vi.mocked(runAgentTool).mockImplementationOnce(async (_caller, _name, _args, signal) => {
-      signal!.addEventListener("abort", cancelled.release, { once: true });
-      started.release();
-      await cancelled.wait;
-      return { text: "stopped", isError: true };
-    });
+    vi.mocked(runAgentTool).mockImplementationOnce((_caller, _name, _args, signal) =>
+      Effect.promise(async () => {
+        signal!.addEventListener("abort", cancelled.release, { once: true });
+        started.release();
+        await cancelled.wait;
+        return { text: "stopped", isError: true };
+      }),
+    );
     const response = invoke(url, token, "tools/call").catch(() => null);
     await started.wait;
     await change();
@@ -213,7 +218,7 @@ it("cancels a request when the persisted permission changes or the token is revo
 
 it("cancels running tools and waits for committed work and transport cleanup before returning", async () => {
   fixture();
-  const chat = await toolAccess(caller);
+  const chat = await Effect.runPromise(toolAccess(caller));
   const started = gate();
   const writing = gate();
   const cancelled = gate();
@@ -228,12 +233,14 @@ it("cancels running tools and waits for committed work and transport cleanup bef
     await release.wait;
   });
   const transport = vi.spyOn(StreamableHTTPServerTransport.prototype, "close");
-  vi.mocked(runAgentTool).mockImplementationOnce(async (_caller, _name, _args, signal) => {
-    signal!.addEventListener("abort", cancelled.release, { once: true });
-    started.release();
-    await writing.wait;
-    return { text: "saved", isError: false };
-  });
+  vi.mocked(runAgentTool).mockImplementationOnce((_caller, _name, _args, signal) =>
+    Effect.promise(async () => {
+      signal!.addEventListener("abort", cancelled.release, { once: true });
+      started.release();
+      await writing.wait;
+      return { text: "saved", isError: false };
+    }),
+  );
   const response = invoke(chat.url, chat.headers, "tools/call").catch(() => null);
   await started.wait;
   let drained = false;
@@ -259,7 +266,7 @@ it("cancels running tools and waits for committed work and transport cleanup bef
 
 it("never dispatches the request if its chat is revoked while the SDK is connecting", async () => {
   fixture();
-  const chat = await toolAccess(caller);
+  const chat = await Effect.runPromise(toolAccess(caller));
   const connected = gate();
   const paused = gate();
   const connect = Server.prototype.connect;
@@ -287,15 +294,17 @@ it("never dispatches the request if its chat is revoked while the SDK is connect
 
 it("cancels the disconnected request without invalidating the rest of the chat", async () => {
   fixture();
-  const chat = await toolAccess(caller);
+  const chat = await Effect.runPromise(toolAccess(caller));
   const started = gate();
   const cancelled = gate();
-  vi.mocked(runAgentTool).mockImplementationOnce(async (_caller, _name, _args, signal) => {
-    signal!.addEventListener("abort", cancelled.release, { once: true });
-    started.release();
-    await cancelled.wait;
-    return { text: "stopped", isError: true };
-  });
+  vi.mocked(runAgentTool).mockImplementationOnce((_caller, _name, _args, signal) =>
+    Effect.promise(async () => {
+      signal!.addEventListener("abort", cancelled.release, { once: true });
+      started.release();
+      await cancelled.wait;
+      return { text: "stopped", isError: true };
+    }),
+  );
   const request = new AbortController();
   const response = invoke(chat.url, chat.headers, "tools/call", request.signal).catch(() => null);
   await started.wait;
@@ -307,7 +316,7 @@ it("cancels the disconnected request without invalidating the rest of the chat",
 
 it("releases the transport on a failed SDK handshake and serves the next request", async () => {
   fixture();
-  const chat = await toolAccess(caller);
+  const chat = await Effect.runPromise(toolAccess(caller));
   vi.spyOn(StreamableHTTPServerTransport.prototype, "start").mockRejectedValueOnce(
     new Error("broken"),
   );
@@ -319,7 +328,7 @@ it("releases the transport on a failed SDK handshake and serves the next request
 
 it("closes the transport directly if the SDK fails before releasing it", async () => {
   fixture();
-  const chat = await toolAccess(caller);
+  const chat = await Effect.runPromise(toolAccess(caller));
   vi.spyOn(Server.prototype, "close").mockRejectedValueOnce(new Error("broken"));
   const close = vi.spyOn(StreamableHTTPServerTransport.prototype, "close");
   expect((await invoke(chat.url, chat.headers)).status).toBe(200);

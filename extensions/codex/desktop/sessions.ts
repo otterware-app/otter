@@ -2,7 +2,6 @@ import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import * as Data from "effect/Data";
 import { z } from "zod";
-import { attempt } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { CodexAppServer } from "./codex-app-server.ts";
 import {
@@ -62,15 +61,13 @@ export const openSession = Effect.fnUntraced(function* (
   if (existing?.server.alive) return existing;
   const scope = yield* Scope.make();
   return yield* Effect.gen(function* () {
-    const cwd = yield* attempt(() => agentWorkspace());
+    const cwd = yield* agentWorkspace;
     const current: { session?: Session } = {};
     const tools = yield* Effect.acquireRelease(
-      attempt(() =>
-        toolAccess({
-          mode: () => current.session?.mode ?? settings.runtimeMode,
-          turn: () => current.session?.turn ?? null,
-        }),
-      ),
+      toolAccess({
+        mode: () => current.session?.mode ?? settings.runtimeMode,
+        turn: () => current.session?.turn ?? null,
+      }),
       (tools) => Effect.sync(() => tools.revoke()),
     );
     const server = yield* CodexAppServer.start(settings, cwd);

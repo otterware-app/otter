@@ -1,4 +1,4 @@
-import * as Data from "effect/Data";
+import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
@@ -7,13 +7,14 @@ import { supervised, subscribe } from "@otter/runtime/background";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { measure } from "@otter/shared/error-reports";
 import { broadcast } from "@otter/runtime/events";
-import { logger, UserError } from "@otter/runtime/logger";
+import { logger } from "@otter/runtime/logger";
 import { answerToolApproval } from "./tools/index.ts";
 import {
   type AgentId,
   type ApprovalDecision,
   type ChatEvent,
   type Emit,
+  type TurnRefused,
   type ResumeTurnInput,
   type SendTurnInput,
 } from "@otter/contracts/agent-provider";
@@ -78,17 +79,6 @@ function turnCrash(error: unknown): Error {
   return copy;
 }
 
-class TurnRefused extends Data.TaggedError("TurnRefused")<{ error: UserError }> {}
-
-const submit = Effect.fnUntraced(function* (
-  run: (emit: Emit) => Promise<void>,
-  emit: Emit,
-): Effect.fn.Return<void, Error | TurnRefused> {
-  yield* attempt(() => run(emit)).pipe(
-    Effect.mapError((error) => (error instanceof UserError ? new TurnRefused({ error }) : error)),
-  );
-});
-
 export const makeTurns = Effect.gen(function* () {
   const fibers = yield* FiberSet.make();
   const launch = yield* FiberSet.runtime(fibers)();
@@ -106,7 +96,7 @@ export const makeTurns = Effect.gen(function* () {
   function runTurn(
     kind: string,
     requestId: string,
-    run: (emit: Emit) => Promise<void>,
+    run: (emit: Emit) => Effect.Effect<void, Error | TurnRefused>,
     crashed: string,
     endsWhenSettled = false,
   ): void {
@@ -124,7 +114,9 @@ export const makeTurns = Effect.gen(function* () {
         };
         const current = () =>
           !signal.aborted && getOtterUser()?.id === account && !Deferred.isDoneUnsafe(done);
-        const send = submit(run, onEvent).pipe(
+        // Following can end before the provider finishes its own cleanup.
+        const send = Effect.forkDetach(run(onEvent), { startImmediately: true }).pipe(
+          Effect.flatMap(Fiber.join),
           Effect.andThen(endsWhenSettled ? Effect.void : Effect.never),
           Effect.catchTag("TurnRefused", ({ error }) =>
             Effect.sync(() => {
@@ -220,7 +212,7 @@ export const answerQuestion = Effect.fnUntraced(function* (
   logger.info("agent", "question", { id, requestId, skipped: answers === null });
   const { provider } = yield* agentOf(id);
   if (provider.answerQuestion)
-    yield* attempt(() => provider.answerQuestion!(requestId, questionId, answers));
+    yield* Effect.uninterruptible(provider.answerQuestion(requestId, questionId, answers));
 });
 
 export const respondApproval = Effect.fnUntraced(function* (
@@ -232,7 +224,7 @@ export const respondApproval = Effect.fnUntraced(function* (
   logger.info("agent", "approval", { id, requestId, decision });
   if (answerToolApproval(approvalId, decision, requestId)) return;
   const { provider } = yield* agentOf(id);
-  yield* attempt(() => provider.respondApproval(requestId, approvalId, decision));
+  yield* Effect.uninterruptible(provider.respondApproval(requestId, approvalId, decision));
 });
 
 export const steerTurn = Effect.fnUntraced(function* (
@@ -241,7 +233,7 @@ export const steerTurn = Effect.fnUntraced(function* (
   input: string,
 ): Effect.fn.Return<boolean, Error> {
   const { provider } = yield* agentOf(id);
-  const accepted = yield* attempt(() => provider.steer(requestId, input));
+  const accepted = yield* Effect.uninterruptible(provider.steer(requestId, input));
   logger.info("agent", "steer", { id, requestId, accepted });
   return accepted;
 });

@@ -40,7 +40,7 @@ const use = (client: ToolCaller, handle: string) =>
 
 beforeEach(() => {
   fixture.tools = [tool("ext_studio_issues_create")];
-  fixture.run.mockReset().mockResolvedValue({ isError: false, text: "saved" });
+  fixture.run.mockReset().mockReturnValue(Effect.succeed({ isError: false, text: "saved" }));
 });
 
 it("offers only fixed gateway names and never includes project names in an idle poll", () => {

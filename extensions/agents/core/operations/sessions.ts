@@ -29,7 +29,7 @@ export const sessionOperations = {
   watch: (p) => command(() => sessions.watchSessions(providerOf(p), watched(p.sessions))),
   delivered: (p) =>
     command(() =>
-      sessions.deliver(
+      sessions.agentDelivered(
         required(p?.sessionKey, "A session key is required."),
         text(p?.kind) || undefined,
       ),

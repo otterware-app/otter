@@ -44,7 +44,7 @@ export function varysConnection(agent: AgentContext) {
       (settings.address !== destination.address || settings.agentId !== destination.agentId)
     )
       return null;
-    const token = yield* attempt(() => agent.secrets.get(TOKEN));
+    const token = yield* agent.secrets.get(TOKEN);
     if (closed || generation !== version || !token) return null;
     const key = JSON.stringify([settings.address, settings.agentId, token]);
     if (current?.key === key) return current.varys;

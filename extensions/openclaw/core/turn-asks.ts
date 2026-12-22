@@ -249,47 +249,43 @@ export function createAsks(turns: Map<string, Turn>, activity: AgentActivity) {
 
   const methods: Pick<Provider, "respondApproval" | "answerQuestion"> = {
     respondApproval(requestId, approvalId, decision) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const turn = turns.get(requestId);
-          const owner = approvals.get(approvalId);
-          if (!turn || owner?.requestId !== requestId || owner.answering) return;
-          owner.answering = true;
-          try {
-            yield* turn.gateway.client.request(
-              owner.kind ? "approval.resolve" : "exec.approval.resolve",
-              {
-                id: approvalId,
-                decision: DECISIONS[decision],
-                ...(owner.kind ? { kind: owner.kind } : {}),
-              },
-            );
-            approvalResolved(turn, approvalId);
-          } finally {
-            owner.answering = false;
-          }
-        }),
-      );
+      return Effect.gen(function* () {
+        const turn = turns.get(requestId);
+        const owner = approvals.get(approvalId);
+        if (!turn || owner?.requestId !== requestId || owner.answering) return;
+        owner.answering = true;
+        try {
+          yield* turn.gateway.client.request(
+            owner.kind ? "approval.resolve" : "exec.approval.resolve",
+            {
+              id: approvalId,
+              decision: DECISIONS[decision],
+              ...(owner.kind ? { kind: owner.kind } : {}),
+            },
+          );
+          approvalResolved(turn, approvalId);
+        } finally {
+          owner.answering = false;
+        }
+      });
     },
 
     answerQuestion(requestId, questionId, answers) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const turn = turns.get(requestId);
-          const owner = questions.get(questionId);
-          if (!turn || owner?.requestId !== requestId || owner.answering) return;
-          owner.answering = true;
-          try {
-            yield* turn.gateway.client.request(
-              "question.resolve",
-              answers ? { id: questionId, answers: { answers } } : { id: questionId, cancel: true },
-            );
-            questionResolved(turn, questionId);
-          } finally {
-            owner.answering = false;
-          }
-        }),
-      );
+      return Effect.gen(function* () {
+        const turn = turns.get(requestId);
+        const owner = questions.get(questionId);
+        if (!turn || owner?.requestId !== requestId || owner.answering) return;
+        owner.answering = true;
+        try {
+          yield* turn.gateway.client.request(
+            "question.resolve",
+            answers ? { id: questionId, answers: { answers } } : { id: questionId, cancel: true },
+          );
+          questionResolved(turn, questionId);
+        } finally {
+          owner.answering = false;
+        }
+      });
     },
   };
 

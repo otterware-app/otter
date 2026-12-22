@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ChatEvent } from "@otter/core/extension-kit";
 
@@ -16,12 +17,13 @@ vi.mock("@otter/core/extension-kit", async (original) => ({
 vi.mock("@otter/otter-desktop/extension-kit", () => ({
   AGENT_INSTRUCTIONS: "",
   MCP_SERVER_NAME: "otter",
-  agentWorkspace: async () => "/workspace",
-  attachmentsDir: async () => "/attachments",
-  ensureShellPath: async () => {},
+  agentWorkspace: Effect.succeed("/workspace"),
+  attachmentsDir: Effect.succeed("/attachments"),
+  ensureShellPath: () => Effect.void,
   logger: { info: vi.fn() },
   readAgentFile: vi.fn(),
-  toolAccess: async () => ({ url: "https://tools.test", headers: {}, revoke: fixture.revoke }),
+  toolAccess: () =>
+    Effect.succeed({ url: "https://tools.test", headers: {}, revoke: fixture.revoke }),
   withAttachmentPaths: (text: string) => text,
 }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -105,8 +107,10 @@ describe("Claude transcripts", () => {
       { type: "result", subtype: "success" },
     ];
     const events: ChatEvent[] = [];
-    await claudeProvider.sendTurn({ requestId: "claude", input: "Check" }, settings, (event) =>
-      events.push(event),
+    await Effect.runPromise(
+      claudeProvider.sendTurn({ requestId: "claude", input: "Check" }, settings, (event) =>
+        events.push(event),
+      ),
     );
     expect(text(events)).toEqual(["I'll check.", "Done.\n[View screenshot](/tmp/image.png)"]);
     expect(events.filter((event) => event.type === "tool")).toHaveLength(1);
@@ -125,10 +129,12 @@ it("resolves a pending approval when the session is cancelled", async () => {
     );
     return answer;
   });
-  const result = claudeProvider.sendTurn(
-    { requestId: "waiting", input: "Edit" },
-    { ...settings, runtimeMode: "approval-required" },
-    (event) => events.push(event),
+  const result = Effect.runPromise(
+    claudeProvider.sendTurn(
+      { requestId: "waiting", input: "Edit" },
+      { ...settings, runtimeMode: "approval-required" },
+      (event) => events.push(event),
+    ),
   );
   await vi.waitFor(() => expect(events.some((event) => event.type === "approval")).toBe(true));
   await claudeProvider.cancel("waiting");
@@ -146,8 +152,10 @@ it("releases the tool grant when the SDK fails to open", async () => {
     throw new Error("failed");
   });
   const events: ChatEvent[] = [];
-  await claudeProvider.sendTurn({ requestId: "failed", input: "Check" }, settings, (event) =>
-    events.push(event),
+  await Effect.runPromise(
+    claudeProvider.sendTurn({ requestId: "failed", input: "Check" }, settings, (event) =>
+      events.push(event),
+    ),
   );
   expect(fixture.revoke).toHaveBeenCalledOnce();
   expect(events.at(-1)?.type).toBe("error");
@@ -156,7 +164,9 @@ it("releases the tool grant when the SDK fails to open", async () => {
 it("closes a live query once and cancels its idle timeout", async () => {
   vi.useFakeTimers();
   fixture.claude = [{ type: "result", subtype: "success" }];
-  await claudeProvider.sendTurn({ requestId: "read", input: "Read" }, settings, () => {});
+  await Effect.runPromise(
+    claudeProvider.sendTurn({ requestId: "read", input: "Read" }, settings, () => {}),
+  );
   claudeProvider.shutdown();
   await vi.advanceTimersByTimeAsync(16 * 60_000);
   expect(fixture.revoke).toHaveBeenCalledOnce();
@@ -189,7 +199,7 @@ it("reads a past session's messages and tool calls, without Claude's own bookkee
     says("system", "Not shown"),
     { type: "user", parent_tool_use_id: null },
   ]);
-  const messages = await claudeProvider.readSession!(settings, "s");
+  const messages = await Effect.runPromise(claudeProvider.readSession!(settings, "s"));
   expect(messages).toEqual([
     { role: "user", text: "Check" },
     { role: "assistant", text: "I'll look." },
@@ -205,10 +215,10 @@ it("reads a past session's messages and tool calls, without Claude's own bookkee
 
 it("cancels a turn before its SDK session opens", async () => {
   const events: ChatEvent[] = [];
-  const sending = claudeProvider.sendTurn(
-    { requestId: "early", input: "Read" },
-    settings,
-    (event) => events.push(event),
+  const sending = Effect.runPromise(
+    claudeProvider.sendTurn({ requestId: "early", input: "Read" }, settings, (event) =>
+      events.push(event),
+    ),
   );
   claudeProvider.cancel("early");
   await sending;

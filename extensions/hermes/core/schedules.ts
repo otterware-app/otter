@@ -217,7 +217,7 @@ const setMuted = Effect.fnUntraced(function* (
   if (on) ids.add(id);
   else ids.delete(id);
   settings.mutedJobs = [...ids].join(",");
-  yield* attempt(() => saveAgentSettings(agent, { mutedJobs: settings.mutedJobs }));
+  yield* saveAgentSettings(agent, { mutedJobs: settings.mutedJobs });
 });
 
 /** Where results go, as Hermes takes it (straight to Otter when it has Otter's plugin); undefined leaves it. */
@@ -277,114 +277,98 @@ export function hermesSchedules({
     );
   return {
     list(settings) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const ready = yield* requireReady(settings, secrets).pipe(
-            Effect.orElseSucceed(() => null),
-          );
-          if (!ready) return null;
-          const [{ jobs }, platforms] = yield* Effect.all(
-            [listJobs(ready), connectedPlatforms(ready)],
-            { concurrency: 2 },
-          );
-          return {
-            tasks: jobs.map((job) => hermesTask(job, agent, settings)),
-            channels: channelsOf(platforms),
-            can: {
-              create: true,
-              deliverToOtter: true,
-              webhooks: false,
-              history: true,
-              timeZones: false,
-            },
-          };
-        }),
-      );
+      return Effect.gen(function* () {
+        const ready = yield* requireReady(settings, secrets).pipe(Effect.orElseSucceed(() => null));
+        if (!ready) return null;
+        const [{ jobs }, platforms] = yield* Effect.all(
+          [listJobs(ready), connectedPlatforms(ready)],
+          { concurrency: 2 },
+        );
+        return {
+          tasks: jobs.map((job) => hermesTask(job, agent, settings)),
+          channels: channelsOf(platforms),
+          can: {
+            create: true,
+            deliverToOtter: true,
+            webhooks: false,
+            history: true,
+            timeZones: false,
+          },
+        };
+      });
     },
     save(settings, id, input) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const ready = yield* connected(settings);
-          const platforms =
-            input.resultsTo?.kind === "new-chat" ? yield* connectedPlatforms(ready) : [];
-          const deliver = yield* evaluate(() => deliverFor(input, platforms));
-          const body = {
-            name: input.name,
-            schedule: hermesSchedule(input.schedule),
-            ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
-            ...(deliver ? { deliver } : {}),
-          };
-          let saved = id;
-          if (id) {
-            // Hermes works out the next run again whenever it's sent a schedule: only a new one.
-            const { job } = yield* jobOfId(ready, id);
-            const current = hermesTask(job, agent).schedule;
-            const same = current.kind !== "other" && hermesSchedule(current) === body.schedule;
-            const { schedule: _schedule, ...rest } = body;
-            yield* jobsRequest(ready, jobPath(id), { method: "PATCH", body: same ? rest : body });
-          } else {
-            const value = yield* jobsRequest(ready, "", {
-              method: "POST",
-              body: { ...body, deliver: deliver ?? "local" },
-            });
-            const made = yield* evaluate(() => madeJob.parse(value));
-            saved = made.job?.id ?? "";
-          }
-          if (saved && input.resultsTo)
-            yield* setMuted(agent, settings, saved, input.resultsTo.kind === "off");
-          return saved ?? "";
-        }),
-      );
+      return Effect.gen(function* () {
+        const ready = yield* connected(settings);
+        const platforms =
+          input.resultsTo?.kind === "new-chat" ? yield* connectedPlatforms(ready) : [];
+        const deliver = yield* evaluate(() => deliverFor(input, platforms));
+        const body = {
+          name: input.name,
+          schedule: hermesSchedule(input.schedule),
+          ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+          ...(deliver ? { deliver } : {}),
+        };
+        let saved = id;
+        if (id) {
+          // Hermes works out the next run again whenever it's sent a schedule: only a new one.
+          const { job } = yield* jobOfId(ready, id);
+          const current = hermesTask(job, agent).schedule;
+          const same = current.kind !== "other" && hermesSchedule(current) === body.schedule;
+          const { schedule: _schedule, ...rest } = body;
+          yield* jobsRequest(ready, jobPath(id), { method: "PATCH", body: same ? rest : body });
+        } else {
+          const value = yield* jobsRequest(ready, "", {
+            method: "POST",
+            body: { ...body, deliver: deliver ?? "local" },
+          });
+          const made = yield* evaluate(() => madeJob.parse(value));
+          saved = made.job?.id ?? "";
+        }
+        if (saved && input.resultsTo)
+          yield* setMuted(agent, settings, saved, input.resultsTo.kind === "off");
+        return saved ?? "";
+      });
     },
     setEnabled(settings, id, enabled) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          yield* jobsRequest(
-            yield* connected(settings),
-            `${jobPath(id)}/${enabled ? "resume" : "pause"}`,
-            {
-              method: "POST",
-            },
-          );
-        }),
-      );
+      return Effect.gen(function* () {
+        yield* jobsRequest(
+          yield* connected(settings),
+          `${jobPath(id)}/${enabled ? "resume" : "pause"}`,
+          {
+            method: "POST",
+          },
+        );
+      });
     },
     runNow(settings, id) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          yield* jobsRequest(yield* connected(settings), `${jobPath(id)}/run`, { method: "POST" });
-        }),
-      );
+      return Effect.gen(function* () {
+        yield* jobsRequest(yield* connected(settings), `${jobPath(id)}/run`, { method: "POST" });
+      });
     },
     remove(settings, id) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          yield* jobsRequest(yield* connected(settings), jobPath(id), { method: "DELETE" });
-          yield* setMuted(agent, settings, id, false);
-        }),
-      );
+      return Effect.gen(function* () {
+        yield* jobsRequest(yield* connected(settings), jobPath(id), { method: "DELETE" });
+        yield* setMuted(agent, settings, id, false);
+      });
     },
     runs(settings, id, limit) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const ready = yield* requireReady(settings, secrets);
-          const [sessions, { job }] = yield* Effect.all(
-            [listSessions(ready, 200, "cron"), jobOfId(ready, id)],
-            { concurrency: 2 },
-          );
-          return sessions
-            .filter((s) => s.ended_at && jobOf(s, [job]))
-            .slice(0, limit)
-            .map(taskRun);
-        }),
-      );
+      return Effect.gen(function* () {
+        const ready = yield* requireReady(settings, secrets);
+        const [sessions, { job }] = yield* Effect.all(
+          [listSessions(ready, 200, "cron"), jobOfId(ready, id)],
+          { concurrency: 2 },
+        );
+        return sessions
+          .filter((s) => s.ended_at && jobOf(s, [job]))
+          .slice(0, limit)
+          .map(taskRun);
+      });
     },
     runTranscript(settings, _id, runId) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          return runReply(yield* sessionMessages(yield* requireReady(settings, secrets), runId));
-        }),
-      );
+      return Effect.gen(function* () {
+        return runReply(yield* sessionMessages(yield* requireReady(settings, secrets), runId));
+      });
     },
   };
 }

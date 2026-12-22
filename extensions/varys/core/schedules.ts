@@ -17,7 +17,6 @@ import type {
 } from "@otter/contracts/scheduled";
 import {
   evaluate,
-  attempt,
   saveAgentSettings,
   type AgentId,
   type ScheduleSupport,
@@ -150,7 +149,7 @@ const setMuted = Effect.fnUntraced(function* (
   if (off) ids.add(id);
   else ids.delete(id);
   settings.mutedRoutines = [...ids].join(",");
-  yield* attempt(() => saveAgentSettings(agent, { mutedRoutines: settings.mutedRoutines }));
+  yield* saveAgentSettings(agent, { mutedRoutines: settings.mutedRoutines });
 });
 
 export function varysSchedules(
@@ -165,115 +164,101 @@ export function varysSchedules(
 
   return {
     list(settings) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const varys = yield* connection.client(settings);
-          if (!varys) return null;
-          const { routines } = yield* answered(() => varys.routines.list());
-          return {
-            tasks: routines.map((routine) => routineTask(agent, routine, settings)),
-            channels: [],
-            can: {
-              create: true,
-              deliverToOtter: true,
-              webhooks: false,
-              history: true,
-              timeZones: true,
-            },
-          };
-        }),
-      );
+      return Effect.gen(function* () {
+        const varys = yield* connection.client(settings);
+        if (!varys) return null;
+        const { routines } = yield* answered(() => varys.routines.list());
+        return {
+          tasks: routines.map((routine) => routineTask(agent, routine, settings)),
+          channels: [],
+          can: {
+            create: true,
+            deliverToOtter: true,
+            webhooks: false,
+            history: true,
+            timeZones: true,
+          },
+        };
+      });
     },
 
     save(settings, id, input) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const varys = yield* client(settings);
-          const current = id ? (yield* answered(() => varys.routines.read(id))).routine : undefined;
-          const trigger = yield* evaluate(() => triggerOf(input, current));
-          const instructions = input.prompt?.trim() || input.name;
-          const to = input.resultsTo?.kind;
-          // A new chat each time: a routine that writes into one thread of its own stops doing that.
-          const delivery =
-            to === "new-chat" && (!current || current.delivery === "into_thread")
-              ? ("each_run" as const)
-              : undefined;
-          const receipt = current
-            ? yield* answered(() =>
-                varys.routines.edit(current.id, {
-                  title: input.name,
-                  instructions,
-                  trigger,
-                  ...(delivery && { delivery }),
-                }),
-              )
-            : yield* answered(() =>
-                varys.routines.create({
-                  title: input.name,
-                  instructions,
-                  trigger,
-                  delivery: "each_run",
-                }),
-              );
-          const saved = receipt.result.routineId;
-          if (to) yield* setMuted(agent, settings, saved, to === "off");
-          return saved;
-        }),
-      );
+      return Effect.gen(function* () {
+        const varys = yield* client(settings);
+        const current = id ? (yield* answered(() => varys.routines.read(id))).routine : undefined;
+        const trigger = yield* evaluate(() => triggerOf(input, current));
+        const instructions = input.prompt?.trim() || input.name;
+        const to = input.resultsTo?.kind;
+        // A new chat each time: a routine that writes into one thread of its own stops doing that.
+        const delivery =
+          to === "new-chat" && (!current || current.delivery === "into_thread")
+            ? ("each_run" as const)
+            : undefined;
+        const receipt = current
+          ? yield* answered(() =>
+              varys.routines.edit(current.id, {
+                title: input.name,
+                instructions,
+                trigger,
+                ...(delivery && { delivery }),
+              }),
+            )
+          : yield* answered(() =>
+              varys.routines.create({
+                title: input.name,
+                instructions,
+                trigger,
+                delivery: "each_run",
+              }),
+            );
+        const saved = receipt.result.routineId;
+        if (to) yield* setMuted(agent, settings, saved, to === "off");
+        return saved;
+      });
     },
 
     setEnabled(settings, id, enabled) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const varys = yield* client(settings);
-          yield* answered(() => varys.routines.pause(id, !enabled));
-        }),
-      );
+      return Effect.gen(function* () {
+        const varys = yield* client(settings);
+        yield* answered(() => varys.routines.pause(id, !enabled));
+      });
     },
 
     runNow(settings, id) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const varys = yield* client(settings);
-          yield* answered(() => varys.routines.runNow(id));
-        }),
-      );
+      return Effect.gen(function* () {
+        const varys = yield* client(settings);
+        yield* answered(() => varys.routines.runNow(id));
+      });
     },
 
     remove(settings, id) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const varys = yield* client(settings);
-          yield* answered(() => varys.routines.delete(id));
-        }),
-      );
+      return Effect.gen(function* () {
+        const varys = yield* client(settings);
+        yield* answered(() => varys.routines.delete(id));
+      });
     },
 
     runs(settings, id, limit) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const varys = yield* client(settings);
-          const page = yield* answered(() => varys.routines.runs(id, { limit }));
-          return page.runs.filter((run) => run.state === "ended").map(taskRun);
-        }),
-      );
+      return Effect.gen(function* () {
+        const varys = yield* client(settings);
+        const page = yield* answered(() => varys.routines.runs(id, { limit }));
+        return page.runs.filter((run) => run.state === "ended").map(taskRun);
+      });
     },
 
     runTranscript(settings, id, runId) {
-      return Effect.runPromise(
-        Effect.gen(function* () {
-          const varys = yield* client(settings);
-          const { runs } = yield* answered(() => varys.routines.read(id));
-          const run =
-            runs.find((r) => r.id === runId) ??
-            (yield* answered(() => varys.routines.runs(id, { limit: 100 }))).runs.find(
-              (r) => r.id === runId,
-            );
-          const thread = run?.threadId;
-          if (!thread) return [];
-          return messagesOf((yield* answered(() => varys.threads.read(thread))).conversation.items);
-        }),
-      );
+      return Effect.gen(function* () {
+        const varys = yield* client(settings);
+        const { runs } = yield* answered(() => varys.routines.read(id));
+        const run =
+          runs.find((r) => r.id === runId) ??
+          (yield* answered(() => varys.routines.runs(id, { limit: 100 }))).runs.find(
+            (r) => r.id === runId,
+          );
+        const thread = run?.threadId;
+        if (!thread) return [];
+        return messagesOf((yield* answered(() => varys.threads.read(thread))).conversation.items);
+      });
     },
   };
 }

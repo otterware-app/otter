@@ -5,7 +5,9 @@ import { CODEX_DEFAULTS } from "./settings.ts";
 import { utilityServer } from "./servers.ts";
 
 const spawn = vi.hoisted(() => vi.fn());
-vi.mock("@otter/otter-desktop/extension-kit", () => ({ agentWorkspace: async () => "/workspace" }));
+vi.mock("@otter/otter-desktop/extension-kit", () => ({
+  agentWorkspace: Effect.succeed("/workspace"),
+}));
 vi.mock("./codex-app-server.ts", () => ({
   CodexAppServer: {
     start: () =>
