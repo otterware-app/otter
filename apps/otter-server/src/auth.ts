@@ -40,11 +40,7 @@ export function createAuth(env: Env, db: Db) {
         clientSecret: env.GOOGLE_GMAIL_CLIENT_SECRET,
         verifyIdToken: (token) =>
           Effect.runPromise(
-            Effect.gen(function* () {
-              return yield* Effect.isSuccess(
-                attempt(() => verifyGoogleJwt(token, googleClientIds(env), googleKeys(env))),
-              );
-            }),
+            Effect.isSuccess(verifyGoogleJwt(token, googleClientIds(env), googleKeys(env))),
           ),
       },
     },

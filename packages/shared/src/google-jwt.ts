@@ -36,7 +36,7 @@ export class InvalidTokenError extends Data.TaggedError("InvalidTokenError")<{ m
  * Checks the signature, issuer, audience and lifetime, and that Google
  * verified the email address. Returns the claims, with the address lowercased.
  */
-export const verifyGoogleJwtEffect = Effect.fnUntraced(function* (
+export const verifyGoogleJwt = Effect.fnUntraced(function* (
   token: string,
   audience: string | string[],
   keys: JWTVerifyGetKey,
@@ -59,5 +59,3 @@ export const verifyGoogleJwtEffect = Effect.fnUntraced(function* (
   }
   return { ...claims, email: claims.email.toLowerCase() };
 });
-export const verifyGoogleJwt = (...args: Parameters<typeof verifyGoogleJwtEffect>) =>
-  Effect.runPromise(verifyGoogleJwtEffect(...args));

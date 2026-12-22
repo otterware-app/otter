@@ -9,7 +9,7 @@ import {
 } from "jose";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { InvalidTokenError, verifyGoogleJwtEffect } from "@otter/shared/google-jwt";
+import { InvalidTokenError, verifyGoogleJwt } from "@otter/shared/google-jwt";
 
 const AUDIENCE = "client.apps.googleusercontent.com";
 
@@ -42,18 +42,14 @@ beforeAll(async () => {
 
 describe("verifyGoogleJwt", () => {
   it("accepts a token Google signed for this audience, with the address lowercased", async () => {
-    const verified = await Effect.runPromise(
-      verifyGoogleJwtEffect(await sign(claims), AUDIENCE, keys),
-    );
+    const verified = await Effect.runPromise(verifyGoogleJwt(await sign(claims), AUDIENCE, keys));
     expect(verified.sub).toBe("1234");
     expect(verified.email).toBe("someone@example.com");
   });
 
   it("accepts the bare issuer Google also uses", async () => {
     const token = await sign({ ...claims, iss: "accounts.google.com" });
-    await expect(
-      Effect.runPromise(verifyGoogleJwtEffect(token, AUDIENCE, keys)),
-    ).resolves.toBeTruthy();
+    await expect(Effect.runPromise(verifyGoogleJwt(token, AUDIENCE, keys))).resolves.toBeTruthy();
   });
 
   it.each([
@@ -63,26 +59,26 @@ describe("verifyGoogleJwt", () => {
     ["no address", { ...claims, email: undefined }],
   ])("rejects %s", async (_label, payload) => {
     await expect(
-      Effect.runPromise(verifyGoogleJwtEffect(await sign(payload), AUDIENCE, keys)),
+      Effect.runPromise(verifyGoogleJwt(await sign(payload), AUDIENCE, keys)),
     ).rejects.toThrow(InvalidTokenError);
   });
 
   it("rejects an expired token", async () => {
     const token = await sign(claims, google, "-5m");
-    await expect(Effect.runPromise(verifyGoogleJwtEffect(token, AUDIENCE, keys))).rejects.toThrow(
+    await expect(Effect.runPromise(verifyGoogleJwt(token, AUDIENCE, keys))).rejects.toThrow(
       "ERR_JWT_EXPIRED",
     );
   });
 
   it("rejects a signature from another key", async () => {
     const token = await sign(claims, forger);
-    await expect(Effect.runPromise(verifyGoogleJwtEffect(token, AUDIENCE, keys))).rejects.toThrow(
+    await expect(Effect.runPromise(verifyGoogleJwt(token, AUDIENCE, keys))).rejects.toThrow(
       InvalidTokenError,
     );
   });
 
   it("rejects malformed tokens", async () => {
-    await expect(Effect.runPromise(verifyGoogleJwtEffect("a.b.c", AUDIENCE, keys))).rejects.toThrow(
+    await expect(Effect.runPromise(verifyGoogleJwt("a.b.c", AUDIENCE, keys))).rejects.toThrow(
       InvalidTokenError,
     );
   });

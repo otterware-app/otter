@@ -7,7 +7,6 @@ import * as Effect from "effect/Effect";
  * savings, a card and a wallet, six months of statements, most of it categorized) and their
  * Holding. Its session is the made-up relay's: any token is whoever is signed in to Otter.
  */
-import * as Effect from "effect/Effect";
 import {
   API_VERSION,
   DEFAULT_API_URL,

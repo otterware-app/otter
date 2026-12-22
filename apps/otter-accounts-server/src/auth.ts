@@ -129,9 +129,7 @@ export function createAuth(env: Env, db: Db, legacy = false) {
         redirectURI: `${env.MAIL_AUTH_URL}/v1/auth/callback/google`,
         verifyIdToken: (token) =>
           Effect.runPromise(
-            attempt(() => verifyGoogleJwt(token, googleClientIds(env), googleKeys(env))).pipe(
-              Effect.isSuccess,
-            ),
+            Effect.isSuccess(verifyGoogleJwt(token, googleClientIds(env), googleKeys(env))),
           ),
         mapProfileToUser: (profile) =>
           Effect.runPromise(

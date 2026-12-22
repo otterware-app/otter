@@ -9,7 +9,7 @@ import { z } from "zod";
 import { type RelayEvent } from "@otter/contracts/relay";
 import { googleKeys } from "./auth.ts";
 import { retryingReset } from "./durable-objects.ts";
-import { InvalidTokenError, remoteKeys, verifyGoogleJwt } from "@otter/shared/google-jwt";
+import { remoteKeys, verifyGoogleJwt } from "@otter/shared/google-jwt";
 import { errors, jwtVerify } from "jose";
 import * as outlook from "./outlook.ts";
 import * as calendarPush from "./calendar-push.ts";
@@ -124,12 +124,8 @@ pushRoutes.post(
       Effect.runPromise(
         Effect.gen(function* () {
           const env = c.env as Env;
-          const claims = yield* attempt(() =>
-            verifyGoogleJwt(token, env.PUSH_AUDIENCE, googleKeys(env)),
-          ).pipe(
-            Effect.catch((err) =>
-              err instanceof InvalidTokenError ? Effect.succeed(null) : Effect.fail(err),
-            ),
+          const claims = yield* verifyGoogleJwt(token, env.PUSH_AUDIENCE, googleKeys(env)).pipe(
+            Effect.catchTag("InvalidTokenError", () => Effect.succeed(null)),
           );
           return claims !== null && claims.email === env.PUSH_SERVICE_ACCOUNT;
         }),
