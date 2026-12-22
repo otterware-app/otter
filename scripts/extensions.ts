@@ -86,8 +86,8 @@ function validateNotReserved(slot: (typeof SLOTS)[number], id: string) {
 
 function validateBackend({ name, manifest, exports }: Package) {
   const { agentTypes, connectionProviders, tools } = manifest.contributes;
-  const backend = agentTypes || connectionProviders || tools;
-  if (!backend?.length || exports["./core"]) return;
+  const needsBackend = [agentTypes, connectionProviders, tools].some((list) => list?.length);
+  if (!needsBackend || exports["./core"]) return;
   if (!exports["./desktop"]) {
     const kind = agentTypes?.length ? "an agent" : "a backend";
     throw new Error(`${name} needs ${kind} implementation.`);
