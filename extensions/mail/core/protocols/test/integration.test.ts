@@ -1,10 +1,24 @@
+import * as Effect from "effect/Effect";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { utf8Decode } from "@otter/shared/bytes";
-import { connectImap, type ImapClient, type ImapOptions, type ImapUpdate } from "../imap/client.ts";
+import {
+  openImap,
+  type ScopedImapClient as ImapClient,
+  type ImapOptions,
+  type ImapUpdate,
+} from "../imap/client.ts";
 import { parseMessage } from "../mime.ts";
 import { sendMail } from "../smtp/client.ts";
 import { nodeConnect } from "./node-stream.ts";
 import { dockerAvailable, startDovecot, startGreenMail, type Container } from "./servers.ts";
+
+const scope = Scope.makeUnsafe();
+afterAll(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+const runProtocol = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) =>
+  Effect.runPromise(Scope.provide(effect, scope));
 
 const docker = dockerAvailable();
 
@@ -56,37 +70,39 @@ function imapBasics(connect: () => Promise<ImapClient>, folder: string) {
     client = await connect();
   });
   afterAll(async () => {
-    await client?.logout();
+    if (client) await runProtocol(client.logout());
   });
 
   it("lists, creates, renames and deletes folders", async () => {
-    await client.createMailbox(`${folder}-tmp`);
-    await client.renameMailbox(`${folder}-tmp`, folder);
-    const folders = await client.list();
+    await runProtocol(client.createMailbox(`${folder}-tmp`));
+    await runProtocol(client.renameMailbox(`${folder}-tmp`, folder));
+    const folders = await runProtocol(client.list());
     expect(folders.find((f) => f.path === "INBOX")?.selectable).toBe(true);
     const created = folders.find((f) => f.path === folder);
     expect(created).toMatchObject({ path: folder, selectable: true });
     expect(folders.some((f) => f.path === `${folder}-tmp`)).toBe(false);
-    await client.createMailbox(`${folder}-gone`);
-    await client.deleteMailbox(`${folder}-gone`);
-    expect((await client.list()).some((f) => f.path === `${folder}-gone`)).toBe(false);
+    await runProtocol(client.createMailbox(`${folder}-gone`));
+    await runProtocol(client.deleteMailbox(`${folder}-gone`));
+    expect((await runProtocol(client.list())).some((f) => f.path === `${folder}-gone`)).toBe(false);
   });
 
   it("appends and selects", async () => {
     first = message("Café ☕ first");
     const second = message("second");
-    const a = await client.append("INBOX", first.raw, {
-      flags: ["\\Seen"],
-      date: new Date("2026-09-01T12:00:00Z"),
-    });
-    const b = await client.append("INBOX", second.raw);
+    const a = await runProtocol(
+      client.append("INBOX", first.raw, {
+        flags: ["\\Seen"],
+        date: new Date("2026-09-01T12:00:00Z"),
+      }),
+    );
+    const b = await runProtocol(client.append("INBOX", second.raw));
     expect(a?.uid).toBeGreaterThan(0);
     expect(b?.uid).toBe(a!.uid + 1);
     uids = [a!.uid, b!.uid];
 
-    const status = await client.status("INBOX");
+    const status = await runProtocol(client.status("INBOX"));
     expect(status.messages).toBeGreaterThanOrEqual(2);
-    const inbox = await client.select("INBOX");
+    const inbox = await runProtocol(client.select("INBOX"));
     expect(inbox.exists).toBe(status.messages);
     // Not `a`: Dovecot's first APPEND into an INBOX never opened before
     // reports a UIDVALIDITY the folder then doesn't keep.
@@ -95,15 +111,17 @@ function imapBasics(connect: () => Promise<ImapClient>, folder: string) {
   });
 
   it("fetches summaries and bodies", async () => {
-    const [summary] = await client.fetch([uids[0]!], {
-      flags: true,
-      envelope: true,
-      bodyStructure: true,
-      internalDate: true,
-      size: true,
-      headers: ["Message-ID", "References"],
-      textStart: 64,
-    });
+    const [summary] = await runProtocol(
+      client.fetch([uids[0]!], {
+        flags: true,
+        envelope: true,
+        bodyStructure: true,
+        internalDate: true,
+        size: true,
+        headers: ["Message-ID", "References"],
+        textStart: 64,
+      }),
+    );
     expect(summary).toMatchObject({ uid: uids[0], flags: ["\\Seen"] });
     expect(summary!.envelope).toMatchObject({
       subject: "Café ☕ first",
@@ -122,30 +140,30 @@ function imapBasics(connect: () => Promise<ImapClient>, folder: string) {
     ]);
     expect(utf8Decode(summary!.textStart!)).toContain("--b");
 
-    const [full] = await client.fetch([uids[0]!], { source: true });
+    const [full] = await runProtocol(client.fetch([uids[0]!], { source: true }));
     expect(utf8Decode(full!.source!)).toBe(first.raw);
-    const parsed = await parseMessage(full!.source!);
+    const parsed = await runProtocol(parseMessage(full!.source!));
     expect(parsed.text).toContain(".a line starting with a dot");
     expect([...parsed.attachments[0]!.bytes]).toEqual([0, 1, 2, 3]);
   });
 
   it("stores flags and searches", async () => {
-    await client.store(uids, { add: ["\\Flagged"], remove: ["\\Seen"] });
-    const flags = await client.fetch(uids, { flags: true });
+    await runProtocol(client.store(uids, { add: ["\\Flagged"], remove: ["\\Seen"] }));
+    const flags = await runProtocol(client.fetch(uids, { flags: true }));
     for (const message of flags) {
       expect(message.flags).toContain("\\Flagged");
       expect(message.flags).not.toContain("\\Seen");
     }
-    expect(await client.search({ flagged: true, uids })).toEqual(uids);
-    expect(await client.search({ messageId: first.id })).toEqual([uids[0]]);
-    expect(await client.search({ seen: true, uids })).toEqual([]);
+    expect(await runProtocol(client.search({ flagged: true, uids }))).toEqual(uids);
+    expect(await runProtocol(client.search({ messageId: first.id }))).toEqual([uids[0]]);
+    expect(await runProtocol(client.search({ seen: true, uids }))).toEqual([]);
   });
 
   it("moves, with the new UIDs", async () => {
     const before = client.mailbox!.exists;
-    const moved = await client.move([uids[1]!], folder);
+    const moved = await runProtocol(client.move([uids[1]!], folder));
     expect(client.mailbox!.exists).toBe(before - 1);
-    const status = await client.status(folder);
+    const status = await runProtocol(client.status(folder));
     expect(status.messages).toBe(1);
     if (moved) expect(moved.uids.get(uids[1]!)).toBeGreaterThan(0);
   });
@@ -154,22 +172,22 @@ function imapBasics(connect: () => Promise<ImapClient>, folder: string) {
     const other = await connect();
     try {
       const updates: ImapUpdate[] = [];
-      const idle = await client.idle((update) => updates.push(update));
-      await other.append("INBOX", message("while idling").raw);
+      const idle = await runProtocol(client.idle((update) => updates.push(update)));
+      await runProtocol(other.append("INBOX", message("while idling").raw));
       await waitFor(async () => updates.find((u) => u.type === "exists") ?? undefined);
-      await idle.stop();
-      await client.noop();
+      await runProtocol(idle.stop());
+      await runProtocol(client.noop());
     } finally {
-      await other.logout();
+      await runProtocol(other.logout());
     }
   });
 
   it("expunges", async () => {
     const before = client.mailbox!.exists;
-    await client.store([uids[0]!], { add: ["\\Deleted"] });
-    await client.expunge([uids[0]!]);
+    await runProtocol(client.store([uids[0]!], { add: ["\\Deleted"] }));
+    await runProtocol(client.expunge([uids[0]!]));
     expect(client.mailbox!.exists).toBe(before - 1);
-    expect(await client.search({ uids: [uids[0]!] })).toEqual([]);
+    expect(await runProtocol(client.search({ uids: [uids[0]!] }))).toEqual([]);
   });
 }
 
@@ -193,22 +211,26 @@ describe.skipIf(!docker)("GreenMail", () => {
   });
 
   describe("IMAP", () => {
-    imapBasics(() => connectImap(imap()), "Reçus/2026");
+    imapBasics(() => runProtocol(openImap(imap())), "Reçus/2026");
 
     it("logs in over plain text too", async () => {
-      const client = await connectImap(imap({ port: server.port(3143), security: "none" }));
+      const client = await runProtocol(
+        openImap(imap({ port: server.port(3143), security: "none" })),
+      );
       expect(client.has("IDLE")).toBe(true);
-      await client.logout();
+      await runProtocol(client.logout());
     });
 
     it("tells a wrong password apart", async () => {
       await expect(
-        connectImap(imap({ auth: { user: "alice@example.com", pass: "nope" } })),
+        runProtocol(openImap(imap({ auth: { user: "alice@example.com", pass: "nope" } }))),
       ).rejects.toMatchObject({ name: "ImapError", kind: "auth", status: "NO" });
     });
 
     it("tells an unreachable server apart", async () => {
-      await expect(connectImap(imap({ port: 1 }))).rejects.toMatchObject({ kind: "network" });
+      await expect(runProtocol(openImap(imap({ port: 1 })))).rejects.toMatchObject({
+        kind: "network",
+      });
     });
   });
 
@@ -219,45 +241,49 @@ describe.skipIf(!docker)("GreenMail", () => {
         [3465, "tls"],
         [3025, "none"],
       ] as const) {
-        const result = await sendMail(
-          {
-            host: server.host,
-            port: server.port(port),
-            security,
-            auth: { user: "bob@example.com", pass: "secret" },
-            connect: nodeConnect,
-          },
-          { from: "bob@example.com", to: ["alice@example.com"] },
-          sent.raw,
+        const result = await runProtocol(
+          sendMail(
+            {
+              host: server.host,
+              port: server.port(port),
+              security,
+              auth: { user: "bob@example.com", pass: "secret" },
+              connect: nodeConnect,
+            },
+            { from: "bob@example.com", to: ["alice@example.com"] },
+            sent.raw,
+          ),
         );
         expect(result.accepted).toEqual(["alice@example.com"]);
       }
 
-      const client = await connectImap(imap());
+      const client = await runProtocol(openImap(imap()));
       try {
-        await client.select("INBOX");
-        const found = await client.search({ messageId: sent.id });
+        await runProtocol(client.select("INBOX"));
+        const found = await runProtocol(client.search({ messageId: sent.id }));
         expect(found).toHaveLength(2);
-        const [received] = await client.fetch(found, { source: true });
-        const parsed = await parseMessage(received!.source!);
+        const [received] = await runProtocol(client.fetch(found, { source: true }));
+        const parsed = await runProtocol(parseMessage(received!.source!));
         expect(parsed.text).toContain(".a line starting with a dot");
       } finally {
-        await client.logout();
+        await runProtocol(client.logout());
       }
     });
 
     it("tells a wrong password apart", async () => {
       await expect(
-        sendMail(
-          {
-            host: server.host,
-            port: server.port(3465),
-            security: "tls",
-            auth: { user: "bob@example.com", pass: "nope" },
-            connect: nodeConnect,
-          },
-          { from: "bob@example.com", to: ["alice@example.com"] },
-          "Subject: x\r\n\r\nx",
+        runProtocol(
+          sendMail(
+            {
+              host: server.host,
+              port: server.port(3465),
+              security: "tls",
+              auth: { user: "bob@example.com", pass: "nope" },
+              connect: nodeConnect,
+            },
+            { from: "bob@example.com", to: ["alice@example.com"] },
+            "Subject: x\r\n\r\nx",
+          ),
         ),
       ).rejects.toMatchObject({ name: "SmtpError", kind: "auth", code: 535 });
     });
@@ -284,56 +310,62 @@ describe.skipIf(!docker)("Dovecot", () => {
   });
 
   describe("IMAP", () => {
-    imapBasics(() => connectImap(imap()), "Reçus/2026");
+    imapBasics(() => runProtocol(openImap(imap())), "Reçus/2026");
 
     it("logs in with implicit TLS", async () => {
-      const client = await connectImap(imap({ port: server.port(31993), security: "tls" }));
+      const client = await runProtocol(
+        openImap(imap({ port: server.port(31993), security: "tls" })),
+      );
       expect(client.has("CONDSTORE")).toBe(true);
-      await client.logout();
+      await runProtocol(client.logout());
     });
 
     it("with UTF8=ACCEPT, sends folder names as UTF-8", async () => {
-      const client = await connectImap(imap());
+      const client = await runProtocol(openImap(imap()));
       try {
-        await client.enable(["UTF8=ACCEPT"]);
+        await runProtocol(client.enable(["UTF8=ACCEPT"]));
         expect(client.enabled.has("UTF8=ACCEPT")).toBe(true);
-        await client.createMailbox("Счета");
-        expect((await client.list()).some((f) => f.path === "Счета")).toBe(true);
+        await runProtocol(client.createMailbox("Счета"));
+        expect((await runProtocol(client.list())).some((f) => f.path === "Счета")).toBe(true);
       } finally {
-        await client.logout();
+        await runProtocol(client.logout());
       }
-      const plain = await connectImap(imap());
-      expect((await plain.list()).some((f) => f.path === "Счета")).toBe(true);
-      await plain.logout();
+      const plain = await runProtocol(openImap(imap()));
+      expect((await runProtocol(plain.list())).some((f) => f.path === "Счета")).toBe(true);
+      await runProtocol(plain.logout());
     });
 
     it("keeps mod-sequences: CONDSTORE and QRESYNC", async () => {
-      const client = await connectImap(imap());
+      const client = await runProtocol(openImap(imap()));
       try {
-        await client.enable(["CONDSTORE", "QRESYNC"]);
+        await runProtocol(client.enable(["CONDSTORE", "QRESYNC"]));
         expect(client.enabled.has("QRESYNC")).toBe(true);
-        const a = await client.append("INBOX", message("modseq a").raw);
-        const b = await client.append("INBOX", message("modseq b").raw);
-        const opened = await client.select("INBOX");
+        const a = await runProtocol(client.append("INBOX", message("modseq a").raw));
+        const b = await runProtocol(client.append("INBOX", message("modseq b").raw));
+        const opened = await runProtocol(client.select("INBOX"));
         const since = opened.highestModseq!;
         expect(since).toBeGreaterThan(0n);
 
-        await client.store([a!.uid], { add: ["\\Seen"] });
-        await client.store([b!.uid], { add: ["\\Deleted"] });
-        await client.expunge([b!.uid]);
+        await runProtocol(client.store([a!.uid], { add: ["\\Seen"] }));
+        await runProtocol(client.store([b!.uid], { add: ["\\Deleted"] }));
+        await runProtocol(client.expunge([b!.uid]));
 
-        const changes = await client.fetchChanges("1:*", { flags: true, modseq: true }, since);
+        const changes = await runProtocol(
+          client.fetchChanges("1:*", { flags: true, modseq: true }, since),
+        );
         expect(changes.messages.map((m) => m.uid)).toEqual([a!.uid]);
         expect(changes.messages[0]!.modseq).toBeGreaterThan(since);
         expect(changes.vanished).toEqual([[b!.uid, b!.uid]]);
 
-        const resynced = await client.select("INBOX", {
-          qresync: { uidValidity: opened.uidValidity, modseq: since },
-        });
+        const resynced = await runProtocol(
+          client.select("INBOX", {
+            qresync: { uidValidity: opened.uidValidity, modseq: since },
+          }),
+        );
         expect(resynced.vanished).toEqual([[b!.uid, b!.uid]]);
         expect(resynced.changed.map((m) => m.uid)).toEqual([a!.uid]);
       } finally {
-        await client.logout();
+        await runProtocol(client.logout());
       }
     });
   });

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { utf8Decode, utf8Encode } from "@otter/shared/bytes";
 import { parseMessage } from "./mime.ts";
@@ -97,7 +98,7 @@ describe("parseMessage on React Native's Blob", () => {
   });
 
   it("parses every kind of part without building a Blob from bytes", async () => {
-    const parsed = await parseMessage(message);
+    const parsed = await Effect.runPromise(parseMessage(message));
     expect(parsed.text?.trim()).toBe("Привет, мир");
     expect(parsed.html?.trim()).toBe(
       "<p>Café au lait, a line long enough that the sender wrapped it with a soft break</p>",
@@ -115,8 +116,10 @@ describe("parseMessage on React Native's Blob", () => {
   });
 
   it("parses a message given as text", async () => {
-    const parsed = await parseMessage(
-      ["Subject: Hi", "Content-Type: text/plain; charset=utf-8", "", "Hello"].join("\r\n"),
+    const parsed = await Effect.runPromise(
+      parseMessage(
+        ["Subject: Hi", "Content-Type: text/plain; charset=utf-8", "", "Hello"].join("\r\n"),
+      ),
     );
     expect(parsed.text?.trim()).toBe("Hello");
   });

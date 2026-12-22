@@ -1,13 +1,12 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
-import { CurrentLane } from "@otter/runtime/connections/requests";
+import { evaluate } from "@otter/runtime/effects";
 import { IMAP_CAPABILITIES } from "@otter/contracts";
 
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { MailProtocolError } from "../../protocols/index.ts";
 import { hasImapPassword } from "@otter/runtime/connections/imap-passwords";
 import type { ErrorKind, MailProvider } from "../provider.ts";
-import { closeImap, FolderChanged, failedServer, tier } from "./connection.ts";
+import { closeImap, FolderChanged, failedServer } from "./connection.ts";
 import { forgetFolders } from "./folders.ts";
 import * as reads from "./reads.ts";
 import * as send from "./send.ts";
@@ -50,18 +49,13 @@ function describeError(err: unknown): string {
   return text.length > 240 ? `${text.slice(0, 240)}…` : text;
 }
 
-export async function resetImapConnection(accountId: string) {
+export const resetImapConnection = Effect.fnUntraced(function* (accountId: string) {
   const owner = mailboxSession(accountId);
-  await closeImap(accountId);
-  owner.assertActive();
+  yield* closeImap(accountId);
+  yield* evaluate(owner.assertActive);
   forgetFolders(accountId);
   reads.forgetMoves(accountId);
-}
-
-const inLane = (work: () => Promise<void>) =>
-  Effect.flatMap(CurrentLane, (lane) =>
-    Effect.uninterruptible(attempt(() => (lane ? tier().run(lane, work) : work()))),
-  );
+});
 
 export const imapProvider = {
   kind: "imap",
@@ -69,11 +63,11 @@ export const imapProvider = {
 
   isSignedIn: hasImapPassword,
   signedOutMessage: "Enter this mailbox's password to sync it.",
-  removeAccount: (id) => inLane(() => resetImapConnection(id)),
+  removeAccount: resetImapConnection,
 
-  sync: (id, ctx) => inLane(() => syncImap(id, ctx)),
+  sync: syncImap,
   needsBackfill: needsDeliveredTo,
-  backfill: (id, ctx) => inLane(() => backfillDeliveredTo(id, ctx)),
+  backfill: backfillDeliveredTo,
   errorKind,
   describeError,
 

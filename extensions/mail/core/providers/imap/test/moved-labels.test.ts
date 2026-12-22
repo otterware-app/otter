@@ -8,15 +8,15 @@ import { setImapPassword } from "@otter/runtime/connections/imap-passwords";
 import { gate } from "@otter/runtime/testing";
 import { reading } from "../../../operations/reading.ts";
 import * as mailStore from "../../../storage/mail-store.ts";
-import { closeImap, withImap } from "../connection.ts";
+import { closeImap, useImapClient } from "../connection.ts";
 import { forgetFolders } from "../folders.ts";
 import { currentId, getMessage, rememberMove } from "../reads.ts";
 import { useNodePlatform } from "./node-platform.ts";
 
-const connectImap = vi.hoisted(() => vi.fn());
-vi.mock("../../../protocols/index.ts", async (actual) => ({
+const openImap = vi.hoisted(() => vi.fn());
+vi.mock("../../../protocols/imap/client.ts", async (actual) => ({
   ...(await actual<object>()),
-  connectImap,
+  openImap,
 }));
 
 const broadcasts: { channel: string; params: unknown }[] = [];
@@ -148,7 +148,7 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
     expect(getCachedLabelIds(account, "m-uncached-gone")).toEqual(["INBOX", "UNREAD"]);
   });
 
-  it("resolves a queued IMAP read's folder inside withImap after an earlier rename runs", async () => {
+  it("resolves a queued IMAP read's folder inside useImapClient after an earlier rename runs", async () => {
     const selectedPaths: string[] = [];
     let currentFolders = [
       { path: "Old", name: "Old", delimiter: "/", flags: [], specialUse: null, selectable: true },
@@ -157,72 +157,79 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
       isOpen: true,
       mailbox: null as { path: string; readOnly: boolean; uidValidity: number } | null,
       has: () => false,
-      enable: async () => new Set<string>(),
-      list: async () => currentFolders,
-      select: async (path: string) => {
-        selectedPaths.push(path);
-        const mb = {
-          path,
-          readOnly: false,
-          exists: 1,
-          uidValidity: 100,
-          uidNext: 43,
-          highestModseq: null,
-          flags: [],
-          permanentFlags: [],
-          vanished: [],
-          changed: [],
-        };
-        fakeClient.mailbox = mb;
-        return mb;
-      },
-      fetch: async (uids: number[]) => [
-        {
-          uid: uids[0]!,
-          flags: ["\\Seen"],
-          internalDate: new Date("2026-01-01T00:00:00Z"),
-          envelope: {
-            subject: "Moved",
-            from: [{ name: "Sender", address: "sender@example.test" }],
-            to: [{ name: "Me", address: "me@imap.test" }],
-            messageId: "<moved@example.test>",
+      enable: () => Effect.succeed(new Set<string>()),
+      list: () => Effect.succeed(currentFolders),
+      select: (path: string) =>
+        Effect.sync(() => {
+          selectedPaths.push(path);
+          const mb = {
+            path,
+            readOnly: false,
+            exists: 1,
+            uidValidity: 100,
+            uidNext: 43,
+            highestModseq: null,
+            flags: [],
+            permanentFlags: [],
+            vanished: [],
+            changed: [],
+          };
+          fakeClient.mailbox = mb;
+          return mb;
+        }),
+      fetch: (uids: number[]) =>
+        Effect.succeed([
+          {
+            uid: uids[0]!,
+            flags: ["\\Seen"],
+            internalDate: new Date("2026-01-01T00:00:00Z"),
+            envelope: {
+              subject: "Moved",
+              from: [{ name: "Sender", address: "sender@example.test" }],
+              to: [{ name: "Me", address: "me@imap.test" }],
+              messageId: "<moved@example.test>",
+            },
+            source: new TextEncoder().encode(
+              "From: sender@example.test\r\nTo: me@imap.test\r\nSubject: Moved\r\n\r\nHello",
+            ),
           },
-          source: new TextEncoder().encode(
-            "From: sender@example.test\r\nTo: me@imap.test\r\nSubject: Moved\r\n\r\nHello",
-          ),
-        },
-      ],
-      logout: async () => {
-        fakeClient.isOpen = false;
-      },
+        ]),
+      logout: () =>
+        Effect.sync(() => {
+          fakeClient.isOpen = false;
+        }),
       close: () => {
         fakeClient.isOpen = false;
       },
     };
 
-    connectImap.mockResolvedValueOnce(fakeClient);
+    openImap.mockReturnValueOnce(Effect.succeed(fakeClient));
     const account = await addImapAccount("queued");
     await setImapPassword(account, "secret");
 
     try {
       const started = gate();
       const finishRename = gate();
-      const renameOp = withImap(account, async () => {
-        started.resolve();
-        await finishRename.promise;
-        currentFolders = [
-          {
-            path: "New",
-            name: "New",
-            delimiter: "/",
-            flags: [],
-            specialUse: null,
-            selectable: true,
-          },
-        ];
-        forgetFolders(account);
-        rememberMove(account, "100:42:Old", "100:42:New");
-      });
+      const renameOp = Effect.runPromise(
+        useImapClient(account, () =>
+          Effect.gen(function* () {
+            started.resolve();
+            yield* Effect.promise(() => finishRename.promise);
+            currentFolders = [
+              {
+                path: "New",
+                name: "New",
+                delimiter: "/",
+                flags: [],
+                specialUse: null,
+                selectable: true,
+              },
+            ];
+            forgetFolders(account);
+            rememberMove(account, "100:42:Old", "100:42:New");
+          }),
+        ),
+      );
       await started.promise;
 
       const readOp = Effect.runPromise(
@@ -237,7 +244,7 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
       expect(detail.id).toBe("100:42:New");
       expect(detail.bodyText).toContain("Hello");
     } finally {
-      closeImap(account);
+      await Effect.runPromise(closeImap(account));
     }
   });
 });

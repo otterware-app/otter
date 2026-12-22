@@ -81,7 +81,7 @@ vi.mock("@otter/extension-mail/core/sync/mail-schedule", () => ({
   markMailboxSchedulesForReview: vi.fn(),
 }));
 vi.mock("@otter/extension-mail/core/providers/imap/index", () => ({
-  resetImapConnection: vi.fn(async () => {}),
+  resetImapConnection: () => Effect.void,
 }));
 vi.mock("@otter/extension-mail/core/sync/live-paging", () => ({ forgetLiveCursors: vi.fn() }));
 vi.mock("@otter/extension-mail/core/storage/attachment-cache", () => ({

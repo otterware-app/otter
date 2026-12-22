@@ -1,3 +1,8 @@
+import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
+import * as Exit from "effect/Exit";
+import { unlessAborted } from "@otter/runtime/pool";
+import * as Scope from "effect/Scope";
 /**
  * An IMAP client (RFC 9051, RFC 3501 and the extensions mail apps lean on:
  * CONDSTORE/QRESYNC, SPECIAL-USE, MOVE, UIDPLUS, IDLE, LITERAL+, ENABLE,
@@ -8,7 +13,8 @@
 
 import { utf8Encode } from "@otter/shared/bytes";
 import type { ByteStream } from "@otter/runtime/platform";
-import { raceAbort, throwIfAborted } from "@otter/runtime/pool";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import {
   DEFAULT_TIMEOUT_MS,
   errorText,
@@ -47,6 +53,7 @@ export interface ImapOptions extends ServerOptions {
 }
 
 export class ImapError extends MailProtocolError {
+  readonly _tag = "ImapError";
   readonly status?: string;
   readonly code?: string;
   readonly serverText?: string;
@@ -146,9 +153,9 @@ export type ImapUpdate =
   | { type: "fetch"; message: FetchedMessage };
 
 export interface IdleSession {
-  stop(): Promise<void>;
+  stop(): Effect.Effect<void>;
   /** Settles when IDLE ends: resolves once stopped, rejects when the connection fails. */
-  done: Promise<void>;
+  done: Effect.Effect<void, ImapError>;
 }
 
 type Part = string | Uint8Array;
@@ -160,33 +167,22 @@ type CommandOptions = {
 
 type CommandResult = { tagged: ImapResponse; untagged: ImapResponse[] };
 
-export async function connectImap(options: ImapOptions, signal?: AbortSignal): Promise<ImapClient> {
-  const abortSignal = signal ?? options.signal;
-  throwIfAborted(abortSignal);
-  let stream: ByteStream;
-  try {
-    stream = await openStream(abortSignal ? { ...options, signal: abortSignal } : options);
-  } catch (err) {
-    if (abortSignal?.aborted) throw abortSignal.reason ?? err;
-    throw asImapError(err);
-  }
-  const client = new ImapClient(stream, options);
-  if (abortSignal?.aborted) {
-    client.close();
-    throwIfAborted(abortSignal);
-  }
-  try {
-    await raceAbort(client.start(), abortSignal, () => client.close());
-    throwIfAborted(abortSignal);
-  } catch (err) {
-    client.close();
-    if (abortSignal?.aborted) throw abortSignal.reason ?? err;
-    throw err;
-  }
+export const openImap = Effect.fnUntraced(function* (
+  options: ImapOptions,
+): Effect.fn.Return<ImapClient, ImapError, Scope.Scope> {
+  const client = yield* Effect.acquireRelease(
+    openStream(options).pipe(
+      Effect.mapError(asImapError),
+      Effect.map((stream) => new ImapClient(stream, options)),
+    ),
+    (client) => Effect.sync(() => client.close()),
+    { interruptible: true },
+  );
+  yield* client.start().pipe(Effect.onError(() => Effect.sync(() => client.close())));
   return client;
-}
+});
 
-export class ImapClient {
+class ImapClient {
   /** Upper-cased: "IMAP4REV1", "IDLE", "AUTH=PLAIN", … */
   readonly capabilities = new Set<string>();
   readonly enabled = new Set<string>();
@@ -194,7 +190,7 @@ export class ImapClient {
 
   private readonly reader = new ResponseReader();
   private readonly timeoutMs: number;
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly queue = Semaphore.makeUnsafe(1);
   private tags = 0;
   private closed = false;
   private bye: string | null = null;
@@ -216,127 +212,145 @@ export class ImapClient {
     return !this.closed;
   }
 
-  async start(): Promise<void> {
-    const greeting = await this.readResponse(this.timeoutMs);
+  readonly start = Effect.fnUntraced({ self: this }, function* (): Effect.fn.Return<
+    void,
+    ImapError
+  > {
+    const greeting = yield* this.readResponse(this.timeoutMs);
     if (greeting.type === "BYE") {
-      throw new ImapError(
-        `${this.options.host} refused the connection: ${greeting.text}`,
-        "server",
-        {
+      return yield* Effect.fail(
+        new ImapError(`${this.options.host} refused the connection: ${greeting.text}`, "server", {
           status: "BYE",
           serverText: greeting.text,
-        },
+        }),
       );
     }
     this.applyCode(greeting);
 
     if (this.options.security === "starttls") {
-      if (this.capabilities.size === 0) await this.capability();
+      if (this.capabilities.size === 0) yield* this.capability();
       if (!this.has("STARTTLS")) {
-        throw new ImapError(`${this.options.host} doesn't offer STARTTLS.`, "protocol");
+        return yield* Effect.fail(
+          new ImapError(`${this.options.host} doesn't offer STARTTLS.`, "protocol"),
+        );
       }
-      await this.command(["STARTTLS"]);
+      yield* this.command(["STARTTLS"]);
       // Anything already read came before the upgrade and can't be trusted.
       if (this.reader.pending > 0) {
-        throw new ImapError(`${this.options.host} sent data before TLS.`, "protocol");
+        return yield* Effect.fail(
+          new ImapError(`${this.options.host} sent data before TLS.`, "protocol"),
+        );
       }
-      try {
-        await this.stream.startTls();
-      } catch (err) {
-        throw new ImapError(`TLS with ${this.options.host} failed: ${errorText(err)}`, "network", {
-          cause: err,
-        });
-      }
+      yield* Effect.tryPromise({
+        try: () => this.stream.startTls(),
+        catch: (cause) =>
+          new ImapError(`TLS with ${this.options.host} failed: ${errorText(cause)}`, "network", {
+            cause,
+          }),
+      });
       this.capabilities.clear();
     }
 
     if (greeting.type !== "PREAUTH") {
-      if (this.capabilities.size === 0) await this.capability();
+      if (this.capabilities.size === 0) yield* this.capability();
       const before = this.capabilityUpdates;
-      await this.login();
+      yield* this.login();
       if (this.capabilityUpdates === before) this.capabilities.clear();
     }
-    if (this.capabilities.size === 0) await this.capability();
+    if (this.capabilities.size === 0) yield* this.capability();
     if (this.options.clientId && this.has("ID")) {
-      await this.id(this.options.clientId).catch(() => null);
+      yield* this.id(this.options.clientId).pipe(Effect.ignore);
     }
-  }
+  });
 
-  private async login(): Promise<void> {
+  private readonly login = Effect.fnUntraced({ self: this }, function* (): Effect.fn.Return<
+    void,
+    ImapError
+  > {
     const { auth } = this.options;
     if ("accessToken" in auth) {
-      await this.authenticate("XOAUTH2", saslXoauth2(auth.user, auth.accessToken));
+      yield* this.authenticate("XOAUTH2", saslXoauth2(auth.user, auth.accessToken));
     } else if (this.has("AUTH=PLAIN")) {
-      await this.authenticate("PLAIN", saslPlain(auth.user, auth.pass));
+      yield* this.authenticate("PLAIN", saslPlain(auth.user, auth.pass));
     } else if (this.has("LOGINDISABLED")) {
-      throw new ImapError(`${this.options.host} doesn't allow logging in without TLS.`, "protocol");
+      return yield* Effect.fail(
+        new ImapError(`${this.options.host} doesn't allow logging in without TLS.`, "protocol"),
+      );
     } else {
-      await this.command(["LOGIN", this.astring(auth.user), this.astring(auth.pass)], {
+      yield* this.command(["LOGIN", this.astring(auth.user), this.astring(auth.pass)], {
         failure: "auth",
       });
     }
-  }
+  });
 
-  private async authenticate(mechanism: string, initial: string): Promise<void> {
-    const inline = this.has("SASL-IR");
-    let sent = inline;
-    await this.command(["AUTHENTICATE", mechanism, ...(inline ? [initial] : [])], {
-      failure: "auth",
-      onContinue: () => {
-        if (sent) return "";
-        sent = true;
-        return initial;
-      },
-    });
-  }
+  private readonly authenticate = Effect.fnUntraced(
+    { self: this },
+    function* (mechanism: string, initial: string): Effect.fn.Return<void, ImapError> {
+      const inline = this.has("SASL-IR");
+      let sent = inline;
+      yield* this.command(["AUTHENTICATE", mechanism, ...(inline ? [initial] : [])], {
+        failure: "auth",
+        onContinue: () => {
+          if (sent) return "";
+          sent = true;
+          return initial;
+        },
+      });
+    },
+  );
 
-  async capability(): Promise<Set<string>> {
-    await this.command(["CAPABILITY"]);
+  readonly capability = Effect.fnUntraced({ self: this }, function* (): Effect.fn.Return<
+    Set<string>,
+    ImapError
+  > {
+    yield* this.command(["CAPABILITY"]);
     return this.capabilities;
-  }
+  });
 
-  async enable(extensions: string[], signal?: AbortSignal): Promise<Set<string>> {
-    throwIfAborted(signal);
-    const wanted = extensions.filter((name) => this.has(name));
-    if (wanted.length > 0 && this.has("ENABLE")) {
-      try {
-        await raceAbort(this.command(["ENABLE", ...wanted]), signal, () => this.close());
-        throwIfAborted(signal);
-      } catch (err) {
-        if (signal?.aborted) {
-          this.close();
-          throw signal.reason ?? err;
-        }
-        throw err;
-      }
-    }
-    return this.enabled;
-  }
+  readonly enable = Effect.fnUntraced(
+    { self: this },
+    function* (extensions: string[]): Effect.fn.Return<Set<string>, ImapError> {
+      const wanted = extensions.filter((name) => this.has(name));
+      if (wanted.length > 0 && this.has("ENABLE")) yield* this.command(["ENABLE", ...wanted]);
+      return this.enabled;
+    },
+  );
 
   /** RFC 2971: tells the server who we are; returns who it is. */
-  async id(fields: Record<string, string>): Promise<Record<string, string> | null> {
-    const list = Object.entries(fields).flatMap(([key, value]) => [quote(key), quote(value)]);
-    const { untagged } = await this.command(["ID", `(${list.join(" ")})`]);
-    const items = tokenList(untagged.find((r) => r.type === "ID")?.args[0]);
-    if (items.length === 0) return null;
-    const server: Record<string, string> = {};
-    for (let i = 0; i + 1 < items.length; i += 2) {
-      server[tokenText(items[i]) ?? ""] = tokenText(items[i + 1]) ?? "";
-    }
-    return server;
-  }
+  readonly id = Effect.fnUntraced(
+    { self: this },
+    function* (
+      fields: Record<string, string>,
+    ): Effect.fn.Return<Record<string, string> | null, ImapError> {
+      const list = Object.entries(fields).flatMap(([key, value]) => [quote(key), quote(value)]);
+      const { untagged } = yield* this.command(["ID", `(${list.join(" ")})`]);
+      const items = tokenList(untagged.find((r) => r.type === "ID")?.args[0]);
+      if (items.length === 0) return null;
+      const server: Record<string, string> = {};
+      for (let i = 0; i + 1 < items.length; i += 2) {
+        server[tokenText(items[i]) ?? ""] = tokenText(items[i + 1]) ?? "";
+      }
+      return server;
+    },
+  );
 
-  async noop(): Promise<void> {
-    await this.command(["NOOP"]);
-  }
+  readonly noop = Effect.fnUntraced({ self: this }, function* (): Effect.fn.Return<
+    void,
+    ImapError
+  > {
+    yield* this.command(["NOOP"]);
+  });
 
   get supportsNamespaces() {
     return this.has("NAMESPACE") || this.has("IMAP4REV2");
   }
 
-  async sharedFolders(): Promise<ImapFolder[]> {
+  readonly sharedFolders = Effect.fnUntraced({ self: this }, function* (): Effect.fn.Return<
+    ImapFolder[],
+    ImapError
+  > {
     if (!this.supportsNamespaces) return [];
-    const { untagged } = await this.command(["NAMESPACE"]);
+    const { untagged } = yield* this.command(["NAMESPACE"]);
     const namespaces = untagged.find((r) => r.type === "NAMESPACE")?.args ?? [];
     const prefixes = new Set(
       namespaces
@@ -349,17 +363,20 @@ export class ImapClient {
     );
     const folders = new Map<string, ImapFolder>();
     for (const prefix of prefixes) {
-      for (const folder of await this.list(prefix + "*")) {
+      for (const folder of yield* this.list(prefix + "*")) {
         if (folder.selectable && folder.path.startsWith(prefix) && folder.path !== "INBOX")
           folders.set(folder.path, folder);
       }
     }
     return [...folders.values()];
-  }
+  });
 
-  async list(pattern = "*"): Promise<ImapFolder[]> {
+  readonly list = Effect.fnUntraced({ self: this }, function* (pattern = "*"): Effect.fn.Return<
+    ImapFolder[],
+    ImapError
+  > {
     const extended = this.has("SPECIAL-USE") && this.has("LIST-EXTENDED");
-    const { untagged } = await this.command([
+    const { untagged } = yield* this.command([
       "LIST",
       '""',
       this.mailboxName(pattern),
@@ -382,12 +399,15 @@ export class ImapClient {
           selectable: !lower.has("\\noselect") && !lower.has("\\nonexistent"),
         };
       });
-  }
+  });
 
-  async status(path: string): Promise<MailboxStatus> {
+  readonly status = Effect.fnUntraced({ self: this }, function* (path: string): Effect.fn.Return<
+    MailboxStatus,
+    ImapError
+  > {
     const items = ["MESSAGES", "UIDNEXT", "UIDVALIDITY", "UNSEEN"];
     if (this.has("CONDSTORE")) items.push("HIGHESTMODSEQ");
-    const { untagged } = await this.command([
+    const { untagged } = yield* this.command([
       "STATUS",
       this.mailboxName(path),
       `(${items.join(" ")})`,
@@ -410,80 +430,89 @@ export class ImapClient {
       else if (key === "HIGHESTMODSEQ") status.highestModseq = toBigInt(value) ?? null;
     }
     return status;
-  }
+  });
 
-  async select(
-    path: string,
-    options: { readOnly?: boolean; qresync?: { uidValidity: number; modseq: bigint } } = {},
-  ): Promise<SelectedMailbox> {
-    const params: string[] = [];
-    if (options.qresync && this.enabled.has("QRESYNC")) {
-      params.push(`(QRESYNC (${options.qresync.uidValidity} ${options.qresync.modseq}))`);
-    } else if (this.has("CONDSTORE")) {
-      params.push("(CONDSTORE)");
-    }
-    this.mailbox = null;
-    const { tagged, untagged } = await this.command([
-      options.readOnly ? "EXAMINE" : "SELECT",
-      this.mailboxName(path),
-      ...params,
-    ]);
-    const mailbox: SelectedMailbox = {
-      path,
-      readOnly: tagged.code?.name === "READ-ONLY" || !!options.readOnly,
-      exists: 0,
-      uidValidity: 0,
-      uidNext: null,
-      highestModseq: null,
-      flags: [],
-      permanentFlags: [],
-      vanished: [],
-      changed: [],
-    };
-    for (const response of untagged) {
-      if (response.type === "EXISTS") mailbox.exists = response.number ?? 0;
-      else if (response.type === "FLAGS") mailbox.flags = texts(response.args[0]);
-      else if (response.type === "VANISHED") {
-        for (const range of vanishedRanges(response)) mailbox.vanished.push(range);
-      } else if (response.type === "FETCH") mailbox.changed.push(parseFetch(response));
-      const code = response.code;
-      if (!code) continue;
-      if (code.name === "UIDVALIDITY") mailbox.uidValidity = tokenNumber(code.args[0]) ?? 0;
-      else if (code.name === "UIDNEXT") mailbox.uidNext = tokenNumber(code.args[0]);
-      else if (code.name === "HIGHESTMODSEQ")
-        mailbox.highestModseq = toBigInt(code.args[0]) ?? null;
-      else if (code.name === "PERMANENTFLAGS") mailbox.permanentFlags = texts(code.args[0]);
-    }
-    this.mailbox = mailbox;
-    return mailbox;
-  }
+  readonly select = Effect.fnUntraced(
+    { self: this },
+    function* (
+      path: string,
+      options: { readOnly?: boolean; qresync?: { uidValidity: number; modseq: bigint } } = {},
+    ): Effect.fn.Return<SelectedMailbox, ImapError> {
+      const params: string[] = [];
+      if (options.qresync && this.enabled.has("QRESYNC")) {
+        params.push(`(QRESYNC (${options.qresync.uidValidity} ${options.qresync.modseq}))`);
+      } else if (this.has("CONDSTORE")) {
+        params.push("(CONDSTORE)");
+      }
+      this.mailbox = null;
+      const { tagged, untagged } = yield* this.command([
+        options.readOnly ? "EXAMINE" : "SELECT",
+        this.mailboxName(path),
+        ...params,
+      ]);
+      const mailbox: SelectedMailbox = {
+        path,
+        readOnly: tagged.code?.name === "READ-ONLY" || !!options.readOnly,
+        exists: 0,
+        uidValidity: 0,
+        uidNext: null,
+        highestModseq: null,
+        flags: [],
+        permanentFlags: [],
+        vanished: [],
+        changed: [],
+      };
+      for (const response of untagged) {
+        if (response.type === "EXISTS") mailbox.exists = response.number ?? 0;
+        else if (response.type === "FLAGS") mailbox.flags = texts(response.args[0]);
+        else if (response.type === "VANISHED") {
+          for (const range of vanishedRanges(response)) mailbox.vanished.push(range);
+        } else if (response.type === "FETCH") mailbox.changed.push(parseFetch(response));
+        const code = response.code;
+        if (!code) continue;
+        if (code.name === "UIDVALIDITY") mailbox.uidValidity = tokenNumber(code.args[0]) ?? 0;
+        else if (code.name === "UIDNEXT") mailbox.uidNext = tokenNumber(code.args[0]);
+        else if (code.name === "HIGHESTMODSEQ")
+          mailbox.highestModseq = toBigInt(code.args[0]) ?? null;
+        else if (code.name === "PERMANENTFLAGS") mailbox.permanentFlags = texts(code.args[0]);
+      }
+      this.mailbox = mailbox;
+      return mailbox;
+    },
+  );
 
-  async fetch(
-    uids: readonly number[] | string,
-    query: FetchQuery,
-    options: { changedSince?: bigint } = {},
-  ): Promise<FetchedMessage[]> {
-    return (await this.fetchChanges(uids, query, options.changedSince)).messages;
-  }
+  readonly fetch = Effect.fnUntraced(
+    { self: this },
+    function* (
+      uids: readonly number[] | string,
+      query: FetchQuery,
+      options: { changedSince?: bigint } = {},
+    ): Effect.fn.Return<FetchedMessage[], ImapError> {
+      return (yield* this.fetchChanges(uids, query, options.changedSince)).messages;
+    },
+  );
 
-  async fetchChanges(
-    uids: readonly number[] | string,
-    query: FetchQuery,
-    changedSince?: bigint,
-  ): Promise<{ messages: FetchedMessage[]; vanished: UidRange[] }> {
-    const set = uidSet(uids);
-    if (!set) return { messages: [], vanished: [] };
-    const { untagged } = await this.command([
-      "UID FETCH",
-      set,
-      `(${this.fetchItems(query).join(" ")})`,
-      ...this.changedSinceModifier(changedSince),
-    ]);
-    return {
-      messages: mergeSplitMessages(untagged.filter((r) => r.type === "FETCH").map(parseFetch)),
-      vanished: untagged.filter((r) => r.type === "VANISHED").flatMap(vanishedRanges),
-    };
-  }
+  readonly fetchChanges = Effect.fnUntraced(
+    { self: this },
+    function* (
+      uids: readonly number[] | string,
+      query: FetchQuery,
+      changedSince?: bigint,
+    ): Effect.fn.Return<{ messages: FetchedMessage[]; vanished: UidRange[] }, ImapError> {
+      const set = uidSet(uids);
+      if (!set) return { messages: [], vanished: [] };
+      const { untagged } = yield* this.command([
+        "UID FETCH",
+        set,
+        `(${this.fetchItems(query).join(" ")})`,
+        ...this.changedSinceModifier(changedSince),
+      ]);
+      return {
+        messages: mergeSplitMessages(untagged.filter((r) => r.type === "FETCH").map(parseFetch)),
+        vanished: untagged.filter((r) => r.type === "VANISHED").flatMap(vanishedRanges),
+      };
+    },
+  );
 
   private fetchItems(query: FetchQuery): string[] {
     const { headers } = query;
@@ -509,19 +538,21 @@ export class ImapClient {
     return [`(CHANGEDSINCE ${modseq}${vanished})`];
   }
 
-  async search(criteria: SearchCriteria | string): Promise<number[]> {
-    const parts = typeof criteria === "string" ? [criteria] : this.searchKeys(criteria);
-    const needsCharset =
-      !this.enabled.has("UTF8=ACCEPT") && parts.some((part) => part instanceof Uint8Array);
-    const { untagged } = await this.command([
-      "UID SEARCH",
-      ...(needsCharset ? ["CHARSET UTF-8"] : []),
-      ...parts,
-    ]);
-    const uids = untagged
-      .filter((r) => r.type === "SEARCH")
-      .flatMap((r) => r.args.map(tokenNumber).filter((uid): uid is number => uid !== null));
-    return uids.sort((a, b) => a - b);
+  search(criteria: SearchCriteria | string): Effect.Effect<number[], ImapError> {
+    return Effect.gen({ self: this }, function* () {
+      const parts = typeof criteria === "string" ? [criteria] : this.searchKeys(criteria);
+      const needsCharset =
+        !this.enabled.has("UTF8=ACCEPT") && parts.some((part) => part instanceof Uint8Array);
+      const { untagged } = yield* this.command([
+        "UID SEARCH",
+        ...(needsCharset ? ["CHARSET UTF-8"] : []),
+        ...parts,
+      ]);
+      const uids = untagged
+        .filter((r) => r.type === "SEARCH")
+        .flatMap((r) => r.args.map(tokenNumber).filter((uid): uid is number => uid !== null));
+      return uids.sort((a, b) => a - b);
+    });
   }
 
   private searchKeys(criteria: SearchCriteria): Part[] {
@@ -543,88 +574,123 @@ export class ImapClient {
   }
 
   /** Adds, removes or replaces flags (silently: the server doesn't echo them back). */
-  async store(
-    uids: readonly number[] | string,
-    change: { add?: string[]; remove?: string[]; set?: string[] },
-    options: { unchangedSince?: bigint } = {},
-  ): Promise<void> {
-    const set = uidSet(uids);
-    if (!set) return;
-    const unchanged =
-      options.unchangedSince !== undefined ? [`(UNCHANGEDSINCE ${options.unchangedSince})`] : [];
-    const run = (op: string, flags: string[]) =>
-      this.command(["UID STORE", set, ...unchanged, `${op}FLAGS.SILENT`, `(${flags.join(" ")})`]);
-    if (change.set) await run("", change.set);
-    if (change.add?.length) await run("+", change.add);
-    if (change.remove?.length) await run("-", change.remove);
-  }
+  readonly store = Effect.fnUntraced(
+    { self: this },
+    function* (
+      uids: readonly number[] | string,
+      change: { add?: string[]; remove?: string[]; set?: string[] },
+      options: { unchangedSince?: bigint } = {},
+    ): Effect.fn.Return<void, ImapError> {
+      const set = uidSet(uids);
+      if (!set) return;
+      const unchanged =
+        options.unchangedSince !== undefined ? [`(UNCHANGEDSINCE ${options.unchangedSince})`] : [];
+      const run = (op: string, flags: string[]) =>
+        this.command(["UID STORE", set, ...unchanged, `${op}FLAGS.SILENT`, `(${flags.join(" ")})`]);
+      if (change.set) yield* run("", change.set);
+      if (change.add?.length) yield* run("+", change.add);
+      if (change.remove?.length) yield* run("-", change.remove);
+    },
+  );
 
-  async copy(uids: readonly number[] | string, destination: string): Promise<CopyResult | null> {
-    const set = uidSet(uids);
-    if (!set) return null;
-    return copyUid(
-      await this.command(["UID COPY", set, this.mailboxName(destination)]),
-      sentCount(uids),
-    );
-  }
-
-  async move(uids: readonly number[] | string, destination: string): Promise<CopyResult | null> {
-    const set = uidSet(uids);
-    if (!set) return null;
-    if (this.has("MOVE")) {
+  readonly copy = Effect.fnUntraced(
+    { self: this },
+    function* (
+      uids: readonly number[] | string,
+      destination: string,
+    ): Effect.fn.Return<CopyResult | null, ImapError> {
+      const set = uidSet(uids);
+      if (!set) return null;
       return copyUid(
-        await this.command(["UID MOVE", set, this.mailboxName(destination)]),
+        yield* this.command(["UID COPY", set, this.mailboxName(destination)]),
         sentCount(uids),
       );
-    }
-    const copied = await this.copy(uids, destination);
-    await this.store(set, { add: ["\\Deleted"] });
-    await this.expunge(set);
-    return copied;
-  }
+    },
+  );
+
+  readonly move = Effect.fnUntraced(
+    { self: this },
+    function* (
+      uids: readonly number[] | string,
+      destination: string,
+    ): Effect.fn.Return<CopyResult | null, ImapError> {
+      const set = uidSet(uids);
+      if (!set) return null;
+      if (this.has("MOVE")) {
+        return copyUid(
+          yield* this.command(["UID MOVE", set, this.mailboxName(destination)]),
+          sentCount(uids),
+        );
+      }
+      const copied = yield* this.copy(uids, destination);
+      yield* this.store(set, { add: ["\\Deleted"] });
+      yield* this.expunge(set);
+      return copied;
+    },
+  );
 
   /**
    * Removes \Deleted messages: only `uids` with UIDPLUS; without it, every
    * \Deleted message in the folder (IMAP has no narrower way).
    */
-  async expunge(uids?: readonly number[] | string): Promise<void> {
-    const set = uids === undefined ? "" : uidSet(uids);
-    if (uids !== undefined && !set) return;
-    if (set && this.has("UIDPLUS")) await this.command(["UID EXPUNGE", set]);
-    else await this.command(["EXPUNGE"]);
-  }
+  readonly expunge = Effect.fnUntraced(
+    { self: this },
+    function* (uids?: readonly number[] | string): Effect.fn.Return<void, ImapError> {
+      const set = uids === undefined ? "" : uidSet(uids);
+      if (uids !== undefined && !set) return;
+      if (set && this.has("UIDPLUS")) yield* this.command(["UID EXPUNGE", set]);
+      else yield* this.command(["EXPUNGE"]);
+    },
+  );
 
-  async append(
-    path: string,
-    message: Uint8Array | string,
-    options: { flags?: string[]; date?: Date } = {},
-  ): Promise<{ uidValidity: number; uid: number } | null> {
-    const { tagged } = await this.command([
-      "APPEND",
-      this.mailboxName(path),
-      ...(options.flags ? [`(${options.flags.join(" ")})`] : []),
-      ...(options.date ? [quote(formatInternalDate(options.date))] : []),
-      typeof message === "string" ? utf8Encode(message) : message,
-    ]);
-    if (tagged.code?.name !== "APPENDUID") return null;
-    const uidValidity = tokenNumber(tagged.code.args[0]);
-    const uid = tokenNumber(tagged.code.args[1]);
-    return uidValidity !== null && uid !== null ? { uidValidity, uid } : null;
-  }
+  readonly append = Effect.fnUntraced(
+    { self: this },
+    function* (
+      path: string,
+      message: Uint8Array | string,
+      options: { flags?: string[]; date?: Date } = {},
+    ): Effect.fn.Return<{ uidValidity: number; uid: number } | null, ImapError> {
+      const { tagged } = yield* this.command([
+        "APPEND",
+        this.mailboxName(path),
+        ...(options.flags ? [`(${options.flags.join(" ")})`] : []),
+        ...(options.date ? [quote(formatInternalDate(options.date))] : []),
+        typeof message === "string" ? utf8Encode(message) : message,
+      ]);
+      if (tagged.code?.name !== "APPENDUID") return null;
+      const uidValidity = tokenNumber(tagged.code.args[0]);
+      const uid = tokenNumber(tagged.code.args[1]);
+      return uidValidity !== null && uid !== null ? { uidValidity, uid } : null;
+    },
+  );
 
-  async createMailbox(path: string, options: { specialUse?: SpecialUse } = {}): Promise<void> {
-    const use =
-      options.specialUse && this.has("CREATE-SPECIAL-USE") ? [`(USE (${options.specialUse}))`] : [];
-    await this.command(["CREATE", this.mailboxName(path), ...use]);
-  }
+  readonly createMailbox = Effect.fnUntraced(
+    { self: this },
+    function* (
+      path: string,
+      options: { specialUse?: SpecialUse } = {},
+    ): Effect.fn.Return<void, ImapError> {
+      const use =
+        options.specialUse && this.has("CREATE-SPECIAL-USE")
+          ? [`(USE (${options.specialUse}))`]
+          : [];
+      yield* this.command(["CREATE", this.mailboxName(path), ...use]);
+    },
+  );
 
-  async renameMailbox(from: string, to: string): Promise<void> {
-    await this.command(["RENAME", this.mailboxName(from), this.mailboxName(to)]);
-  }
+  readonly renameMailbox = Effect.fnUntraced(
+    { self: this },
+    function* (from: string, to: string): Effect.fn.Return<void, ImapError> {
+      yield* this.command(["RENAME", this.mailboxName(from), this.mailboxName(to)]);
+    },
+  );
 
-  async deleteMailbox(path: string): Promise<void> {
-    await this.command(["DELETE", this.mailboxName(path)]);
-  }
+  readonly deleteMailbox = Effect.fnUntraced(
+    { self: this },
+    function* (path: string): Effect.fn.Return<void, ImapError> {
+      yield* this.command(["DELETE", this.mailboxName(path)]);
+    },
+  );
 
   /**
    * IDLE (RFC 2177): reports new mail, expunges and flag changes in the
@@ -632,55 +698,61 @@ export class ImapClient {
    * commands wait until it stops; servers drop IDLE after about 30 minutes,
    * so re-IDLE sooner.
    */
-  async idle(onUpdate: (update: ImapUpdate) => void): Promise<IdleSession> {
-    if (!this.has("IDLE"))
-      throw new ImapError(`${this.options.host} doesn't support IDLE.`, "protocol");
-    let stopping = false;
-    let started!: () => void;
-    const idling = new Promise<void>((resolve) => (started = resolve));
-    const done = this.enqueue(async () => {
-      const tag = this.nextTag();
-      await this.write(`${tag} IDLE\r\n`);
-      this.listener = onUpdate;
-      try {
-        for (;;) {
-          const response = await this.readResponse(stopping ? this.timeoutMs : null);
-          if (response.tag === "+") started();
-          else if (response.tag === "*") this.untagged(response);
-          else if (response.tag === tag) {
-            if (response.type !== "OK") throw failure("IDLE", response, "server");
-            return;
+  readonly idle = Effect.fnUntraced(
+    { self: this },
+    function* (
+      onUpdate: (update: ImapUpdate) => void,
+    ): Effect.fn.Return<IdleSession, ImapError, Scope.Scope> {
+      if (!this.has("IDLE"))
+        return yield* Effect.fail(
+          new ImapError(`${this.options.host} doesn't support IDLE.`, "protocol"),
+        );
+      let stopping = false;
+      const started = yield* Deferred.make<void>();
+      const listen = Effect.gen({ self: this }, function* () {
+        const tag = this.nextTag();
+        yield* this.write(`${tag} IDLE\r\n`);
+        this.listener = onUpdate;
+        try {
+          for (;;) {
+            const response = yield* this.readResponse(stopping ? this.timeoutMs : null);
+            if (response.tag === "+") yield* Deferred.succeed(started, undefined);
+            else if (response.tag === "*") this.untagged(response);
+            else if (response.tag === tag) {
+              if (response.type !== "OK")
+                return yield* Effect.fail(failure("IDLE", response, "server"));
+              return;
+            }
           }
+        } finally {
+          this.listener = null;
         }
-      } finally {
-        this.listener = null;
-      }
-    });
-    await Promise.race([idling, done]);
-    return {
-      done,
-      stop: async () => {
+      });
+      const fiber = yield* Effect.forkScoped(this.enqueue(listen));
+      const done = Fiber.join(fiber);
+      yield* Effect.raceFirst(Deferred.await(started), done);
+      const stop = Effect.gen({ self: this }, function* () {
         if (!stopping && !this.closed) {
           stopping = true;
-          // The read already waiting has no timeout; give up on the server after this one.
-          const timer = setTimeout(() => this.close(), this.timeoutMs);
-          void done.finally(() => clearTimeout(timer)).catch(() => {});
-          await this.write("DONE\r\n").catch(() => {});
+          yield* Effect.ignore(this.write("DONE\r\n"));
         }
-        await done.catch(() => {});
-      },
-    };
-  }
+        yield* Effect.ignore(done);
+      }).pipe(
+        Effect.timeoutOrElse({ duration: this.timeoutMs, orElse: () => Fiber.interrupt(fiber) }),
+      );
+      return { done, stop: () => stop };
+    },
+  );
 
-  async logout(): Promise<void> {
-    if (this.closed) return;
-    try {
-      await this.command(["LOGOUT"]);
-    } catch {
-      // Closing anyway.
-    } finally {
-      this.close();
-    }
+  logout() {
+    return Effect.suspend(() =>
+      this.closed
+        ? Effect.void
+        : this.command(["LOGOUT"]).pipe(
+            Effect.ignore,
+            Effect.ensuring(Effect.sync(() => this.close())),
+          ),
+    );
   }
 
   close(): void {
@@ -690,58 +762,65 @@ export class ImapClient {
   }
 
   /** Any command, for what the methods above don't cover. Bytes are sent as literals. */
-  command(parts: Part[], options: CommandOptions = {}): Promise<CommandResult> {
-    return this.enqueue(() => this.execute(parts, options));
+  command(parts: Part[], options: CommandOptions = {}) {
+    return this.enqueue(this.execute(parts, options));
   }
 
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(task, task);
-    this.queue = run.catch(() => {});
-    return run;
+  private enqueue<T>(task: Effect.Effect<T, ImapError>) {
+    return this.queue.withPermit(
+      task.pipe(Effect.onInterrupt(() => Effect.sync(() => this.close()))),
+    );
   }
 
   private nextTag(): string {
     return `A${++this.tags}`;
   }
 
-  private async execute(parts: Part[], options: CommandOptions): Promise<CommandResult> {
-    if (this.closed)
-      throw new ImapError(`The connection to ${this.options.host} is closed.`, "network");
-    const name = typeof parts[0] === "string" ? parts[0] : "Command";
-    const tag = this.nextTag();
-    const untagged: ImapResponse[] = [];
-    let line = tag;
-    for (const part of parts) {
-      if (typeof part === "string") {
-        line += ` ${part}`;
-        continue;
+  private readonly execute = Effect.fnUntraced(
+    { self: this },
+    function* (parts: Part[], options: CommandOptions): Effect.fn.Return<CommandResult, ImapError> {
+      if (this.closed)
+        return yield* Effect.fail(
+          new ImapError(`The connection to ${this.options.host} is closed.`, "network"),
+        );
+      const name = typeof parts[0] === "string" ? parts[0] : "Command";
+      const tag = this.nextTag();
+      const untagged: ImapResponse[] = [];
+      let line = tag;
+      for (const part of parts) {
+        if (typeof part === "string") {
+          line += ` ${part}`;
+          continue;
+        }
+        // LITERAL+ sends right away; otherwise wait for the server's "+".
+        const plus = this.has("LITERAL+") || (this.has("LITERAL-") && part.length <= 4096);
+        yield* this.write(`${line} {${part.length}${plus ? "+" : ""}}\r\n`);
+        line = "";
+        if (!plus) {
+          const response = yield* this.untilTagged(tag, untagged, true);
+          if (response.tag !== "+" && name === "APPEND" && refusesSize(response))
+            return yield* Effect.fail(this.tooLarge(response));
+          if (response.tag !== "+")
+            return yield* Effect.fail(failure(name, response, options.failure ?? "server"));
+        }
+        yield* this.write(part);
       }
-      // LITERAL+ sends right away; otherwise wait for the server's "+".
-      const plus = this.has("LITERAL+") || (this.has("LITERAL-") && part.length <= 4096);
-      await this.write(`${line} {${part.length}${plus ? "+" : ""}}\r\n`);
-      line = "";
-      if (!plus) {
-        const response = await this.untilTagged(tag, untagged, true);
-        if (response.tag !== "+" && name === "APPEND" && refusesSize(response))
-          throw this.tooLarge(response);
-        if (response.tag !== "+") throw failure(name, response, options.failure ?? "server");
-      }
-      await this.write(part);
-    }
-    await this.write(`${line}\r\n`);
+      yield* this.write(`${line}\r\n`);
 
-    for (;;) {
-      const response = await this.untilTagged(tag, untagged, !!options.onContinue);
-      if (response.tag === "+") {
-        await this.write(`${options.onContinue!(response.text)}\r\n`);
-        continue;
+      for (;;) {
+        const response = yield* this.untilTagged(tag, untagged, !!options.onContinue);
+        if (response.tag === "+") {
+          yield* this.write(`${options.onContinue!(response.text)}\r\n`);
+          continue;
+        }
+        this.applyCode(response);
+        if (response.type === "OK") return { tagged: response, untagged };
+        if (name === "APPEND" && response.code?.name === "TOOBIG")
+          return yield* Effect.fail(this.tooLarge(response));
+        return yield* Effect.fail(failure(name, response, options.failure ?? "server"));
       }
-      this.applyCode(response);
-      if (response.type === "OK") return { tagged: response, untagged };
-      if (name === "APPEND" && response.code?.name === "TOOBIG") throw this.tooLarge(response);
-      throw failure(name, response, options.failure ?? "server");
-    }
-  }
+    },
+  );
 
   private tooLarge(response: ImapResponse): ImapError {
     return new ImapError(`The message is larger than ${this.options.host} accepts.`, "tooLarge", {
@@ -751,62 +830,70 @@ export class ImapClient {
     });
   }
 
-  private async untilTagged(
-    tag: string,
-    untagged: ImapResponse[],
-    continuation: boolean,
-  ): Promise<ImapResponse> {
-    for (;;) {
-      const response = await this.readResponse(this.timeoutMs);
-      if (response.tag === "*") {
-        this.untagged(response);
-        untagged.push(response);
-      } else if (response.tag === tag || (continuation && response.tag === "+")) {
-        return response;
-      } else if (response.tag === "+") {
-        this.close();
-        throw new ImapError(`${this.options.host} asked for more than we had to send.`, "protocol");
+  private readonly untilTagged = Effect.fnUntraced(
+    { self: this },
+    function* (
+      tag: string,
+      untagged: ImapResponse[],
+      continuation: boolean,
+    ): Effect.fn.Return<ImapResponse, ImapError> {
+      for (;;) {
+        const response = yield* this.readResponse(this.timeoutMs);
+        if (response.tag === "*") {
+          this.untagged(response);
+          untagged.push(response);
+        } else if (response.tag === tag || (continuation && response.tag === "+")) {
+          return response;
+        } else if (response.tag === "+") {
+          this.close();
+          return yield* Effect.fail(
+            new ImapError(`${this.options.host} asked for more than we had to send.`, "protocol"),
+          );
+        }
       }
-    }
-  }
+    },
+  );
 
-  private async readResponse(timeoutMs: number | null): Promise<ImapResponse> {
-    for (;;) {
-      let response: ImapResponse | null;
-      try {
-        response = this.reader.next();
-      } catch (err) {
-        this.close();
-        throw new ImapError(errorText(err), "protocol", { cause: err });
+  private readonly readResponse = Effect.fnUntraced(
+    { self: this },
+    function* (timeoutMs: number | null): Effect.fn.Return<ImapResponse, ImapError> {
+      for (;;) {
+        let response: ImapResponse | null;
+        try {
+          response = this.reader.next();
+        } catch (err) {
+          this.close();
+          return yield* Effect.fail(new ImapError(errorText(err), "protocol", { cause: err }));
+        }
+        if (response) return response;
+        const chunk = yield* readChunk(this.stream, timeoutMs, this.options.host).pipe(
+          Effect.mapError(asImapError),
+          Effect.tapError(() => Effect.sync(() => this.close())),
+        );
+        if (!chunk) {
+          this.close();
+          const reason = this.bye ? `: ${this.bye}` : ".";
+          return yield* Effect.fail(
+            new ImapError(`${this.options.host} closed the connection${reason}`, "network", {
+              status: this.bye ? "BYE" : undefined,
+              serverText: this.bye ?? undefined,
+            }),
+          );
+        }
+        this.reader.push(chunk);
       }
-      if (response) return response;
-      let chunk: Uint8Array | null;
-      try {
-        chunk = await readChunk(this.stream, timeoutMs, this.options.host);
-      } catch (err) {
-        this.close();
-        throw asImapError(err);
-      }
-      if (!chunk) {
-        this.close();
-        const reason = this.bye ? `: ${this.bye}` : ".";
-        throw new ImapError(`${this.options.host} closed the connection${reason}`, "network", {
-          status: this.bye ? "BYE" : undefined,
-          serverText: this.bye ?? undefined,
-        });
-      }
-      this.reader.push(chunk);
-    }
-  }
+    },
+  );
 
-  private async write(data: string | Uint8Array): Promise<void> {
-    try {
-      await writeBytes(this.stream, data, this.options.host);
-    } catch (err) {
-      this.close();
-      throw asImapError(err);
-    }
-  }
+  private readonly write = Effect.fnUntraced(
+    { self: this },
+    function* (data: string | Uint8Array): Effect.fn.Return<void, ImapError> {
+      yield* writeBytes(this.stream, data, this.options.host).pipe(
+        Effect.mapError(asImapError),
+        Effect.tapError(() => Effect.sync(() => this.close())),
+      );
+    },
+  );
 
   private untagged(response: ImapResponse): void {
     this.applyCode(response);
@@ -945,4 +1032,44 @@ const searchDate = (date: Date): string =>
 
 function definedOnly<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+export { ImapClient as ScopedImapClient };
+type RelayClient = Awaited<ReturnType<typeof connectImap>>;
+export type { RelayClient as ImapClient };
+export function connectImap(options: ImapOptions, signal?: AbortSignal) {
+  const scope = Scope.makeUnsafe();
+  const release = Scope.close(scope, Exit.void);
+  return Effect.runPromise(
+    unlessAborted(openImap(options), signal).pipe(
+      Scope.provide(scope),
+      Effect.onError(() => release),
+      Effect.map((client) => ({
+        capabilities: client.capabilities,
+        status: (path: string) => Effect.runPromise(client.status(path)),
+        idle: (onUpdate: (update: ImapUpdate) => void) =>
+          Effect.runPromise(
+            client.idle(onUpdate).pipe(
+              Scope.provide(scope),
+              Effect.map((session) => ({
+                done: Effect.runPromise(session.done),
+                stop: () => Effect.runPromise(session.stop()),
+              })),
+            ),
+          ),
+        list: () => Effect.runPromise(client.list()),
+        select: (...args: Parameters<ImapClient["select"]>) =>
+          Effect.runPromise(client.select(...args)),
+        search: (...args: Parameters<ImapClient["search"]>) =>
+          Effect.runPromise(client.search(...args)),
+        fetch: (...args: Parameters<ImapClient["fetch"]>) =>
+          Effect.runPromise(client.fetch(...args)),
+        close: () => {
+          client.close();
+          Effect.runFork(release);
+        },
+        logout: () => Effect.runPromise(client.logout().pipe(Effect.ensuring(release))),
+      })),
+    ),
+  );
 }

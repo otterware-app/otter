@@ -1,6 +1,7 @@
+import { parseMessage } from "../../protocols/mime.ts";
+import * as Effect from "effect/Effect";
 import { utf8Encode } from "@otter/shared/bytes";
 import {
-  parseMessage,
   type BodyStructure,
   type FetchedMessage,
   type FetchQuery,
@@ -122,7 +123,10 @@ function htmlText(html: string): string {
     .replace(/&amp;/g, "&");
 }
 
-async function snippetFromStart(structure: BodyStructure | undefined, start: Uint8Array) {
+const snippetFromStart = Effect.fnUntraced(function* (
+  structure: BodyStructure | undefined,
+  start: Uint8Array,
+) {
   if (!structure || start.length === 0) return "";
   const params = Object.entries(structure.parameters)
     .map(([key, value]) => `; ${key}="${value.replace(/["\\\r\n]/g, "")}"`)
@@ -133,18 +137,17 @@ async function snippetFromStart(structure: BodyStructure | undefined, start: Uin
   const source = new Uint8Array(header.length + start.length);
   source.set(header);
   source.set(start, header.length);
-  try {
-    return snippetOf(await parseMessage(source));
-  } catch {
-    return "";
-  }
-}
+  return yield* parseMessage(source).pipe(
+    Effect.map(snippetOf),
+    Effect.orElseSucceed(() => ""),
+  );
+});
 
-export async function toSummary(
+export const toSummary = Effect.fnUntraced(function* (
   folder: Folder,
   uidValidity: number,
   message: FetchedMessage,
-): Promise<MessageSummary> {
+): Effect.fn.Return<MessageSummary, Error> {
   const envelope = message.envelope;
   const id = messageId(uidValidity, message.uid, folder.path);
   const labelIds = labelsFor(folder, message.flags ?? []);
@@ -160,7 +163,7 @@ export async function toSummary(
     to: formatAddresses(envelope?.to ?? []),
     cc: formatAddresses(envelope?.cc ?? []) || undefined,
     subject: envelope?.subject ?? "",
-    snippet: await snippetFromStart(message.bodyStructure, message.textStart ?? new Uint8Array()),
+    snippet: yield* snippetFromStart(message.bodyStructure, message.textStart ?? new Uint8Array()),
     date: (message.internalDate ?? envelope?.date)?.getTime() ?? 0,
     unread: labelIds.includes("UNREAD"),
     starred: labelIds.includes("STARRED"),
@@ -170,17 +173,17 @@ export async function toSummary(
     referencesHeader: references || undefined,
     deliveredTo: deliveryAddressesOf(message.headers),
   };
-}
+});
 
 export const DETAIL_QUERY: FetchQuery = { ...SUMMARY_QUERY, textStart: undefined, source: true };
 
-export async function toDetail(
+export const toDetail = Effect.fnUntraced(function* (
   folder: Folder,
   uidValidity: number,
   message: FetchedMessage,
-): Promise<MessageDetail> {
-  const summary = await toSummary(folder, uidValidity, message);
-  const parsed = await parseMessage(message.source ?? new Uint8Array());
+): Effect.fn.Return<MessageDetail, Error> {
+  const summary = yield* toSummary(folder, uidValidity, message);
+  const parsed = yield* parseMessage(message.source ?? new Uint8Array());
   const attachments = parsed.attachments.map((a, i) => ({
     id: String(i),
     filename: attachmentName(a, i),
@@ -198,4 +201,4 @@ export async function toDetail(
     hasAttachments: attachments.length > 0,
     attachments,
   };
-}
+});

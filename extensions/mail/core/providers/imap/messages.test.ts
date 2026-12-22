@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import { utf8Encode } from "@otter/shared/bytes";
@@ -64,7 +65,7 @@ describe("toSummary", () => {
       ["Original-Recipient: rfc822;me@riverbank.example"],
       `NIL "Hi" NIL NIL NIL ${to} ${cc} NIL NIL "<x@mail.example>"`,
     );
-    const summary = await toSummary(inbox, 1, message);
+    const summary = await Effect.runPromise(toSummary(inbox, 1, message));
     expect(summary.to).toBe("Mail <mail@riverbank.example>");
     expect(summary.cc).toBe("Sam Lee <sam@mail.example>, Ana <ana@mail.example>");
     expect(summary.deliveredTo).toEqual(["me@riverbank.example"]);

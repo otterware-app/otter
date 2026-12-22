@@ -1,45 +1,59 @@
+import { CurrentLane } from "@otter/runtime/connections/requests";
 import * as Effect from "effect/Effect";
 import { stopMailActivity } from "../../activity.ts";
-import { gate } from "@otter/runtime/testing";
+import { gate, answering } from "@otter/runtime/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { resetImapConnection } from "./index.ts";
 import { foldersOf } from "./folders.ts";
-import type { ImapClient } from "../../protocols/index.ts";
+import { ImapError, type ScopedImapClient as ImapClient } from "../../protocols/imap/client.ts";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { closeImap, closeImapConnections, suspendImap, tier, withImap } from "./connection.ts";
+import { closeImap, closeImapConnections, suspendImap, tier, useImapClient } from "./connection.ts";
 
 const clients: { isOpen: boolean; close: () => void }[] = [];
 let nextConnect:
-  | ((
-      options: { signal?: AbortSignal },
-      signal?: AbortSignal,
-    ) => Promise<{
+  | (() => Promise<{
       isOpen: boolean;
-      enable: (exts: string[], signal?: AbortSignal) => Promise<void>;
-      logout: () => Promise<void>;
       close: () => void;
+      enable: () => Promise<void>;
+      logout: () => Promise<void>;
     }>)
   | null = null;
 
-vi.mock("../../protocols/index.ts", async (actual) => ({
+const runCommand = <A>(
+  id: string,
+  command: (client: ImapClient) => Promise<A>,
+  options?: Parameters<typeof useImapClient>[2],
+) =>
+  Effect.runPromise(
+    useImapClient(id, answering(command), options).pipe(
+      Effect.provideService(CurrentLane, tier().get()),
+    ),
+  );
+
+vi.mock("../../protocols/imap/client.ts", async (actual) => ({
   ...(await actual<object>()),
-  connectImap: async (options: { signal?: AbortSignal }, signal?: AbortSignal) => {
-    if (nextConnect) {
-      const hook = nextConnect;
-      nextConnect = null;
-      return hook(options, signal);
-    }
-    const client = {
-      isOpen: true,
-      supportsNamespaces: false,
-      enable: async () => {},
-      logout: async () => client.close(),
-      close: () => void (client.isOpen = false),
-    };
-    clients.push(client);
-    return client;
-  },
+  openImap: () =>
+    Effect.acquireRelease(
+      Effect.gen(function* () {
+        if (nextConnect) {
+          const hook = nextConnect;
+          nextConnect = null;
+          const client = yield* Effect.promise(hook);
+          return { ...client, enable: answering(client.enable), logout: answering(client.logout) };
+        }
+        const client = {
+          isOpen: true,
+          supportsNamespaces: false,
+          enable: () => Effect.void,
+          logout: () => Effect.sync(() => client.close()),
+          close: () => void (client.isOpen = false),
+        };
+        clients.push(client);
+        return client;
+      }),
+      (client) => Effect.sync(() => client.close()),
+    ),
 }));
 vi.mock("@otter/runtime/connections/account-store", async (actual) => ({
   ...(await actual<object>()),
@@ -74,7 +88,7 @@ beforeEach(() => {
   } as unknown as Platform);
 });
 
-afterEach(() => closeImap(ME));
+afterEach(() => Effect.runPromise(closeImap(ME)));
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -89,9 +103,9 @@ describe("an IMAP account's command connection", () => {
       return { isOpen: true, close, logout: async () => {}, enable: async () => {} };
     };
     const command = vi.fn(async () => {});
-    const result = withImap(ME, command);
+    const result = runCommand(ME, command);
     await started.promise;
-    closeImap(ME);
+    Effect.runPromise(closeImap(ME));
     opened.resolve();
     await expect(result).rejects.toThrow();
     expect(command).not.toHaveBeenCalled();
@@ -101,14 +115,14 @@ describe("an IMAP account's command connection", () => {
   it("drops a queued background read without aborting the current write", async () => {
     const started = gate(),
       release = gate();
-    const writing = withImap(ME, async () => {
+    const writing = runCommand(ME, async () => {
       started.resolve();
       await release.promise;
     });
     await started.promise;
     const lane = vi.spyOn(tier(), "get").mockReturnValue("sync");
     const read = vi.fn(async () => {});
-    const waiting = withImap(ME, read);
+    const waiting = runCommand(ME, read);
     lane.mockRestore();
     const rejected = expect(waiting).rejects.toThrow();
     await stopMailActivity(ME);
@@ -124,7 +138,7 @@ describe("an IMAP account's command connection", () => {
   it("retires the socket after an accepted write and releases its resume listener", async () => {
     const started = gate(),
       release = gate();
-    const writing = withImap(ME, async () => {
+    const writing = runCommand(ME, async () => {
       started.resolve();
       await release.promise;
       return "committed";
@@ -136,7 +150,7 @@ describe("an IMAP account's command connection", () => {
     await expect(writing).resolves.toBe("committed");
     expect(clients[0]!.isOpen).toBe(false);
     expect(unsubscribe).toHaveBeenCalledOnce();
-    await withImap(ME, async () => {});
+    await runCommand(ME, async () => {});
     expect(clients[1]!.isOpen).toBe(true);
     suspendImap(ME);
     expect(clients[1]!.isOpen).toBe(false);
@@ -146,9 +160,9 @@ describe("an IMAP account's command connection", () => {
   it("stops queued commands and releases the host when the backend closes", async () => {
     const next = vi.fn(async () => {});
     let finish!: () => void;
-    const reading = withImap(ME, async () => new Promise<void>((done) => (finish = done)));
+    const reading = runCommand(ME, async () => new Promise<void>((done) => (finish = done)));
     await settle();
-    const waiting = withImap(ME, next);
+    const waiting = runCommand(ME, next);
     const rejected = expect(waiting).rejects.toThrow();
     closeImapConnections();
     await rejected;
@@ -157,7 +171,7 @@ describe("an IMAP account's command connection", () => {
     expect(next).not.toHaveBeenCalled();
     expect(clients[0]!.isOpen).toBe(false);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
-    await withImap(ME, next);
+    await runCommand(ME, next);
     expect(next).toHaveBeenCalledTimes(1);
     expect(clients).toHaveLength(2);
   });
@@ -166,13 +180,13 @@ describe("an IMAP account's command connection", () => {
     const started = gate(),
       release = gate();
     const order: string[] = [];
-    const command = withImap(ME, async () => {
+    const command = runCommand(ME, async () => {
       started.resolve();
       await release.promise;
       order.push("last cache update");
     });
     await started.promise;
-    const clearing = closeImap(ME).then(() => order.push("reset"));
+    const clearing = Effect.runPromise(closeImap(ME)).then(() => order.push("reset"));
     await settle();
     expect(order).toEqual([]);
     release.resolve();
@@ -183,14 +197,14 @@ describe("an IMAP account's command connection", () => {
   it("leaves a replacement host's folder list alone when an old connection finishes closing", async () => {
     const started = gate(),
       release = gate();
-    const command = withImap(ME, async () => {
+    const command = runCommand(ME, async () => {
       started.resolve();
       await release.promise;
     });
     await started.promise;
-    const clearing = resetImapConnection(ME);
+    const clearing = Effect.runPromise(resetImapConnection(ME));
     setPlatform({} as Platform);
-    const list = vi.fn(async () => []);
+    const list = vi.fn(() => Effect.succeed([]));
     const client = { list, has: () => false } as unknown as ImapClient;
     const current = await Effect.runPromise(foldersOf(ME, client));
     release.resolve();
@@ -203,12 +217,12 @@ describe("an IMAP account's command connection", () => {
   it("puts what the user opened first, when nothing tells sync from the user", async () => {
     const order: string[] = [];
     let finishFirst!: () => void;
-    const first = withImap(ME, () => new Promise<void>((done) => (finishFirst = done)));
+    const first = runCommand(ME, () => new Promise<void>((done) => (finishFirst = done)));
     await settle();
     const queued = ["sync 1", "sync 2"].map((name) =>
-      withImap(ME, async () => void order.push(name)),
+      runCommand(ME, async () => void order.push(name)),
     );
-    const opened = withImap(ME, async () => void order.push("opened"), {
+    const opened = runCommand(ME, async () => void order.push("opened"), {
       opened: { signal: new AbortController().signal, mark: () => {} },
     });
     finishFirst();
@@ -233,15 +247,15 @@ describe("an IMAP account's command connection", () => {
     try {
       const order: string[] = [];
       let finishFirst!: () => void;
-      const first = withImap(ME, () => new Promise<void>((done) => (finishFirst = done)));
+      const first = runCommand(ME, () => new Promise<void>((done) => (finishFirst = done)));
       await settle();
 
       const prefetch = tier().run("prefetch", () =>
-        withImap(ME, async () => void order.push("prefetch")),
+        runCommand(ME, async () => void order.push("prefetch")),
       );
-      const sync = tier().run("sync", () => withImap(ME, async () => void order.push("sync")));
-      const user = withImap(ME, async () => void order.push("user"));
-      const opened = withImap(ME, async () => void order.push("opened"), {
+      const sync = tier().run("sync", () => runCommand(ME, async () => void order.push("sync")));
+      const user = runCommand(ME, async () => void order.push("user"));
+      const opened = runCommand(ME, async () => void order.push("opened"), {
         opened: { signal: new AbortController().signal, mark: () => {} },
       });
 
@@ -254,23 +268,40 @@ describe("an IMAP account's command connection", () => {
     }
   });
 
+  it("reopens a dropped reused connection once, but never repeats APPEND", async () => {
+    await runCommand(ME, async () => {});
+    const lost = new ImapError("Disconnected", "network");
+    const read = vi.fn(async () => {
+      throw lost;
+    });
+    await expect(runCommand(ME, read)).rejects.toBe(lost);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(clients).toHaveLength(2);
+    const append = vi.fn(async () => {
+      throw lost;
+    });
+    await expect(runCommand(ME, append, { retry: false })).rejects.toBe(lost);
+    expect(append).toHaveBeenCalledOnce();
+    expect(clients).toHaveLength(2);
+  });
+
   it("starts over on a new connection once the app comes back", async () => {
-    await withImap(ME, async () => {});
+    await runCommand(ME, async () => {});
     expect(clients).toHaveLength(1);
     resume();
     expect(clients[0]!.isOpen).toBe(false);
-    await withImap(ME, async () => {});
+    await runCommand(ME, async () => {});
     expect(clients).toHaveLength(2);
     expect(clients[1]!.isOpen).toBe(true);
   });
 
   it("gives up on an opened message whose deadline passed while it waited", async () => {
     let finishFirst!: () => void;
-    const first = withImap(ME, () => new Promise<void>((done) => (finishFirst = done)));
+    const first = runCommand(ME, () => new Promise<void>((done) => (finishFirst = done)));
     await settle();
     const deadline = new AbortController();
     const read = vi.fn(async () => {});
-    const opened = withImap(ME, read, { opened: { signal: deadline.signal, mark: () => {} } });
+    const opened = runCommand(ME, read, { opened: { signal: deadline.signal, mark: () => {} } });
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(opened).rejects.toThrow("timed out");
     finishFirst();
@@ -280,7 +311,7 @@ describe("an IMAP account's command connection", () => {
 
   it("closes a stalled socket on abort so a retry does not queue behind the expired read", async () => {
     const deadline = new AbortController();
-    const first = withImap(
+    const first = runCommand(
       ME,
       (client) =>
         new Promise<void>((_resolve, reject) => {
@@ -301,7 +332,7 @@ describe("an IMAP account's command connection", () => {
     expect(clients[0]!.isOpen).toBe(false);
 
     // Retry immediately acquires the connection on a fresh socket without waiting.
-    const retryResult = await withImap(ME, async () => "ok", {
+    const retryResult = await runCommand(ME, async () => "ok", {
       opened: { signal: new AbortController().signal, mark: () => {} },
     });
     expect(retryResult).toBe("ok");
@@ -309,15 +340,15 @@ describe("an IMAP account's command connection", () => {
     expect(clients[1]!.isOpen).toBe(true);
   });
 
-  it("threads abort signal into connectImap and closes socket immediately when enable stalls", async () => {
-    let seenSignal: AbortSignal | undefined;
-    let enableSignal: AbortSignal | undefined;
-    nextConnect = async (options, signal) => {
-      seenSignal = signal ?? options.signal;
+  it("interrupts setup and closes the socket immediately when enable stalls", async () => {
+    const connected = vi.fn();
+    const enabling = vi.fn();
+    nextConnect = async () => {
+      connected();
       const client = {
         isOpen: true,
-        enable: (_exts: string[], sig?: AbortSignal) => {
-          enableSignal = sig;
+        enable: () => {
+          enabling();
           return new Promise<void>(() => {});
         },
         logout: async () => client.close(),
@@ -328,12 +359,12 @@ describe("an IMAP account's command connection", () => {
     };
 
     const deadline = new AbortController();
-    const opening = withImap(ME, async () => "never", {
+    const opening = runCommand(ME, async () => "never", {
       opened: { signal: deadline.signal, mark: () => {} },
     });
     await settle();
-    expect(seenSignal).toBe(deadline.signal);
-    expect(enableSignal).toBe(deadline.signal);
+    expect(connected).toHaveBeenCalledOnce();
+    expect(enabling).toHaveBeenCalledOnce();
     expect(clients).toHaveLength(1);
     expect(clients[0]!.isOpen).toBe(true);
 
@@ -345,7 +376,7 @@ describe("an IMAP account's command connection", () => {
   it("keeps a handed-off connection open when an opened read's deadline aborts after resolving", async () => {
     const deadline = new AbortController();
     let finishFirstRead!: () => void;
-    const firstRead = withImap(
+    const firstRead = runCommand(
       ME,
       async (client) => {
         await new Promise<void>((resolve) => (finishFirstRead = resolve));
@@ -360,7 +391,7 @@ describe("an IMAP account's command connection", () => {
     let secondStarted!: () => void;
     const secondReady = new Promise<void>((resolve) => (secondStarted = resolve));
     let finishSecond!: () => void;
-    const secondOp = withImap(
+    const secondOp = runCommand(
       ME,
       async (client) => {
         secondStarted();

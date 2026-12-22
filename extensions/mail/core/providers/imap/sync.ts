@@ -1,5 +1,6 @@
+import { z } from "zod";
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import {
   ImapError,
@@ -14,14 +15,7 @@ import { hasPendingLabelWrites } from "../../storage/pending-label-writes.ts";
 import * as store from "../../storage/mail-store.ts";
 import type { MailLabel, MessageSummary } from "@otter/contracts/mail-model";
 import type { SyncContext } from "../provider.ts";
-import {
-  FolderChanged,
-  FolderGone,
-  inCallersLane,
-  inFolder,
-  useImap,
-  withImap,
-} from "./connection.ts";
+import { FolderChanged, FolderGone, inFolder, useImapClient } from "./connection.ts";
 import {
   FLAG_LABELS,
   labelsFor,
@@ -38,17 +32,17 @@ const PAGE = 200;
 /** Without mod-sequences, flags are only compared when STATUS changed, or this often. */
 const FLAG_CHECK_MS = 15 * 60_000;
 
-interface FolderState {
-  uidValidity: number;
-  uidNext: number;
-  /** HIGHESTMODSEQ, as text (a bigint); absent on servers without CONDSTORE. */
-  modseq?: string;
-  below: number;
-  label?: string | null;
-  messages?: number | null;
-  unseen?: number | null;
-  checkedAt?: number;
-}
+const folderStateSchema = z.looseObject({
+  uidValidity: z.number(),
+  uidNext: z.number(),
+  modseq: z.string().regex(/^\d+$/).optional().catch(undefined),
+  below: z.number(),
+  label: z.string().nullish().catch(undefined),
+  messages: z.number().nullish().catch(undefined),
+  unseen: z.number().nullish().catch(undefined),
+  checkedAt: z.number().optional().catch(undefined),
+});
+type FolderState = z.infer<typeof folderStateSchema>;
 
 type SyncState = Record<string, FolderState>;
 
@@ -57,7 +51,14 @@ const deliveredToKey = (accountId: string) => `imapDeliveredTo:${accountId}`;
 
 function readState(accountId: string): SyncState {
   try {
-    return JSON.parse(store.getKv(stateKey(accountId)) ?? "{}") as SyncState;
+    const raw: unknown = JSON.parse(store.getKv(stateKey(accountId)) ?? "{}");
+    const folders = z.record(z.string(), z.unknown()).parse(raw);
+    return Object.fromEntries(
+      Object.entries(folders).flatMap(([path, value]) => {
+        const state = folderStateSchema.safeParse(value);
+        return state.success ? [[path, state.data] as const] : [];
+      }),
+    );
   } catch {
     return {};
   }
@@ -66,10 +67,13 @@ function readState(accountId: string): SyncState {
 const writeState = (accountId: string, state: SyncState) =>
   store.setKv(stateKey(accountId), JSON.stringify(state));
 
-export async function syncImap(accountId: string, ctx: SyncContext): Promise<void> {
+export const syncImap = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   ctx.update({ phase: "labels" });
-  const { folders, statuses } = await inCallersLane(readFolders(accountId));
-  ctx.assertActive();
+  const { folders, statuses } = yield* readFolders(accountId);
+  yield* evaluate(ctx.assertActive);
   if (writeLabels(accountId, labelsOf(accountId, folders, statuses))) ctx.bumpRevision();
 
   const state = readState(accountId);
@@ -95,57 +99,54 @@ export async function syncImap(accountId: string, ctx: SyncContext): Promise<voi
 
   const newMail: MessageSummary[] = [];
   for (const folder of folders.synced) {
-    ctx.assertActive();
+    yield* evaluate(ctx.assertActive);
     if (relabelFolder(accountId, folder, state[folder.path])) ctx.bumpRevision();
     const run = new FolderSync(accountId, folder, ctx, state[folder.path]);
-    let added: MessageSummary[];
-    try {
-      added = await run.sync(statuses.get(folder.path));
-    } catch (err) {
-      if (!(err instanceof FolderGone)) throw err;
-      continue;
-    }
-    ctx.assertActive();
+    const added = yield* run
+      .sync(statuses.get(folder.path))
+      .pipe(Effect.catchTag("FolderGone", () => Effect.succeed(null)));
+    if (!added) continue;
+    yield* evaluate(ctx.assertActive);
     state[folder.path] = run.state!;
     writeState(accountId, state);
     if (folder.role === "INBOX") for (const message of added) newMail.push(message);
   }
 
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   store.recountLabels(accountId, [
     ...folders.synced.flatMap((f) => (f.labelId && allCached(state[f.path]) ? [f.labelId] : [])),
     "STARRED",
     "UNREAD",
   ]);
   if (first) store.setSyncState(accountId, { fullSyncDone: true });
-  await ctx.newMail(newMail);
-}
+  yield* attempt(() => ctx.newMail(newMail));
+});
 
 export const needsDeliveredTo = (accountId: string): boolean =>
   store.getKv(deliveredToKey(accountId)) !== "1";
 
 /** For mail cached before summaries fetched DELIVERY_HEADERS; in the backfill lane, behind sync. */
-export async function backfillDeliveredTo(accountId: string, ctx: SyncContext): Promise<void> {
+export const backfillDeliveredTo = Effect.fnUntraced(function* (
+  accountId: string,
+  ctx: SyncContext,
+): Effect.fn.Return<void, Error> {
   for (const [path, folderState] of Object.entries(readState(accountId))) {
     const cached = cachedUids(accountId, folderState.uidValidity, path);
     const uids = [...cached.keys()];
     for (let start = 0; start < uids.length; start += PAGE) {
-      let fetched: FetchedMessage[];
-      try {
-        fetched = await inFolder(
-          accountId,
-          path,
-          (client) => client.fetch(uids.slice(start, start + PAGE), { headers: DELIVERY_HEADERS }),
-          { uidValidity: folderState.uidValidity },
-        );
-      } catch (err) {
-        // Gone or recreated: the next sync refetches it. A folder the server won't read this
-        // way keeps To and Cc to go by, rather than holding up body downloads.
-        if (err instanceof FolderGone || err instanceof FolderChanged) break;
-        if (err instanceof ImapError && (err.status === "NO" || err.status === "BAD")) break;
-        throw err;
-      }
-      ctx.assertActive();
+      const fetched = yield* inFolder(
+        accountId,
+        path,
+        (client) => client.fetch(uids.slice(start, start + PAGE), { headers: DELIVERY_HEADERS }),
+        folderState.uidValidity,
+      ).pipe(
+        Effect.catchTag(["FolderGone", "FolderChanged"], () => Effect.succeed(null)),
+        Effect.catchTag("ImapError", (err) =>
+          err.status === "NO" || err.status === "BAD" ? Effect.succeed(null) : Effect.fail(err),
+        ),
+      );
+      if (!fetched) break;
+      yield* evaluate(ctx.assertActive);
       store.setDeliveredTo(
         accountId,
         fetched.flatMap((message) => {
@@ -155,11 +156,11 @@ export async function backfillDeliveredTo(accountId: string, ctx: SyncContext): 
       );
     }
   }
-  ctx.assertActive();
+  yield* evaluate(ctx.assertActive);
   store.setKv(deliveredToKey(accountId), "1");
   ctx.bumpRevision();
   logger.info("imap-sync", "read the delivery headers of the mail cached before");
-}
+});
 
 const allCached = (state: FolderState | undefined) => state?.below === 0;
 
@@ -209,15 +210,13 @@ function writeLabels(accountId: string, labels: MailLabel[]): boolean {
 }
 
 const readFolders = (accountId: string) =>
-  useImap(accountId, (client) =>
+  useImapClient(accountId, (client) =>
     Effect.gen(function* () {
-      if (client.mailbox) yield* attempt(() => client.noop());
+      if (client.mailbox) yield* client.noop();
       const folders = yield* listFolders(accountId, client);
       const statuses = new Map<string, MailboxStatus>();
       for (const { path } of folders.synced) {
-        const status = yield* attempt(() => client.status(path)).pipe(
-          Effect.orElseSucceed(() => null),
-        );
+        const status = yield* client.status(path).pipe(Effect.orElseSucceed(() => null));
         if (status) statuses.set(path, status);
       }
       return { folders, statuses };
@@ -316,54 +315,64 @@ class FolderSync {
     public state: FolderState | undefined,
   ) {}
 
-  async sync(status: MailboxStatus | undefined): Promise<MessageSummary[]> {
-    const prev = this.state;
-    if (prev && prev.below === 0 && status && this.unchanged(prev, status)) return [];
+  readonly sync = Effect.fnUntraced(
+    { self: this },
+    function* (
+      status: MailboxStatus | undefined,
+    ): Effect.fn.Return<MessageSummary[], Error | FolderGone | FolderChanged | ImapError> {
+      const prev = this.state;
+      if (prev && prev.below === 0 && status && this.unchanged(prev, status)) return [];
 
-    const { path } = this.folder;
-    const complete = prev?.below === 0;
-    const qresync =
-      complete && prev.modseq
-        ? { uidValidity: prev.uidValidity, modseq: BigInt(prev.modseq) }
-        : undefined;
-    const opened = await withImap(this.accountId, async (client) => {
-      const mailbox = await client.select(path, { qresync }).catch((err: unknown) => {
-        throw err instanceof ImapError && err.status === "NO" ? new FolderGone({ path }) : err;
-      });
-      return {
-        mailbox,
-        qresynced:
-          !!qresync && client.enabled.has("QRESYNC") && mailbox.uidValidity === qresync.uidValidity,
-      };
-    });
-    const { mailbox } = opened;
-    const seen = { messages: status?.messages, unseen: status?.unseen, checkedAt: Date.now() };
+      const { path } = this.folder;
+      const complete = prev?.below === 0;
+      const qresync =
+        complete && prev.modseq
+          ? { uidValidity: prev.uidValidity, modseq: BigInt(prev.modseq) }
+          : undefined;
+      const opened = yield* useImapClient(
+        this.accountId,
+        Effect.fnUntraced(function* (client) {
+          const mailbox = yield* client
+            .select(path, { qresync })
+            .pipe(Effect.mapError((err) => (err.status === "NO" ? new FolderGone({ path }) : err)));
+          return {
+            mailbox,
+            qresynced:
+              !!qresync &&
+              client.enabled.has("QRESYNC") &&
+              mailbox.uidValidity === qresync.uidValidity,
+          };
+        }),
+      );
+      const { mailbox } = opened;
+      const seen = { messages: status?.messages, unseen: status?.unseen, checkedAt: Date.now() };
 
-    if (prev && prev.uidValidity !== mailbox.uidValidity) {
-      logger.info("imap-sync", `${path} has a new UIDVALIDITY; syncing it again`);
-      this.ctx.assertActive();
-      dropFolder(this.accountId, path, prev.uidValidity);
-      this.ctx.bumpRevision();
-      this.state = undefined;
-    }
+      if (prev && prev.uidValidity !== mailbox.uidValidity) {
+        logger.info("imap-sync", `${path} has a new UIDVALIDITY; syncing it again`);
+        yield* evaluate(this.ctx.assertActive);
+        dropFolder(this.accountId, path, prev.uidValidity);
+        this.ctx.bumpRevision();
+        this.state = undefined;
+      }
 
-    if (!this.state || this.state.below > 0) {
-      this.state ??= {
-        uidValidity: mailbox.uidValidity,
-        uidNext: mailbox.uidNext ?? 1,
-        modseq: mailbox.highestModseq?.toString(),
-        below: mailbox.uidNext ?? Number.MAX_SAFE_INTEGER,
-        label: this.folder.labelId,
-      };
-      await this.firstSync();
+      if (!this.state || this.state.below > 0) {
+        this.state ??= {
+          uidValidity: mailbox.uidValidity,
+          uidNext: mailbox.uidNext ?? 1,
+          modseq: mailbox.highestModseq?.toString(),
+          below: mailbox.uidNext ?? Number.MAX_SAFE_INTEGER,
+          label: this.folder.labelId,
+        };
+        yield* this.firstSync();
+        Object.assign(this.state, seen);
+        return [];
+      }
+
+      const added = yield* this.catchUp(this.state, mailbox, opened.qresynced);
       Object.assign(this.state, seen);
-      return [];
-    }
-
-    const added = await this.catchUp(this.state, mailbox, opened.qresynced);
-    Object.assign(this.state, seen);
-    return added;
-  }
+      return added;
+    },
+  );
 
   private unchanged(prev: FolderState, status: MailboxStatus): boolean {
     if (status.uidValidity !== prev.uidValidity || status.uidNext !== prev.uidNext) return false;
@@ -372,55 +381,67 @@ class FolderSync {
     return status.unseen === prev.unseen && Date.now() - (prev.checkedAt ?? 0) < FLAG_CHECK_MS;
   }
 
-  private run<T>(fn: (client: ImapClient, mailbox: SelectedMailbox) => Promise<T>): Promise<T> {
-    this.ctx.assertActive();
-    return inFolder(this.accountId, this.folder.path, fn, { uidValidity: this.state!.uidValidity });
+  private run<T>(fn: (client: ImapClient, mailbox: SelectedMailbox) => Effect.Effect<T, Error>) {
+    return evaluate(this.ctx.assertActive).pipe(
+      Effect.andThen(() => inFolder(this.accountId, this.folder.path, fn, this.state!.uidValidity)),
+    );
   }
 
-  private async fetchAndStore(uids: number[]): Promise<MessageSummary[]> {
-    const stored: MessageSummary[] = [];
-    for (let end = uids.length; end > 0; end -= PAGE) {
-      for (const summary of await this.fetchPage(uids.slice(Math.max(0, end - PAGE), end))) {
-        stored.push(summary);
+  private readonly fetchAndStore = Effect.fnUntraced(
+    { self: this },
+    function* (
+      uids: number[],
+    ): Effect.fn.Return<MessageSummary[], Error | FolderGone | FolderChanged | ImapError> {
+      const stored: MessageSummary[] = [];
+      for (let end = uids.length; end > 0; end -= PAGE) {
+        for (const summary of yield* this.fetchPage(uids.slice(Math.max(0, end - PAGE), end))) {
+          stored.push(summary);
+        }
       }
-    }
-    return stored;
-  }
+      return stored;
+    },
+  );
 
-  private async fetchPage(uids: number[]): Promise<MessageSummary[]> {
-    const fetched = await this.run((client) => client.fetch(uids, SUMMARY_QUERY));
-    const summaries: MessageSummary[] = [];
-    for (const message of fetched) {
-      if (isDeleted(message)) continue;
-      summaries.push(await toSummary(this.folder, this.state!.uidValidity, message));
-    }
-    this.ctx.assertActive();
-    store.upsertMessages(this.accountId, summaries);
-    this.ctx.bumpRevision();
-    return summaries;
-  }
+  private readonly fetchPage = Effect.fnUntraced(
+    { self: this },
+    function* (
+      uids: number[],
+    ): Effect.fn.Return<MessageSummary[], Error | FolderGone | FolderChanged | ImapError> {
+      const fetched = yield* this.run((client) => client.fetch(uids, SUMMARY_QUERY));
+      const summaries: MessageSummary[] = [];
+      for (const message of fetched) {
+        if (isDeleted(message)) continue;
+        summaries.push(yield* toSummary(this.folder, this.state!.uidValidity, message));
+      }
+      yield* evaluate(this.ctx.assertActive);
+      store.upsertMessages(this.accountId, summaries);
+      this.ctx.bumpRevision();
+      return summaries;
+    },
+  );
 
-  private async firstSync(): Promise<void> {
+  private readonly firstSync = Effect.fnUntraced({ self: this }, function* (): Effect.fn.Return<
+    void,
+    Error | FolderGone | FolderChanged | ImapError
+  > {
     const state = this.state!;
     const top = state.below === Number.MAX_SAFE_INTEGER ? "*" : String(state.below - 1);
     const uids =
       state.below > 1
-        ? (
-            await this.run((client) =>
-              client.search({ uids: `1:${top}`, deleted: false, gmailRaw: this.folder.gmailRaw }),
-            )
-          ).filter((uid) => uid < state.below)
+        ? (yield* this.run((client) =>
+            client.search({ uids: `1:${top}`, deleted: false, gmailRaw: this.folder.gmailRaw }),
+          )).filter((uid) => uid < state.below)
         : [];
     const synced = { count: store.countAllMessages(this.accountId) };
     for (let end = uids.length; end > 0; end -= PAGE) {
       const page = uids.slice(Math.max(0, end - PAGE), end);
-      synced.count += (await this.fetchPage(page)).length;
+      synced.count += (yield* this.fetchPage(page)).length;
       this.ctx.update({ synced: synced.count });
       state.below = page[0]!;
-      this.saveCursor();
+      yield* evaluate(() => this.saveCursor());
     }
     state.below = 0;
-  }
+  });
 
   private saveCursor(): void {
     this.ctx.assertActive();
@@ -429,26 +450,32 @@ class FolderSync {
     writeState(this.accountId, all);
   }
 
-  private async readFlags(
-    state: FolderState,
-    mailbox: SelectedMailbox,
-    qresynced: boolean,
-  ): Promise<{ messages: FetchedMessage[]; allUids?: number[]; skipped?: boolean }> {
-    if (qresynced) return { messages: mailbox.changed };
-    if (state.modseq !== undefined && mailbox.highestModseq !== null) {
-      const changedSince = BigInt(state.modseq);
-      if (mailbox.highestModseq === changedSince) return { messages: [] };
-      return {
-        messages: await this.run((client) =>
-          client.fetch("1:*", { flags: true }, { changedSince }),
-        ),
-      };
-    }
-    if (hasPendingLabelWrites(this.accountId)) return { messages: [], skipped: true };
-    const messages = await this.run((client) => client.fetch("1:*", { flags: true }));
-    if (this.folder.gmailRaw) return { messages };
-    return { messages, allUids: messages.filter((m) => !isDeleted(m)).map((m) => m.uid) };
-  }
+  private readonly readFlags = Effect.fnUntraced(
+    { self: this },
+    function* (
+      state: FolderState,
+      mailbox: SelectedMailbox,
+      qresynced: boolean,
+    ): Effect.fn.Return<
+      { messages: FetchedMessage[]; allUids?: number[]; skipped?: boolean },
+      Error | FolderGone | FolderChanged | ImapError
+    > {
+      if (qresynced) return { messages: mailbox.changed };
+      if (state.modseq !== undefined && mailbox.highestModseq !== null) {
+        const changedSince = BigInt(state.modseq);
+        if (mailbox.highestModseq === changedSince) return { messages: [] };
+        return {
+          messages: yield* this.run((client) =>
+            client.fetch("1:*", { flags: true }, { changedSince }),
+          ),
+        };
+      }
+      if (hasPendingLabelWrites(this.accountId)) return { messages: [], skipped: true };
+      const messages = yield* this.run((client) => client.fetch("1:*", { flags: true }));
+      if (this.folder.gmailRaw) return { messages };
+      return { messages, allUids: messages.filter((m) => !isDeleted(m)).map((m) => m.uid) };
+    },
+  );
 
   private flagOps(id: string, flags: string[]): store.HistoryOp[] {
     const want = labelsFor(this.folder, flags).filter((l) => FLAG_LABELS.includes(l));
@@ -483,79 +510,99 @@ class FolderSync {
     return ops;
   }
 
-  private async arrivedSince(uidNext: number, mailbox: SelectedMailbox): Promise<number[]> {
-    if (mailbox.uidNext !== null && mailbox.uidNext <= uidNext) return [];
-    const uids = await this.run((client) =>
-      client.search({ uids: `${uidNext}:*`, gmailRaw: this.folder.gmailRaw }),
-    );
-    return uids.filter((uid) => uid >= uidNext);
-  }
-
-  private async compareWithServer(
-    known: CachedUids,
-    arrived: number[],
-    { allUids, mayMissRestored }: { allUids?: number[]; mayMissRestored: boolean },
-  ): Promise<{ gone: string[]; missing: number[] }> {
-    if (!allUids && !mayMissRestored) {
-      const { exists, hidesDeleted } = await this.run(async (client, box) => ({
-        exists: box.exists,
-        hidesDeleted: (await client.search({ deleted: true })).length > 0,
-      }));
-      if (!hidesDeleted && known.size + arrived.length === exists) return { gone: [], missing: [] };
-    }
-    const onServer = new Set(
-      allUids ??
-        (await this.run((client) =>
-          client.search({ deleted: false, gmailRaw: this.folder.gmailRaw }),
-        )),
-    );
-    const expected = new Set([...known.keys(), ...arrived]);
-    return {
-      gone: [...known].filter(([uid]) => !onServer.has(uid)).map(([, id]) => id),
-      missing: [...onServer].filter((uid) => !expected.has(uid)),
-    };
-  }
-
-  private async catchUp(
-    state: FolderState,
-    mailbox: SelectedMailbox,
-    qresynced: boolean,
-  ): Promise<MessageSummary[]> {
-    const { accountId, folder } = this;
-    const flags = await this.readFlags(state, mailbox, qresynced);
-    const { messages, allUids } = flags;
-    const known = cachedUids(accountId, state.uidValidity, folder.path);
-    const changed = messages.filter((message) => message.uid < state.uidNext);
-    const ops = this.changesToKnown(known, changed, mailbox.vanished);
-    const mayMissRestored =
-      flags.skipped || changed.some((message) => !isDeleted(message) && !known.has(message.uid));
-    const arrived = await this.arrivedSince(state.uidNext, mailbox);
-    const { gone, missing } = await this.compareWithServer(known, arrived, {
-      allUids,
-      mayMissRestored,
-    });
-    for (const id of gone) ops.push({ kind: "deleted", id });
-
-    this.ctx.assertActive();
-    if (ops.length > 0) {
-      store.applyHistoryChanges(accountId, ops);
-      this.ctx.bumpRevision();
-    }
-    if (missing.length > 0) {
-      logger.info(
-        "imap-sync",
-        `${folder.path}: fetching ${missing.length} messages the cache missed`,
+  private readonly arrivedSince = Effect.fnUntraced(
+    { self: this },
+    function* (
+      uidNext: number,
+      mailbox: SelectedMailbox,
+    ): Effect.fn.Return<number[], Error | FolderGone | FolderChanged | ImapError> {
+      if (mailbox.uidNext !== null && mailbox.uidNext <= uidNext) return [];
+      const uids = yield* this.run((client) =>
+        client.search({ uids: `${uidNext}:*`, gmailRaw: this.folder.gmailRaw }),
       );
-      await this.fetchAndStore(missing);
-    }
-    const added = await this.fetchAndStore(arrived);
-    this.ctx.assertActive();
-    if (added.length > 0) {
-      store.recountLabels(accountId, [...new Set(added.flatMap((m) => m.labelIds))]);
-    }
+      return uids.filter((uid) => uid >= uidNext);
+    },
+  );
 
-    state.uidNext = Math.max(mailbox.uidNext ?? 0, state.uidNext, (arrived.at(-1) ?? 0) + 1);
-    if (mailbox.highestModseq !== null) state.modseq = mailbox.highestModseq.toString();
-    return added;
-  }
+  private readonly compareWithServer = Effect.fnUntraced(
+    { self: this },
+    function* (
+      known: CachedUids,
+      arrived: number[],
+      { allUids, mayMissRestored }: { allUids?: number[]; mayMissRestored: boolean },
+    ): Effect.fn.Return<
+      { gone: string[]; missing: number[] },
+      Error | FolderGone | FolderChanged | ImapError
+    > {
+      if (!allUids && !mayMissRestored) {
+        const { exists, hidesDeleted } = yield* this.run((client, box) =>
+          client.search({ deleted: true }).pipe(
+            Effect.map((deleted) => ({
+              exists: box.exists,
+              hidesDeleted: deleted.length > 0,
+            })),
+          ),
+        );
+        if (!hidesDeleted && known.size + arrived.length === exists)
+          return { gone: [], missing: [] };
+      }
+      const onServer = new Set(
+        allUids ??
+          (yield* this.run((client) =>
+            client.search({ deleted: false, gmailRaw: this.folder.gmailRaw }),
+          )),
+      );
+      const expected = new Set([...known.keys(), ...arrived]);
+      return {
+        gone: [...known].filter(([uid]) => !onServer.has(uid)).map(([, id]) => id),
+        missing: [...onServer].filter((uid) => !expected.has(uid)),
+      };
+    },
+  );
+
+  private readonly catchUp = Effect.fnUntraced(
+    { self: this },
+    function* (
+      state: FolderState,
+      mailbox: SelectedMailbox,
+      qresynced: boolean,
+    ): Effect.fn.Return<MessageSummary[], Error | FolderGone | FolderChanged | ImapError> {
+      const { accountId, folder } = this;
+      const flags = yield* this.readFlags(state, mailbox, qresynced);
+      const { messages, allUids } = flags;
+      const known = cachedUids(accountId, state.uidValidity, folder.path);
+      const changed = messages.filter((message) => message.uid < state.uidNext);
+      const ops = this.changesToKnown(known, changed, mailbox.vanished);
+      const mayMissRestored =
+        flags.skipped || changed.some((message) => !isDeleted(message) && !known.has(message.uid));
+      const arrived = yield* this.arrivedSince(state.uidNext, mailbox);
+      const { gone, missing } = yield* this.compareWithServer(known, arrived, {
+        allUids,
+        mayMissRestored,
+      });
+      for (const id of gone) ops.push({ kind: "deleted", id });
+
+      yield* evaluate(this.ctx.assertActive);
+      if (ops.length > 0) {
+        store.applyHistoryChanges(accountId, ops);
+        this.ctx.bumpRevision();
+      }
+      if (missing.length > 0) {
+        logger.info(
+          "imap-sync",
+          `${folder.path}: fetching ${missing.length} messages the cache missed`,
+        );
+        yield* this.fetchAndStore(missing);
+      }
+      const added = yield* this.fetchAndStore(arrived);
+      yield* evaluate(this.ctx.assertActive);
+      if (added.length > 0) {
+        store.recountLabels(accountId, [...new Set(added.flatMap((m) => m.labelIds))]);
+      }
+
+      state.uidNext = Math.max(mailbox.uidNext ?? 0, state.uidNext, (arrived.at(-1) ?? 0) + 1);
+      if (mailbox.highestModseq !== null) state.modseq = mailbox.highestModseq.toString();
+      return added;
+    },
+  );
 }

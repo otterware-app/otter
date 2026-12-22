@@ -161,7 +161,7 @@ function imapLogin(id: string) {
         markMailboxSchedulesForReview(id, previous);
       }),
     );
-    yield* Effect.all([attempt(() => closing), attempt(() => resetImapConnection(id))], {
+    yield* Effect.all([attempt(() => closing), resetImapConnection(id)], {
       concurrency: "unbounded",
     });
     if (Result.isFailure(marked)) return yield* Effect.fail(marked.failure);
