@@ -1,3 +1,4 @@
+import { mailProvider } from "./mail-provider.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -27,7 +28,7 @@ import {
   type Platform,
 } from "@otter/runtime/platform";
 import { drainWrites, writesUnderway } from "@otter/runtime/writes";
-import { gate } from "@otter/runtime/testing";
+import { answering, gate } from "@otter/runtime/testing";
 
 const actions = vi.hoisted(() => ({
   readProfile: vi.fn(),
@@ -44,11 +45,15 @@ const actions = vi.hoisted(() => ({
   connectSmtp: vi.fn(),
 }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  findProvider: () => ({
-    signatures: { get: actions.getSignature, set: actions.saveSignature },
-    sendAs: actions.sendAs,
-    removeAccount: actions.removeProvider,
-  }),
+  findProvider: () =>
+    mailProvider({
+      signatures: {
+        get: answering(actions.getSignature),
+        set: answering(actions.saveSignature),
+      },
+      sendAs: actions.sendAs,
+      removeAccount: actions.removeProvider,
+    }),
   isSignedIn: () => true,
   capabilitiesOf: () => null,
 }));
@@ -79,7 +84,7 @@ vi.mock("@otter/extension-mail/core/providers/imap/index", () => ({
 }));
 vi.mock("@otter/extension-mail/core/sync/live-paging", () => ({ forgetLiveCursors: vi.fn() }));
 vi.mock("@otter/extension-mail/core/storage/attachment-cache", () => ({
-  pruneAttachmentCache: vi.fn(),
+  pruneAttachmentCache: Effect.void,
 }));
 vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: vi.fn() }));
 vi.mock("@otter/extension-calendar/core/calendar-sync", () => ({ forgetCalendarAccount: vi.fn() }));
@@ -238,7 +243,7 @@ describe("Mailbox authorization", () => {
       signature = delayed("old");
     actions.readProfile.mockImplementation(profile.run);
     actions.getSignature.mockImplementation(signature.run);
-    const updates = Promise.all([refreshProfiles(), refreshSignatures()]);
+    const updates = Promise.all([refreshProfiles(), Effect.runPromise(refreshSignatures())]);
     await Promise.all([profile.started, signature.started]);
     await removeAccount(id);
     const next = { ...mailbox, name: "New", signature: "new" };
@@ -259,7 +264,7 @@ describe("Mailbox authorization", () => {
       signature = delayed("old");
     actions.readProfile.mockImplementation(profile.run);
     actions.getSignature.mockImplementation(signature.run);
-    const updates = Promise.all([refreshProfiles(), refreshSignatures()]);
+    const updates = Promise.all([refreshProfiles(), Effect.runPromise(refreshSignatures())]);
     await Promise.all([profile.started, signature.started]);
     await updateAccount(id, { name: "Manual", signature: "Manual" });
     profile.release();
@@ -298,9 +303,9 @@ describe("Mailbox authorization", () => {
     await addAccount(mailbox);
     const pending = delayed("old");
     actions.saveSignature.mockImplementationOnce(pending.run).mockResolvedValueOnce("new");
-    const previous = saveSignature(mailbox, "old");
+    const previous = Effect.runPromise(saveSignature(mailbox, "old"));
     await pending.started;
-    const latest = saveSignature(mailbox, "new");
+    const latest = Effect.runPromise(saveSignature(mailbox, "new"));
     expect(actions.saveSignature).toHaveBeenCalledTimes(1);
     pending.release();
     await Promise.all([previous, latest]);
@@ -313,9 +318,9 @@ describe("Mailbox authorization", () => {
     await addAccount(mailbox);
     const pending = delayed("old");
     actions.saveSignature.mockImplementation(pending.run);
-    const previous = saveSignature(mailbox, "old");
+    const previous = Effect.runPromise(saveSignature(mailbox, "old"));
     await pending.started;
-    const queued = saveSignature(mailbox, "queued");
+    const queued = Effect.runPromise(saveSignature(mailbox, "queued"));
     await removeAccount(id);
     await addAccount({ ...mailbox, signature: "replacement" });
     pending.release();
@@ -330,7 +335,7 @@ describe("Mailbox authorization", () => {
     await addAccount(mailbox);
     const waiting = delayed("old");
     actions.saveSignature.mockImplementation(waiting.run);
-    const save = saveSignature(mailbox, "old");
+    const save = Effect.runPromise(saveSignature(mailbox, "old"));
     await waiting.started;
     const second = host();
     await addAccount({ ...mailbox, signature: "new" });

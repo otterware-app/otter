@@ -33,8 +33,8 @@ vi.mock("@otter/runtime/connections/graph", async (original) => {
 vi.mock("./folders.ts", () => ({
   folderLabel: (_account: string, folder: string) => (folder === "bin" ? "TRASH" : "DRAFT"),
   isSyncedFolder: () => true,
-  stillInMailbox: async () => true,
-  wellKnownId: async (_account: string, id: string) => id,
+  stillInMailbox: () => Effect.succeed(true),
+  wellKnownId: (_account: string, id: string) => Effect.succeed(id),
 }));
 vi.mock("./draft-files.ts", async () => {
   const { answering } = await import("@otter/runtime/testing");

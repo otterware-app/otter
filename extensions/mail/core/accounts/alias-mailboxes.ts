@@ -1,6 +1,8 @@
+import * as Effect from "effect/Effect";
 import { validAliasMailboxes, type AliasMailbox } from "@otter/contracts";
 
 import { backendCache } from "@otter/runtime/cache";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { getAccount, listAccounts } from "@otter/runtime/connections/account-store";
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -59,12 +61,12 @@ export function aliasScopeOf(parent: MailAccount | null, alias: string): AliasSc
   };
 }
 
-export async function aliasScope(accountId: string, alias: string): Promise<AliasScope> {
+export const aliasScope = Effect.fnUntraced(function* (accountId: string, alias: string) {
   const owner = mailboxSession(accountId);
-  const account = await getAccount(accountId);
-  owner.assertActive();
+  const account = yield* attempt(() => getAccount(accountId));
+  yield* evaluate(owner.assertActive);
   return aliasScopeOf(account, alias);
-}
+});
 
 /**
  * Parents, by address lower-cased, whose tab leaves out their alias mailboxes' mail: the
@@ -106,27 +108,30 @@ function restScopeOf(
   return { aliases, sendAs: (account.sendAs ?? []).map((a) => a.toLowerCase()) };
 }
 
-export async function restScope(accountId: string): Promise<RestScope | undefined> {
-  const owner = mailboxSession(accountId);
-  const accounts = await listAccounts();
-  owner.assertActive();
-  return restScopeOf(
-    accounts.find((a) => a.id === accountId),
-    accounts,
-  );
-}
-
-export async function resolveMailbox(
-  id: string,
-): Promise<{ accountId: string; scope?: MailboxScope }> {
+const accountsOf = Effect.fnUntraced(function* (id: string) {
   const owner = mailboxSession(id);
-  const accounts = await listAccounts();
-  owner.assertActive();
-  const account = accounts.find((a) => a.id === id);
-  if (account) return { accountId: id, scope: restScopeOf(account, accounts) };
-  const emails = accounts.map((a) => a.email);
-  const parent = accounts.find((account) =>
-    validAliasMailboxes(account, emails).some((alias) => alias.address.toLowerCase() === id),
+  const accounts = yield* attempt(listAccounts);
+  yield* evaluate(owner.assertActive);
+  return accounts;
+});
+
+export const restScope = (accountId: string) =>
+  Effect.map(accountsOf(accountId), (accounts) =>
+    restScopeOf(
+      accounts.find((a) => a.id === accountId),
+      accounts,
+    ),
   );
-  return parent ? { accountId: parent.id, scope: aliasScopeOf(parent, id) } : { accountId: id };
-}
+
+export const resolveMailbox = (
+  id: string,
+): Effect.Effect<{ accountId: string; scope?: MailboxScope }, Error> =>
+  Effect.map(accountsOf(id), (accounts) => {
+    const account = accounts.find((a) => a.id === id);
+    if (account) return { accountId: id, scope: restScopeOf(account, accounts) };
+    const emails = accounts.map((a) => a.email);
+    const parent = accounts.find((account) =>
+      validAliasMailboxes(account, emails).some((alias) => alias.address.toLowerCase() === id),
+    );
+    return parent ? { accountId: parent.id, scope: aliasScopeOf(parent, id) } : { accountId: id };
+  });

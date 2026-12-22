@@ -1,3 +1,4 @@
+import { mailProvider } from "./mail-provider.ts";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -22,7 +23,7 @@ import {
 const provider = vi.hoisted(() => ({ trashMessage: vi.fn(), getSummaries: vi.fn() }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
   capabilitiesOf: () => ({}),
-  providerFor: () => provider,
+  providerFor: () => mailProvider(provider),
 }));
 vi.mock("@otter/extension-mail/core/sync/notifier", () => ({ updateDockBadge: vi.fn() }));
 vi.mock("@otter/runtime/connections/account-store", () => ({

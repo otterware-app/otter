@@ -1,3 +1,4 @@
+import { mailProvider } from "./mail-provider.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { ImapSettings } from "@otter/contracts/mail";
 import type { MessageDetail } from "@otter/contracts/mail-model";
@@ -23,7 +24,7 @@ import { gate } from "@otter/runtime/testing";
 const fetchAttachment = vi.hoisted(() => vi.fn<() => Promise<Uint8Array>>());
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
   capabilitiesOf: () => null,
-  providerFor: () => ({ fetchAttachment }),
+  providerFor: () => mailProvider({ fetchAttachment }),
 }));
 vi.mock("@otter/runtime/connections/linked-accounts", () => ({
   accountAdded: () => Effect.void,
@@ -115,7 +116,7 @@ beforeEach(async () => {
     store.upsertMessageDetail(accountId, message);
     store.setKv("imapSync:" + accountId, "cursor");
     store.setKv(`unsubscribed:${accountId}:sender@example.test`, "1");
-    await bytes(accountId);
+    await Effect.runPromise(bytes(accountId));
   }
   claimDelivery(id, "sent", "draft", "digest");
   listSchedules();
@@ -136,10 +137,10 @@ it.each([
   expect(prior.current()).toBe(false);
   expect(store.getMessageDetail(id, message.id)).toBeNull();
   expect(store.getKv("imapSync:" + id)).toBeNull();
-  expect(await hasCachedAttachment(id, message.id, "part")).toBe(false);
+  expect(await Effect.runPromise(hasCachedAttachment(id, message.id, "part"))).toBe(false);
   fetchAttachment.mockResolvedValue(Uint8Array.of(2));
-  expect(await bytes()).toEqual(Uint8Array.of(2));
-  expect(await bytes(other)).toEqual(Uint8Array.of(1));
+  expect(await Effect.runPromise(bytes())).toEqual(Uint8Array.of(2));
+  expect(await Effect.runPromise(bytes(other))).toEqual(Uint8Array.of(1));
   expect(store.getMessageDetail(other, message.id)?.subject).toBe("Original");
   expect(store.getKv("imapSync:" + other)).toBe("cursor");
   expect(store.getKv(`unsubscribed:${id}:sender@example.test`)).toBeNull();
@@ -161,7 +162,7 @@ it("retains cached mail and attachments for a password-only reconnect", async ()
   await configure({ ...initial, imap: { ...initial.imap, host: "OLD.EXAMPLE.TEST" } });
   expect(prior.current()).toBe(true);
   expect(store.getMessageDetail(id, message.id)?.subject).toBe("Original");
-  expect(await hasCachedAttachment(id, message.id, "part")).toBe(true);
+  expect(await Effect.runPromise(hasCachedAttachment(id, message.id, "part"))).toBe(true);
   expect(listSchedules()[0]?.state).toBe("pending");
   expect(store.getKv(`unsubscribed:${id}:sender@example.test`)).toBe("1");
   expect(getImapPassword(id)).toBe("new");

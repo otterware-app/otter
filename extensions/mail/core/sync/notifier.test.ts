@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type { MailboxSession } from "@otter/runtime/connections/session";
 import type { MailAccount, MessageSummary } from "@otter/contracts/mail-model";
@@ -30,10 +31,11 @@ vi.mock("@otter/runtime/connections/account-store", () => ({
 }));
 vi.mock("../providers/index.ts", () => ({
   providerFor: () => ({
-    getMessage: async (_account: string, id: string) => {
-      state.whileReadingBody();
-      return { id, bodyText: state.bodies[id] ?? "", bodyHtml: null };
-    },
+    getMessage: (_account: string, id: string) =>
+      Effect.sync(() => {
+        state.whileReadingBody();
+        return { id, bodyText: state.bodies[id] ?? "", bodyHtml: null };
+      }),
   }),
 }));
 vi.mock("../visibility.ts", () => ({

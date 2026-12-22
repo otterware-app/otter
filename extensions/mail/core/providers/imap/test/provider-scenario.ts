@@ -180,15 +180,17 @@ export function providerScenario(
 
   it("reads a message and its attachment", async () => {
     const { id } = cachedByHeader(accountId, a.id)!;
-    const detail = await provider.getMessage(accountId, id);
+    const detail = await Effect.runPromise(provider.getMessage(accountId, id));
     expect(detail.bodyText).toContain("Hello, this is Lunch?.");
     expect(detail.attachments).toMatchObject([{ id: "0", filename: "data.bin", size: 4 }]);
-    expect([...(await provider.fetchAttachment(accountId, id, "0"))]).toEqual([0, 1, 2, 3]);
-    expect(await provider.getReplyHeaders(accountId, id)).toEqual({
+    expect([...(await Effect.runPromise(provider.fetchAttachment(accountId, id, "0")))]).toEqual([
+      0, 1, 2, 3,
+    ]);
+    expect(await Effect.runPromise(provider.getReplyHeaders(accountId, id))).toEqual({
       messageIdHeader: a.id,
       referencesHeader: null,
     });
-    expect((await provider.getSummaries(accountId, [id]))[0]!.unread).toBe(true);
+    expect((await Effect.runPromise(provider.getSummaries(accountId, [id])))[0]!.unread).toBe(true);
   });
 
   it("searches the local index with Gmail's operators", async () => {
@@ -231,7 +233,10 @@ export function providerScenario(
     await sync(accountId);
     expect(cachedByHeader(accountId, marked.id)).toBeNull();
     expect(inbox(store.getLabels(accountId))).toMatchObject({ total: 2, unread: 1 });
-    expect(inbox(await provider.listLabels(accountId))).toMatchObject({ total: 2, unread: 1 });
+    expect(inbox(await Effect.runPromise(provider.listLabels(accountId)))).toMatchObject({
+      total: 2,
+      unread: 1,
+    });
 
     await seed.select("INBOX");
     const [uid] = await seed.search({ messageId: c.id });
@@ -256,30 +261,36 @@ export function providerScenario(
     expect(thread()).not.toContain(cachedByHeader(accountId, stranger.id)!.id);
     expect(thread()).toContain(cachedByHeader(accountId, lookalike.id)!.id);
 
-    await provider.modifyThread(accountId, lunch, {
-      addLabelIds: ["SPAM"],
-      removeLabelIds: ["INBOX"],
-    });
+    await Effect.runPromise(
+      provider.modifyThread(accountId, lunch, {
+        addLabelIds: ["SPAM"],
+        removeLabelIds: ["INBOX"],
+      }),
+    );
     expect(pathOf(cachedByHeader(accountId, lookalike.id)!.id)).toBe("Work");
     expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
     const junked = cachedByHeader(accountId, a.id)!;
     expect(junked.labels).toContain("SPAM");
-    await provider.modifyThread(accountId, lunch, {
-      addLabelIds: ["INBOX"],
-      removeLabelIds: ["SPAM"],
-    });
+    await Effect.runPromise(
+      provider.modifyThread(accountId, lunch, {
+        addLabelIds: ["INBOX"],
+        removeLabelIds: ["SPAM"],
+      }),
+    );
     expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
     expect(pathOf(cachedByHeader(accountId, lookalike.id)!.id)).toBe("Work");
-    await provider.deleteForever(accountId, [
-      cachedByHeader(accountId, stranger.id)!.id,
-      cachedByHeader(accountId, lookalike.id)!.id,
-    ]);
+    await Effect.runPromise(
+      provider.deleteForever(accountId, [
+        cachedByHeader(accountId, stranger.id)!.id,
+        cachedByHeader(accountId, lookalike.id)!.id,
+      ]),
+    );
     await sync(accountId);
   });
 
   it("marks read and unread", async () => {
     const { id } = cachedByHeader(accountId, c.id)!;
-    await provider.modifyMessage(accountId, id, { removeLabelIds: ["UNREAD"] });
+    await Effect.runPromise(provider.modifyMessage(accountId, id, { removeLabelIds: ["UNREAD"] }));
     expect(
       await seed.select("INBOX").then(() => seed.search({ messageId: c.id, seen: true })),
     ).toHaveLength(1);
@@ -287,7 +298,9 @@ export function providerScenario(
 
   it("archives a conversation, leaving your reply in Sent", async () => {
     const threadId = lunch;
-    await provider.modifyThread(accountId, threadId, { removeLabelIds: ["INBOX"] });
+    await Effect.runPromise(
+      provider.modifyThread(accountId, threadId, { removeLabelIds: ["INBOX"] }),
+    );
     const original = cachedByHeader(accountId, a.id)!;
     expect(pathOf(original.id)).toBe("Archive");
     expect(original.labels.sort()).toEqual(["ARCHIVE", "STARRED"]);
@@ -318,28 +331,30 @@ export function providerScenario(
 
   it("moves to a folder, and back to the inbox", async () => {
     const threadId = lunch;
-    await provider.modifyThread(accountId, threadId, { addLabelIds: ["Work"] });
+    await Effect.runPromise(provider.modifyThread(accountId, threadId, { addLabelIds: ["Work"] }));
     const moved = cachedByHeader(accountId, a.id)!;
     expect(pathOf(moved.id)).toBe("Work");
     expect(moved.labels.sort()).toEqual(["STARRED", "Work"]);
     expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
 
-    await provider.modifyMessage(accountId, moved.id, {
-      addLabelIds: ["INBOX"],
-      removeLabelIds: ["Work"],
-    });
+    await Effect.runPromise(
+      provider.modifyMessage(accountId, moved.id, {
+        addLabelIds: ["INBOX"],
+        removeLabelIds: ["Work"],
+      }),
+    );
     expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
     expect(await serverSearch("INBOX", a.id)).toHaveLength(1);
   });
 
   it("trashes a conversation and restores it where it was", async () => {
     const threadId = lunch;
-    await provider.trashThread(accountId, threadId);
+    await Effect.runPromise(provider.trashThread(accountId, threadId));
     expect(cachedByHeader(accountId, a.id)!.labels).toContain("TRASH");
     expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe(
       pathOf(cachedByHeader(accountId, a.id)!.id),
     );
-    const restored = await provider.untrashThread(accountId, threadId);
+    const restored = await Effect.runPromise(provider.untrashThread(accountId, threadId));
     expect(restored.map((m) => pathOf(m.id)).sort()).toEqual(["INBOX", "Sent"]);
     expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
     expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
@@ -347,32 +362,32 @@ export function providerScenario(
 
   it("deletes from the Inbox only what's in it, leaving your reply in Sent", async () => {
     const threadId = lunch;
-    await provider.trashThread(accountId, threadId, "INBOX");
+    await Effect.runPromise(provider.trashThread(accountId, threadId, "INBOX"));
     expect(cachedByHeader(accountId, a.id)!.labels).toContain("TRASH");
     expect(pathOf(cachedByHeader(accountId, b.id)!.id)).toBe("Sent");
-    await provider.untrashThread(accountId, threadId);
+    await Effect.runPromise(provider.untrashThread(accountId, threadId));
     expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("INBOX");
   });
 
   it("remembers where trashed mail came from across restarts", async () => {
-    await provider.trashMessage(accountId, cachedByHeader(accountId, w1.id)!.id);
+    await Effect.runPromise(provider.trashMessage(accountId, cachedByHeader(accountId, w1.id)!.id));
     const trashed = cachedByHeader(accountId, w1.id)!.id;
     expect(JSON.parse(store.getKv(`imapTrashedFrom:${accountId}`)!)).toEqual({ [trashed]: "Work" });
-    const restored = await provider.untrashMessage(accountId, trashed);
+    const restored = await Effect.runPromise(provider.untrashMessage(accountId, trashed));
     expect(restored.map((m) => pathOf(m.id))).toEqual(["Work"]);
     expect(JSON.parse(store.getKv(`imapTrashedFrom:${accountId}`)!)).toEqual({});
   });
 
   it("deletes forever, and empties the trash", async () => {
-    await provider.trashMessage(accountId, cachedByHeader(accountId, c.id)!.id);
+    await Effect.runPromise(provider.trashMessage(accountId, cachedByHeader(accountId, c.id)!.id));
     const trashed = cachedByHeader(accountId, c.id)!;
     const trash = pathOf(trashed.id);
-    await provider.deleteForever(accountId, [trashed.id]);
+    await Effect.runPromise(provider.deleteForever(accountId, [trashed.id]));
     expect(await serverSearch(trash, c.id)).toEqual([]);
 
-    await provider.trashMessage(accountId, cachedByHeader(accountId, w1.id)!.id);
+    await Effect.runPromise(provider.trashMessage(accountId, cachedByHeader(accountId, w1.id)!.id));
     const w1Id = cachedByHeader(accountId, w1.id)!.id;
-    const deleted = await provider.emptyFolder(accountId, "TRASH", [w1Id]);
+    const deleted = await Effect.runPromise(provider.emptyFolder(accountId, "TRASH", [w1Id]));
     expect(deleted).toContain(w1Id);
     expect((await seed.status(trash)).messages).toBe(0);
   });
@@ -399,15 +414,19 @@ export function providerScenario(
       }),
     );
     expect(second.draftId).toBe(first.draftId);
-    expect(await provider.getReplyHeaders(accountId, second.messageId!)).toEqual({
-      messageIdHeader: first.draftId,
-      referencesHeader: null,
-    });
+    expect(await Effect.runPromise(provider.getReplyHeaders(accountId, second.messageId!))).toEqual(
+      {
+        messageIdHeader: first.draftId,
+        referencesHeader: null,
+      },
+    );
     expect(second.messageId).not.toBe(first.messageId);
     expect(await Effect.runPromise(provider.getDraftVersion(accountId, first.draftId))).toBe(
       second.messageId,
     );
-    expect((await provider.getMessage(accountId, second.messageId!)).bodyText).toContain("Two");
+    expect(
+      (await Effect.runPromise(provider.getMessage(accountId, second.messageId!))).bodyText,
+    ).toContain("Two");
 
     await sync(accountId);
     const cached = cachedByHeader(accountId, first.draftId)!;
@@ -483,24 +502,30 @@ export function providerScenario(
   });
 
   it("creates, renames and deletes folders, keeping their mail", async () => {
-    const label = await provider.createLabel(accountId, "Projects/2026");
+    const label = await Effect.runPromise(provider.createLabel(accountId, "Projects/2026"));
     expect(label).toMatchObject({ name: "Projects/2026", type: "user" });
     const { id } = cachedByHeader(accountId, a.id)!;
-    await provider.modifyMessage(accountId, id, {
-      addLabelIds: [label.id],
-      removeLabelIds: ["INBOX"],
-    });
+    await Effect.runPromise(
+      provider.modifyMessage(accountId, id, {
+        addLabelIds: [label.id],
+        removeLabelIds: ["INBOX"],
+      }),
+    );
     await sync(accountId);
 
-    await provider.updateLabel(accountId, { labelId: label.id, name: "Projects/Now" });
-    const labels = await provider.listLabels(accountId);
+    await Effect.runPromise(
+      provider.updateLabel(accountId, { labelId: label.id, name: "Projects/Now" }),
+    );
+    const labels = await Effect.runPromise(provider.listLabels(accountId));
     const renamed = labels.find((l) => l.name === "Projects/Now")!;
     expect(renamed).toBeTruthy();
     expect(cachedByHeader(accountId, a.id)!.labels).toContain(renamed.id);
 
-    await provider.deleteLabel(accountId, renamed.id);
+    await Effect.runPromise(provider.deleteLabel(accountId, renamed.id));
     expect(pathOf(cachedByHeader(accountId, a.id)!.id)).toBe("Archive");
-    expect((await provider.listLabels(accountId)).some((l) => l.id === renamed.id)).toBe(false);
+    expect(
+      (await Effect.runPromise(provider.listLabels(accountId))).some((l) => l.id === renamed.id),
+    ).toBe(false);
   });
 
   it("hears new mail while idling", async () => {
@@ -641,11 +666,13 @@ export function providerScenario(
     const inSentIds = store
       .getMessageIdsWithPrefix(accountId, "")
       .filter((id) => pathOf(id) === "Sent");
-    const sent = (await provider.getSummaries(accountId, inSentIds)).find(
+    const sent = (await Effect.runPromise(provider.getSummaries(accountId, inSentIds))).find(
       (m) => m.subject === subject,
     );
     expect(sent).toMatchObject({ subject, unread: false, labelIds: ["SENT"] });
-    expect((await provider.getMessage(accountId, sent!.id)).bcc).toBe("bob@example.com");
+    expect((await Effect.runPromise(provider.getMessage(accountId, sent!.id))).bcc).toBe(
+      "bob@example.com",
+    );
 
     let arrived: MessageSummary | undefined;
     for (let i = 0; i < 50 && !arrived; i++) {

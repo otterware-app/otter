@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { OUTLOOK_CAPABILITIES } from "@otter/contracts";
 
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/microsoft";
@@ -40,9 +41,8 @@ export const outlookProvider: MailProvider = {
 
   watchViaRelay: (accountId) => renewSubscription(accountId),
 
-  async listLabels(accountId) {
-    return labelsOf(accountId, await readMailbox(accountId));
-  },
+  listLabels: (accountId) =>
+    Effect.map(readMailbox(accountId), (mailbox) => labelsOf(accountId, mailbox)),
   getSummaries: messages.getSummaries,
   getMessage: messages.getMessage,
   webLink: (accountId, _threadId, messageId) => messages.getWebLink(accountId, messageId),

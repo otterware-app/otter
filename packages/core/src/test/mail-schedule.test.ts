@@ -6,7 +6,7 @@ import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { ImapSettings } from "@otter/contracts/mail";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 
-import { sendingWith } from "./sending.ts";
+import { mailProvider } from "./mail-provider.ts";
 
 const mocks = vi.hoisted(() => ({
   capabilities: { archiveFolder: false },
@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
 const held = vi.hoisted(() => ({ scheduleSend: vi.fn(), cancelScheduledSend: vi.fn() }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: (accountId: string) =>
-    sendingWith(accountId === "outlook" ? { ...mocks, ...held } : mocks),
+    mailProvider(accountId === "outlook" ? { ...mocks, ...held } : mocks),
   capabilitiesOf: () => mocks.capabilities,
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
@@ -191,7 +191,7 @@ describe("persistent mail scheduling", () => {
   });
   it("archives snoozed conversations and restores received mail, leaving Sent and Trash alone", async () => {
     store.upsertMessages("me", [row("received", ["INBOX"]), row("reply", ["SENT"])]);
-    await schedule.snoozeThread("me", "thread", Date.now() + 1);
+    await Effect.runPromise(schedule.snoozeThread("me", "thread", Date.now() + 1));
     expect(store.getMessageLabelIds("me", "received")).not.toContain("INBOX");
     expect(mocks.modifyThread).toHaveBeenCalledWith("me", "thread", { removeLabelIds: ["INBOX"] });
     mocks.getSummaries.mockResolvedValue([
@@ -210,7 +210,7 @@ describe("persistent mail scheduling", () => {
   it("snoozes into the Archive where it's a folder (Outlook, IMAP), and wakes back out of it", async () => {
     mocks.capabilities.archiveFolder = true;
     store.upsertMessages("me", [row("received", ["INBOX"]), row("reply", ["SENT"])]);
-    await schedule.snoozeThread("me", "thread", Date.now() + 1);
+    await Effect.runPromise(schedule.snoozeThread("me", "thread", Date.now() + 1));
     expect(store.getMessageLabelIds("me", "received")).toEqual(["ARCHIVE"]);
     expect(store.getMessageLabelIds("me", "reply")).toEqual(["SENT"]);
     mocks.getSummaries.mockResolvedValue([row("received", ["ARCHIVE"]), row("reply", ["SENT"])]);
@@ -223,7 +223,7 @@ describe("persistent mail scheduling", () => {
   });
   it("returns a snoozed email sent to yourself to the inbox", async () => {
     store.upsertMessages("me", [row("self", ["SENT", "INBOX"])]);
-    await schedule.snoozeThread("me", "thread", Date.now() + 60_000);
+    await Effect.runPromise(schedule.snoozeThread("me", "thread", Date.now() + 60_000));
     mocks.getSummaries.mockResolvedValue([row("self", ["SENT"])]);
     await Effect.runPromise(schedule.cancelSchedule(schedule.listSchedules()[0].id));
     expect(mocks.modifyMessage).toHaveBeenCalledExactlyOnceWith("me", "self", {
@@ -232,10 +232,10 @@ describe("persistent mail scheduling", () => {
   });
   it("prevents overlapping snoozes and supports waking early", async () => {
     store.upsertMessages("me", [row("received", ["INBOX"])]);
-    await schedule.snoozeThread("me", "thread", Date.now() + 60_000);
-    await expect(schedule.snoozeThread("me", "thread", Date.now() + 90_000)).rejects.toThrow(
-      "already snoozed",
-    );
+    await Effect.runPromise(schedule.snoozeThread("me", "thread", Date.now() + 60_000));
+    await expect(
+      Effect.runPromise(schedule.snoozeThread("me", "thread", Date.now() + 90_000)),
+    ).rejects.toThrow("already snoozed");
     mocks.getSummaries.mockResolvedValue([row("received", [])]);
     await Effect.runPromise(schedule.cancelSchedule(schedule.listSchedules()[0].id));
     expect(mocks.modifyMessage).toHaveBeenCalledTimes(1);
@@ -244,9 +244,9 @@ describe("persistent mail scheduling", () => {
   it("keeps a failed archive recoverable", async () => {
     store.upsertMessages("me", [row("received", ["INBOX"])]);
     mocks.modifyThread.mockRejectedValue(new Error("Offline"));
-    await expect(schedule.snoozeThread("me", "thread", Date.now() + 60_000)).rejects.toThrow(
-      "Offline",
-    );
+    await expect(
+      Effect.runPromise(schedule.snoozeThread("me", "thread", Date.now() + 60_000)),
+    ).rejects.toThrow("Offline");
     expect(schedule.listSchedules()[0].state).toBe("failed");
     expect(store.getMessageLabelIds("me", "received")).toContain("INBOX");
   });
@@ -407,7 +407,7 @@ describe("replacing an IMAP mailbox at the same address", () => {
     store.upsertMessages("me", [row("received", ["INBOX"])]);
     store.setKv("deliveryReceipts:me", "prior receipts");
     await Effect.runPromise(schedule.scheduleSend("me", mail, Date.now() + 1));
-    await schedule.snoozeThread("me", "thread", Date.now() + 1);
+    await Effect.runPromise(schedule.snoozeThread("me", "thread", Date.now() + 1));
     schedule.holdForReview("me", mail, "private-draft");
     await Effect.runPromise(schedule.scheduleSend("other", mail, Date.now() + 1));
     const before = originals();
@@ -439,7 +439,7 @@ describe("replacing an IMAP mailbox at the same address", () => {
     expect(originals()).toEqual(before);
     expect(store.getKv("deliveryReceipts:me")).toBe("prior receipts");
     store.upsertMessages("me", [row("received", ["INBOX"])]);
-    await schedule.snoozeThread("me", "thread", Date.now() + 10_000);
+    await Effect.runPromise(schedule.snoozeThread("me", "thread", Date.now() + 10_000));
     expect(schedule.listSchedules().filter((entry) => entry.state === "pending")).toHaveLength(1);
   });
 
@@ -519,7 +519,7 @@ describe("replacing an IMAP mailbox at the same address", () => {
       await release.promise;
     });
     store.upsertMessages("me", [row("same-id", ["INBOX"])]);
-    const pending = schedule.snoozeThread("me", "thread", Date.now() + 1);
+    const pending = Effect.runPromise(schedule.snoozeThread("me", "thread", Date.now() + 1));
     await started.promise;
     const before = originals();
     await replace();
@@ -549,7 +549,9 @@ describe("replacing an IMAP mailbox at the same address", () => {
     await expect(Effect.runPromise(schedule.scheduleSend("me", mail, time))).rejects.toThrow(
       "Reconfiguring",
     );
-    await expect(schedule.snoozeThread("me", "thread", time)).rejects.toThrow("Reconfiguring");
+    await expect(Effect.runPromise(schedule.snoozeThread("me", "thread", time))).rejects.toThrow(
+      "Reconfiguring",
+    );
     expect(mocks.saveDraft).not.toHaveBeenCalled();
     expect(schedule.listSchedules()).toMatchObject([{ state: "failed" }]);
   });
@@ -610,7 +612,7 @@ it("drops a stale snooze wakeup when the account reconnects", async () => {
   const started = gate(),
     release = gate();
   store.upsertMessages("me", [row("old", ["INBOX"])]);
-  await schedule.snoozeThread("me", "thread", Date.now() + 1);
+  await Effect.runPromise(schedule.snoozeThread("me", "thread", Date.now() + 1));
   mocks.getSummaries.mockImplementationOnce(async () => {
     started.resolve();
     await release.promise;

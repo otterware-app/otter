@@ -1,3 +1,4 @@
+import { mailProvider } from "./mail-provider.ts";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -6,10 +7,10 @@ import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 
 const providers = vi.hoisted(() => new Map<string, { search?: () => Promise<unknown> }>());
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  providerFor: (id: string) => providers.get(id) ?? {},
+  providerFor: (id: string) => mailProvider(providers.get(id) ?? {}),
 }));
 vi.mock("@otter/extension-mail/core/accounts/alias-mailboxes", () => ({
-  resolveMailbox: async (accountId: string) => ({ accountId }),
+  resolveMailbox: (accountId: string) => Effect.succeed({ accountId }),
 }));
 
 let db: DatabaseSync;

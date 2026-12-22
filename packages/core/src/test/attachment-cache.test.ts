@@ -1,3 +1,5 @@
+import { mailProvider } from "./mail-provider.ts";
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
@@ -12,7 +14,7 @@ import { gate } from "@otter/runtime/testing";
 
 const fetchAttachment = vi.hoisted(() => vi.fn<() => Promise<Uint8Array>>());
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  providerFor: () => ({ fetchAttachment }),
+  providerFor: () => mailProvider({ fetchAttachment }),
 }));
 
 const account = "one@example.test";
@@ -52,19 +54,19 @@ beforeEach(() => {
 afterEach(() => database.close());
 
 it("retains a mailbox's downloads across restart and forgets only its own bytes on removal", async () => {
-  await get();
-  await get(other);
+  await Effect.runPromise(get());
+  await Effect.runPromise(get(other));
   host();
-  expect(await get()).toEqual(Uint8Array.of(1));
+  expect(await Effect.runPromise(get())).toEqual(Uint8Array.of(1));
   expect(fetchAttachment).toHaveBeenCalledTimes(2);
   await closeMailbox(account);
   removeAccountData(account);
-  expect(await hasCachedAttachment(account, "item", "part")).toBe(false);
-  await pruneAttachmentCache();
+  expect(await Effect.runPromise(hasCachedAttachment(account, "item", "part"))).toBe(false);
+  await Effect.runPromise(pruneAttachmentCache);
   expect(contents.size).toBe(1);
   fetchAttachment.mockResolvedValue(Uint8Array.of(2));
-  expect(await get()).toEqual(Uint8Array.of(2));
-  expect(await get(other)).toEqual(Uint8Array.of(1));
+  expect(await Effect.runPromise(get())).toEqual(Uint8Array.of(2));
+  expect(await Effect.runPromise(get(other))).toEqual(Uint8Array.of(1));
   expect(fetchAttachment).toHaveBeenCalledTimes(3);
 });
 
@@ -76,29 +78,29 @@ it("doesn't expose stale bytes if a write finishes after a mailbox is reconnecte
     await release.promise;
     contents.set(path, bytes);
   });
-  const old = get();
+  const old = Effect.runPromise(get());
   await started.promise;
   await closeMailbox(account);
   removeAccountData(account);
   fetchAttachment.mockResolvedValue(Uint8Array.of(42));
-  expect(await get()).toEqual(Uint8Array.of(42));
+  expect(await Effect.runPromise(get())).toEqual(Uint8Array.of(42));
   release.resolve();
   await expect(old).rejects.toThrow();
-  expect(await get()).toEqual(Uint8Array.of(42));
-  await pruneAttachmentCache();
+  expect(await Effect.runPromise(get())).toEqual(Uint8Array.of(42));
+  await Effect.runPromise(pruneAttachmentCache);
   expect(contents.size).toBe(1);
 });
 
 it("keeps delimiters in provider identifiers distinct", async () => {
-  await get(account, "a:b", "c");
+  await Effect.runPromise(get(account, "a:b", "c"));
   fetchAttachment.mockResolvedValue(Uint8Array.of(2));
-  expect(await get(account, "a", "b:c")).toEqual(Uint8Array.of(2));
+  expect(await Effect.runPromise(get(account, "a", "b:c"))).toEqual(Uint8Array.of(2));
 });
 
 it("recognizes an empty attachment as a completed download", async () => {
   fetchAttachment.mockResolvedValue(new Uint8Array());
-  await get();
-  expect(await hasCachedAttachment(account, "item", "part")).toBe(true);
-  expect(await get()).toHaveLength(0);
+  await Effect.runPromise(get());
+  expect(await Effect.runPromise(hasCachedAttachment(account, "item", "part"))).toBe(true);
+  expect(await Effect.runPromise(get())).toHaveLength(0);
   expect(fetchAttachment).toHaveBeenCalledOnce();
 });

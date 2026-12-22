@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { backendCache } from "@otter/runtime/cache";
 /**
  * notifier.ts
@@ -19,6 +20,7 @@ import type { NotificationsMode } from "@otter/contracts/settings";
 
 import { findVerificationCode, mentionsVerificationCode } from "@otter/shared/verification-code";
 import { logger } from "@otter/runtime/logger";
+import { CurrentLane } from "@otter/runtime/connections/requests";
 import { platform } from "@otter/runtime/platform";
 import { providerFor } from "../providers/index.ts";
 import { accountLabel, getAccount, listAccounts } from "@otter/runtime/connections/account-store";
@@ -49,9 +51,14 @@ async function codeIn(session: MailboxSession, m: MessageSummary): Promise<strin
   const { accountId } = session;
   let detail = mailStore.getMessageDetail(accountId, m.id);
   if (!detail && mentionsVerificationCode(`${m.subject}\n${m.snippet}`)) {
-    detail = await providerFor(accountId)
-      .getMessage(accountId, m.id)
-      .catch(() => null);
+    detail = await Effect.runPromise(
+      providerFor(accountId)
+        .getMessage(accountId, m.id)
+        .pipe(
+          Effect.provideService(CurrentLane, "sync"),
+          Effect.orElseSucceed(() => null),
+        ),
+    );
     if (detail && session.current()) mailStore.upsertMessageDetail(accountId, detail);
   }
   return findVerificationCode(m.subject, detail ? bodyText(detail) : m.snippet) ?? undefined;

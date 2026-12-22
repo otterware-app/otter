@@ -1,6 +1,9 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/runtime/effects";
 import { toBase64 } from "@otter/shared/bytes";
 
 const MAX_PROXY_IMAGE_BYTES = 10 * 1024 * 1024;
+const TIMEOUT_MS = 12_000;
 
 // What a browser would show for an image its server didn't label (or labeled
 // application/octet-stream).
@@ -24,41 +27,36 @@ function sniffImage(bytes: Uint8Array): string | null {
  * only rescues images whose servers allow it.) Rejects non-image / oversized
  * responses.
  */
-export async function proxyRemoteImage(url: string): Promise<{ dataUrl: string }> {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error("invalid url");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`unsupported protocol: ${parsed.protocol}`);
-  }
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      redirect: "follow",
-      headers: {
-        // A browser-like UA + Accept so CDNs don't reject a bare fetch.
-        "User-Agent":
-          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
-        Accept: "image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8",
-      },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const declared = Number(res.headers.get("content-length") ?? "0");
-    if (declared > MAX_PROXY_IMAGE_BYTES) throw new Error("image too large");
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.byteLength > MAX_PROXY_IMAGE_BYTES) throw new Error("image too large");
-    const contentType = res.headers.get("content-type") ?? "";
-    const mime = contentType.startsWith("image/")
-      ? contentType.split(";")[0].trim()
-      : sniffImage(bytes);
-    if (!mime) throw new Error(`not an image: ${contentType || "unknown"}`);
-    return { dataUrl: `data:${mime};base64,${toBase64(bytes)}` };
-  } finally {
-    clearTimeout(timeout);
-  }
+export const proxyRemoteImage = Effect.fn("Mail.proxyImage")(function* (url: string) {
+  const { protocol } = yield* Effect.try({
+    try: () => new URL(url),
+    catch: () => new Error("invalid url"),
+  });
+  if (protocol !== "http:" && protocol !== "https:")
+    return yield* Effect.fail(new Error(`unsupported protocol: ${protocol}`));
+  return yield* attempt((signal) => fetchImage(url, signal)).pipe(Effect.timeout(TIMEOUT_MS));
+});
+
+async function fetchImage(url: string, signal: AbortSignal) {
+  const res = await fetch(url, {
+    signal,
+    redirect: "follow",
+    headers: {
+      // A browser-like UA + Accept so CDNs don't reject a bare fetch.
+      "User-Agent":
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+      Accept: "image/avif,image/webp,image/png,image/svg+xml,image/*,*/*;q=0.8",
+    },
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const declared = Number(res.headers.get("content-length") ?? "0");
+  if (declared > MAX_PROXY_IMAGE_BYTES) throw new Error("image too large");
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength > MAX_PROXY_IMAGE_BYTES) throw new Error("image too large");
+  const contentType = res.headers.get("content-type") ?? "";
+  const mime = contentType.startsWith("image/")
+    ? contentType.split(";")[0].trim()
+    : sniffImage(bytes);
+  if (!mime) throw new Error(`not an image: ${contentType || "unknown"}`);
+  return { dataUrl: `data:${mime};base64,${toBase64(bytes)}` };
 }

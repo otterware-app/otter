@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
@@ -54,10 +55,12 @@ describe("Outlook getMessage parallel fetch cancellation", () => {
     );
 
     const deadline = new AbortController();
-    const failed = await getMessage(ME, "m1", {
-      signal: deadline.signal,
-      mark: () => {},
-    }).catch((err: unknown) => err);
+    const failed = await Effect.runPromise(
+      getMessage(ME, "m1", {
+        signal: deadline.signal,
+        mark: () => {},
+      }),
+    ).catch((err: unknown) => err);
 
     expect(errorKind(failed)).toBe("notFound");
     expect(tokenCalls).toBe(2);

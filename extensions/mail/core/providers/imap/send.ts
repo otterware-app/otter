@@ -87,11 +87,11 @@ const inSent = (accountId: string, header: string) =>
   useImap(
     accountId,
     (client) =>
-      attempt(async () => {
-        const sent = (await foldersOf(accountId, client)).withRole("SENT");
+      Effect.gen(function* () {
+        const sent = (yield* foldersOf(accountId, client)).withRole("SENT");
         if (!sent) return false;
-        await selectFolder(client, sent.path);
-        return (await findByMessageId(client, header)).length > 0;
+        yield* selectFolder(client, sent.path);
+        return (yield* findByMessageId(client, header)).length > 0;
       }),
     { retry: false },
   );
@@ -109,7 +109,7 @@ function fileSent(owner: MailboxSession, raw: string, header: string) {
       (client) =>
         Effect.gen(function* () {
           yield* evaluate(owner.assertActive);
-          const sent = yield* attempt(() => ensureFolder(accountId, client, "SENT", "Sent"));
+          const sent = yield* ensureFolder(accountId, client, "SENT", "Sent");
           yield* evaluate(owner.assertActive);
           yield* attempt(() => client.append(sent.path, raw, { flags: ["\\Seen"] }));
         }),
@@ -244,17 +244,17 @@ const versionUids = Effect.fnUntraced(function* (
   const kept = known
     .filter((m) => m.envelope?.messageId?.trim() === draftId && !m.flags?.includes("\\Deleted"))
     .map((m) => m.uid);
-  const found = yield* attempt(() => findByMessageId(client, draftId));
+  const found = yield* findByMessageId(client, draftId);
   return [...new Set([...found, ...kept])].sort((a, b) => a - b);
 });
 
 const draftVersions = (accountId: string, draftId: string) =>
   useImap(accountId, (client) =>
     Effect.gen(function* () {
-      const folders = yield* attempt(() => foldersOf(accountId, client));
+      const folders = yield* foldersOf(accountId, client);
       const drafts = folders.withRole("DRAFT");
       if (!drafts) return null;
-      const { uidValidity } = yield* attempt(() => selectFolder(client, drafts.path));
+      const { uidValidity } = yield* selectFolder(client, drafts.path);
       const uids = yield* versionUids(accountId, client, draftId, drafts.path, uidValidity);
       return { path: drafts.path, uidValidity, uids };
     }),
@@ -267,7 +267,7 @@ const removeUids = Effect.fnUntraced(function* (
 ) {
   yield* evaluate(owner.assertActive);
   yield* attempt(() => client.store(uids, { add: ["\\Deleted"] }));
-  yield* attempt(() => expungeOnly(client, uids));
+  yield* expungeOnly(client, uids);
 });
 
 /** Adds the draft's new version to Drafts, then removes the ones it replaces. */
@@ -275,11 +275,11 @@ const fileDraft = (owner: MailboxSession, draftId: string, raw: string) => {
   const { accountId } = owner;
   const file = Effect.fnUntraced(function* (client: ImapClient) {
     yield* evaluate(owner.assertActive);
-    const { path } = yield* attempt(() => ensureFolder(accountId, client, "DRAFT", "Drafts"));
+    const { path } = yield* ensureFolder(accountId, client, "DRAFT", "Drafts");
     yield* evaluate(owner.assertActive);
     const flags = ["\\Draft", "\\Seen"];
     const appended = yield* attempt(() => client.append(path, raw, { flags }));
-    const { uidValidity } = yield* attempt(() => selectFolder(client, path));
+    const { uidValidity } = yield* selectFolder(client, path);
     yield* evaluate(owner.assertActive);
     if (appended && appended.uidValidity !== uidValidity) return yield* new DraftChanged();
     const versions = yield* versionUids(accountId, client, draftId, path, uidValidity);
@@ -340,7 +340,7 @@ export const deleteDraft = Effect.fnUntraced(function* (
   const ids = found.uids.map((uid) => messageId(found.uidValidity, uid, found.path));
   if (expectRevision && ids.at(-1) !== expectRevision) return yield* new DraftChanged();
   yield* useImap(accountId, (client) =>
-    attempt(() => selectFolder(client, found.path, found.uidValidity)).pipe(
+    selectFolder(client, found.path, found.uidValidity).pipe(
       Effect.andThen(removeUids(owner, client, found.uids)),
     ),
   );
@@ -363,11 +363,11 @@ export const findDraftId = Effect.fnUntraced(function* (accountId: string, id: s
   if (isDraft && header) return header;
   const { path, uid, uidValidity } = parseMessageId(id);
   return yield* useImap(accountId, (client) =>
-    attempt(async () => {
-      if ((await foldersOf(accountId, client)).withRole("DRAFT")?.path !== path) return null;
-      const mailbox = await selectFolder(client, path);
+    Effect.gen(function* () {
+      if ((yield* foldersOf(accountId, client)).withRole("DRAFT")?.path !== path) return null;
+      const mailbox = yield* selectFolder(client, path);
       if (mailbox.uidValidity !== uidValidity) return null;
-      const [message] = await client.fetch([uid], { envelope: true });
+      const [message] = yield* attempt(() => client.fetch([uid], { envelope: true }));
       return message?.envelope?.messageId ?? null;
     }),
   );

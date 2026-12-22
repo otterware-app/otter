@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { isAccountId } from "@otter/runtime/connections/account-store";
 import { UserError } from "@otter/runtime/logger";
 import { runs } from "@otter/runtime/modules";
@@ -46,7 +47,7 @@ export function selectMailFile({
     if (attachmentId === undefined) return { subject, bodyHtml, bodyText };
     const part = message.attachments.find((item) => item.id === attachmentId);
     if (!part || !attachmentId) throw new UserError("That attachment isn't on this email.");
-    const bytes = await getAttachmentBytes(accountId, messageId, attachmentId);
+    const bytes = await Effect.runPromise(getAttachmentBytes(accountId, messageId, attachmentId));
     owner.assertActive();
     return {
       subject,

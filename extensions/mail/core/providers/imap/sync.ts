@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import {
   ImapError,
@@ -12,7 +14,14 @@ import { hasPendingLabelWrites } from "../../storage/pending-label-writes.ts";
 import * as store from "../../storage/mail-store.ts";
 import type { MailLabel, MessageSummary } from "@otter/contracts/mail-model";
 import type { SyncContext } from "../provider.ts";
-import { FolderChanged, FolderGone, inFolder, withImap } from "./connection.ts";
+import {
+  FolderChanged,
+  FolderGone,
+  inCallersLane,
+  inFolder,
+  useImap,
+  withImap,
+} from "./connection.ts";
 import {
   FLAG_LABELS,
   labelsFor,
@@ -59,7 +68,7 @@ const writeState = (accountId: string, state: SyncState) =>
 
 export async function syncImap(accountId: string, ctx: SyncContext): Promise<void> {
   ctx.update({ phase: "labels" });
-  const { folders, statuses } = await readFolders(accountId);
+  const { folders, statuses } = await inCallersLane(readFolders(accountId));
   ctx.assertActive();
   if (writeLabels(accountId, labelsOf(accountId, folders, statuses))) ctx.bumpRevision();
 
@@ -199,23 +208,26 @@ function writeLabels(accountId: string, labels: MailLabel[]): boolean {
   return key(before) !== key(store.getLabels(accountId));
 }
 
-function readFolders(accountId: string) {
-  return withImap(accountId, async (client) => {
-    if (client.mailbox) await client.noop();
-    const folders = await listFolders(accountId, client);
-    const statuses = new Map<string, MailboxStatus>();
-    for (const folder of folders.synced) {
-      const status = await client.status(folder.path).catch(() => null);
-      if (status) statuses.set(folder.path, status);
-    }
-    return { folders, statuses };
-  });
-}
+const readFolders = (accountId: string) =>
+  useImap(accountId, (client) =>
+    Effect.gen(function* () {
+      if (client.mailbox) yield* attempt(() => client.noop());
+      const folders = yield* listFolders(accountId, client);
+      const statuses = new Map<string, MailboxStatus>();
+      for (const { path } of folders.synced) {
+        const status = yield* attempt(() => client.status(path)).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (status) statuses.set(path, status);
+      }
+      return { folders, statuses };
+    }),
+  );
 
-export async function readLabels(accountId: string): Promise<MailLabel[]> {
-  const { folders, statuses } = await readFolders(accountId);
-  return labelsOf(accountId, folders, statuses);
-}
+export const readLabels = (accountId: string) =>
+  Effect.map(readFolders(accountId), ({ folders, statuses }) =>
+    labelsOf(accountId, folders, statuses),
+  );
 
 const isDeleted = (message: FetchedMessage) =>
   message.flags?.some((flag) => flag.toLowerCase() === "\\deleted") ?? false;
@@ -316,7 +328,7 @@ class FolderSync {
         : undefined;
     const opened = await withImap(this.accountId, async (client) => {
       const mailbox = await client.select(path, { qresync }).catch((err: unknown) => {
-        throw err instanceof ImapError && err.status === "NO" ? new FolderGone(path) : err;
+        throw err instanceof ImapError && err.status === "NO" ? new FolderGone({ path }) : err;
       });
       return {
         mailbox,

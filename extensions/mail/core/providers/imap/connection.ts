@@ -9,6 +9,7 @@ import { backendCache } from "@otter/runtime/cache";
  * just did, sync, and offline downloads.
  */
 
+import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
@@ -319,16 +320,15 @@ export const useImap = Effect.fnUntraced(function* <A>(
   );
 });
 
+/** Runs what a Promise caller asked for in the lane `tier` put it in. */
+export const inCallersLane = <A>(work: Effect.Effect<A, Error>) =>
+  Effect.runPromise(Effect.provideService(work, CurrentLane, tier().get()));
+
 export const withImap = <T>(
   accountId: string,
   fn: (client: ImapClient) => Promise<T>,
   opts?: Use,
-): Promise<T> =>
-  Effect.runPromise(
-    useImap(accountId, (client) => attempt(() => fn(client)), opts).pipe(
-      Effect.provideService(CurrentLane, tier().get()),
-    ),
-  );
+): Promise<T> => inCallersLane(useImap(accountId, (client) => attempt(() => fn(client)), opts));
 
 /** A folder was recreated (new UIDVALIDITY) while we worked in it: the next sync starts it over. */
 export class FolderChanged extends Error {
@@ -337,33 +337,33 @@ export class FolderChanged extends Error {
   }
 }
 
-export class FolderGone extends Error {
-  constructor(path: string, options?: { cause?: unknown }) {
-    super(`The folder ${path} is gone.`, options);
+export class FolderGone extends Data.TaggedError("FolderGone")<{ path: string; cause?: unknown }> {
+  override get message() {
+    return `The folder ${this.path} is gone.`;
   }
 }
 
 /** Selects `path` unless it already is; with `uidValidity`, insists it's still that folder. */
-export async function selectFolder(
+export const selectFolder = Effect.fnUntraced(function* (
   client: ImapClient,
   path: string,
   uidValidity?: number,
-): Promise<SelectedMailbox> {
-  let mailbox = client.mailbox;
-  if (mailbox?.path !== path || mailbox.readOnly) {
-    try {
-      mailbox = await client.select(path);
-    } catch (err) {
-      if (err instanceof ImapError && err.status === "NO")
-        throw new FolderGone(path, { cause: err });
-      throw err;
-    }
-  }
-  if (uidValidity !== undefined && mailbox.uidValidity !== uidValidity) {
-    throw new FolderChanged(path);
-  }
+): Effect.fn.Return<SelectedMailbox, Error | FolderGone> {
+  const selected = client.mailbox;
+  const mailbox =
+    selected?.path === path && !selected.readOnly
+      ? selected
+      : yield* attempt(() => client.select(path)).pipe(
+          Effect.mapError((error) =>
+            error instanceof ImapError && error.status === "NO"
+              ? new FolderGone({ path, cause: error })
+              : error,
+          ),
+        );
+  if (uidValidity !== undefined && mailbox.uidValidity !== uidValidity)
+    return yield* Effect.fail(new FolderChanged(path));
   return mailbox;
-}
+});
 
 export const isMessageIdHeader = (value: string | null | undefined): value is string =>
   !!value && /^<[^<>\s]+>$/.test(value);
@@ -372,16 +372,16 @@ export const isMessageIdHeader = (value: string | null | undefined): value is st
  * The selected folder's messages whose Message-ID is exactly `header`, UIDs
  * ascending. SEARCH HEADER matches substrings, so its answers are checked.
  */
-export async function findByMessageId(client: ImapClient, header: string): Promise<number[]> {
+export const findByMessageId = Effect.fnUntraced(function* (client: ImapClient, header: string) {
   if (!isMessageIdHeader(header)) return [];
-  const found = await client.search({ messageId: header, deleted: false });
+  const found = yield* attempt(() => client.search({ messageId: header, deleted: false }));
   if (found.length === 0) return [];
-  const fetched = await client.fetch(found, { envelope: true });
+  const fetched = yield* attempt(() => client.fetch(found, { envelope: true }));
   return fetched
     .filter((m) => m.envelope?.messageId?.trim() === header)
     .map((m) => m.uid)
     .sort((a, b) => a - b);
-}
+});
 
 /** `withImap` with `path` selected (and still at `uidValidity`, when given). */
 export function inFolder<T>(
@@ -392,7 +392,8 @@ export function inFolder<T>(
 ): Promise<T> {
   return withImap(
     accountId,
-    async (client) => fn(client, await selectFolder(client, path, opts.uidValidity)),
+    async (client) =>
+      fn(client, await Effect.runPromise(selectFolder(client, path, opts.uidValidity))),
     opts,
   );
 }

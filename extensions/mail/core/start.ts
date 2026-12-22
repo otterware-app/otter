@@ -47,24 +47,9 @@ const startMail = Effect.gen(function* () {
       attempt(() => syncAllAccounts({ force: true })),
     ),
   );
-  yield* Effect.forkScoped(
-    supervised(
-      "Mail.prune",
-      attempt(() => pruneAttachmentCache()),
-    ),
-  );
-  yield* Effect.forkScoped(
-    supervised(
-      "Mail.signatures",
-      attempt(() => refreshSignatures()),
-    ),
-  );
-  yield* Effect.forkScoped(
-    supervised(
-      "Mail.profiles",
-      attempt(() => refreshMailProfiles()),
-    ),
-  );
+  yield* Effect.forkScoped(supervised("Mail.prune", pruneAttachmentCache));
+  yield* Effect.forkScoped(supervised("Mail.signatures", refreshSignatures()));
+  yield* Effect.forkScoped(supervised("Mail.profiles", refreshMailProfiles()));
 });
 
 const openMail = Effect.gen(function* () {

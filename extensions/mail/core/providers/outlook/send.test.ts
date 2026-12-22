@@ -23,8 +23,8 @@ vi.mock("@otter/runtime/connections/graph", async (original) => {
 vi.mock("./folders.ts", () => ({
   folderLabel: () => "DRAFT",
   isSyncedFolder: () => true,
-  stillInMailbox: async () => true,
-  wellKnownId: async (_account: string, id: string) => id,
+  stillInMailbox: () => Effect.succeed(true),
+  wellKnownId: (_account: string, id: string) => Effect.succeed(id),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({ deleteMessage: vi.fn() }));
 

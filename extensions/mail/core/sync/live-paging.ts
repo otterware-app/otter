@@ -6,7 +6,6 @@ import * as Option from "effect/Option";
 
 import { supervised } from "@otter/runtime/background";
 import { backendCache } from "@otter/runtime/cache";
-import { attempt } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { jobsByKey } from "@otter/runtime/jobs";
 import { findProvider, isSignedIn } from "../providers/index.ts";
@@ -70,17 +69,15 @@ const fillPage = Effect.fn("Mail.fillPage")(function* ({ accountId, labelId, sta
   const provider = findProvider(accountId);
   const cursor = state.cursors.get(labelId);
   if (cursor?.exhausted || !provider?.listIds) return;
-  const page = yield* attempt(() =>
-    provider.listIds!(accountId, {
-      labelIds: labelId ? [labelId] : [],
-      pageToken: cursor?.pageToken,
-      maxResults: LIVE_PAGE_SIZE,
-    }),
-  );
+  const page = yield* provider.listIds(accountId, {
+    labelIds: labelId ? [labelId] : [],
+    pageToken: cursor?.pageToken,
+    maxResults: LIVE_PAGE_SIZE,
+  });
   if (!current(state)) return;
   const fresh = store.filterUnknownIds(accountId, page.ids);
   if (fresh.length > 0) {
-    const rows = yield* attempt(() => provider.getSummaries(accountId, fresh));
+    const rows = yield* provider.getSummaries(accountId, fresh);
     if (!current(state)) return;
     // A concurrent sync may already have written a newer copy.
     const missing = new Set(store.filterUnknownIds(accountId, fresh));
@@ -136,15 +133,13 @@ const reconcile = Effect.fn("Mail.reconcileUnread")(function* (state: Paging, la
   const last = state.checked.get(labelId);
   if (last !== undefined && Date.now() - last < RECONCILE_COOLDOWN_MS) return;
   state.checked.set(labelId, Date.now());
-  const { ids } = yield* attempt(() =>
-    provider.listIds!(accountId, {
-      labelIds: [labelId, "UNREAD"],
-      maxResults: Math.min(expected, 100),
-      spamTrash: false,
-    }),
-  );
+  const { ids } = yield* provider.listIds(accountId, {
+    labelIds: [labelId, "UNREAD"],
+    maxResults: Math.min(expected, 100),
+    spamTrash: false,
+  });
   if (!current(state) || !ids.length || hasPendingLabelWrites(accountId)) return;
-  const rows = yield* attempt(() => provider.getSummaries(accountId, ids));
+  const rows = yield* provider.getSummaries(accountId, ids);
   if (current(state) && rows.length && !hasPendingLabelWrites(accountId)) {
     store.upsertMessages(accountId, rows);
     broadcast("gmail:mail-changed");

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { ImapFolder, SpecialUse } from "../../../protocols/index.ts";
@@ -175,7 +176,8 @@ it("syncs a selected shared folder outside the personal listing without changing
     [path]: "\\Sent",
   });
   const { accountId } = await mailbox("Sent");
-  const ids = async () => (await provider.listLabels(accountId)).map((label) => label.id);
+  const ids = async () =>
+    (await Effect.runPromise(provider.listLabels(accountId))).map((label) => label.id);
   expect(await ids()).not.toContain(path);
   await accounts.editAccount(accountId, (account) => ({ ...account, sharedFolders: [path] }));
   expect(await ids()).toEqual(expect.arrayContaining(["SENT", path]));
@@ -191,12 +193,13 @@ it("restores one message you sent to Sent, and one you received to the Inbox", a
   });
   const { accountId } = await mailbox("Trash");
   for (const message of store.getThreadMessages(accountId, "t")) {
-    if (message.id.endsWith(":INBOX")) await provider.trashMessage(accountId, message.id);
+    if (message.id.endsWith(":INBOX"))
+      await Effect.runPromise(provider.trashMessage(accountId, message.id));
     store.setKv(`imapTrashedFrom:${accountId}`, "{}");
   }
   const trashed = store.getThreadMessages(accountId, "t");
   expect(trashed.map((m) => m.id.split(":")[2])).toEqual(["Trash", "Trash"]);
-  for (const { id } of trashed) await provider.untrashMessage(accountId, id);
+  for (const { id } of trashed) await Effect.runPromise(provider.untrashMessage(accountId, id));
   expect(
     store.getThreadMessages(accountId, "t").map((m) => [m.fromEmail, m.id.split(":")[2]]),
   ).toEqual(
@@ -217,13 +220,13 @@ describe("Archiving over IMAP", () => {
     });
     const { accountId } = await mailbox("Sent");
 
-    await provider.modifyThread(accountId, "t", { removeLabelIds: ["INBOX"] });
+    await Effect.runPromise(provider.modifyThread(accountId, "t", { removeLabelIds: ["INBOX"] }));
     expect(server.commands).toContain('UID MOVE 1 "Old mail"');
     expect(thread(accountId)).toEqual([
       { path: "Old mail", labels: ["ARCHIVE", "UNREAD"] },
       { path: "Sent", labels: ["SENT"] },
     ]);
-    const labels = await provider.listLabels(accountId);
+    const labels = await Effect.runPromise(provider.listLabels(accountId));
     expect(labels.find((l) => l.id === "ARCHIVE")).toMatchObject({
       type: "system",
       total: 1,
@@ -231,7 +234,7 @@ describe("Archiving over IMAP", () => {
     });
     expect(labels.find((l) => l.id === "Archive")).toMatchObject({ type: "user" });
 
-    await provider.modifyThread(accountId, "t", { addLabelIds: ["INBOX"] });
+    await Effect.runPromise(provider.modifyThread(accountId, "t", { addLabelIds: ["INBOX"] }));
     expect(server.commands.at(-1)).toBe("UID MOVE 1 INBOX");
     expect(thread(accountId)).toEqual([
       { path: "INBOX", labels: ["INBOX", "UNREAD"] },
@@ -247,11 +250,11 @@ describe("Archiving over IMAP", () => {
     });
     const { accountId } = await mailbox("Sent");
 
-    await provider.modifyThread(accountId, "t", { removeLabelIds: ["INBOX"] });
+    await Effect.runPromise(provider.modifyThread(accountId, "t", { removeLabelIds: ["INBOX"] }));
     expect(server.commands).toContain('UID MOVE 1 "Archives"');
     expect(thread(accountId)[0]).toEqual({ path: "Archives", labels: ["ARCHIVE", "UNREAD"] });
 
-    await provider.modifyThread(accountId, "t", { removeLabelIds: ["ARCHIVE"] });
+    await Effect.runPromise(provider.modifyThread(accountId, "t", { removeLabelIds: ["ARCHIVE"] }));
     expect(thread(accountId)).toEqual([
       { path: "INBOX", labels: ["INBOX", "UNREAD"] },
       { path: "Sent", labels: ["SENT"] },
@@ -265,7 +268,7 @@ describe("Archiving over IMAP", () => {
     });
     const { accountId } = await mailbox("Sent");
 
-    await provider.modifyThread(accountId, "t", { removeLabelIds: ["INBOX"] });
+    await Effect.runPromise(provider.modifyThread(accountId, "t", { removeLabelIds: ["INBOX"] }));
     const created = server.commands.indexOf('CREATE "Archive" (USE (\\Archive))');
     expect(created).toBeGreaterThan(-1);
     expect(server.commands.slice(created)).toEqual(
@@ -289,7 +292,7 @@ describe("Archiving over IMAP", () => {
     });
     const { accountId } = await mailbox("[Gmail]/Sent Mail");
 
-    await provider.modifyThread(accountId, "t", { removeLabelIds: ["INBOX"] });
+    await Effect.runPromise(provider.modifyThread(accountId, "t", { removeLabelIds: ["INBOX"] }));
     expect(server.commands).toContain('UID MOVE 1 "[Gmail]/All Mail"');
     expect(server.commands.some((c) => c.startsWith("CREATE"))).toBe(false);
     expect(server.boxes.get("Archive")!.uids).toEqual([]);
@@ -297,11 +300,13 @@ describe("Archiving over IMAP", () => {
       { path: "[Gmail]/All Mail", labels: ["UNREAD"] },
       { path: "[Gmail]/Sent Mail", labels: ["SENT"] },
     ]);
-    expect((await provider.listLabels(accountId)).map((l) => l.id)).not.toContain("ARCHIVE");
+    expect(
+      (await Effect.runPromise(provider.listLabels(accountId))).map((l) => l.id),
+    ).not.toContain("ARCHIVE");
 
     // Undo: a copy back into the inbox; taking it out of All Mail would delete it in Gmail.
     const sent = server.commands.length;
-    await provider.modifyThread(accountId, "t", { addLabelIds: ["INBOX"] });
+    await Effect.runPromise(provider.modifyThread(accountId, "t", { addLabelIds: ["INBOX"] }));
     const undo = server.commands.slice(sent);
     expect(undo).toContain("UID COPY 1 INBOX");
     expect(undo.some((c) => /MOVE|STORE|EXPUNGE/.test(c))).toBe(false);
@@ -321,7 +326,7 @@ describe("Deleting a folder over IMAP", () => {
     });
     const { accountId } = await mailbox("Sent");
 
-    await provider.deleteLabel(accountId, "Projects");
+    await Effect.runPromise(provider.deleteLabel(accountId, "Projects"));
     expect(server.commands).toContain('DELETE "Projects"');
     expect(server.boxes.has("Projects")).toBe(false);
   });
@@ -333,13 +338,17 @@ describe("Deleting a folder over IMAP", () => {
       Projects: "",
     });
     const { accountId } = await mailbox("Sent");
-    expect((await provider.listLabels(accountId)).map((l) => l.id)).toContain("Projects");
+    expect((await Effect.runPromise(provider.listLabels(accountId))).map((l) => l.id)).toContain(
+      "Projects",
+    );
     server.boxes.delete("Projects");
     const sent = server.commands.length;
 
-    await provider.deleteLabel(accountId, "Projects");
+    await Effect.runPromise(provider.deleteLabel(accountId, "Projects"));
     expect(server.commands.slice(sent).filter(destructive)).toEqual([]);
-    expect((await provider.listLabels(accountId)).map((l) => l.id)).not.toContain("Projects");
+    expect(
+      (await Effect.runPromise(provider.listLabels(accountId))).map((l) => l.id),
+    ).not.toContain("Projects");
     expect(thread(accountId)).toEqual([
       { path: "INBOX", labels: ["INBOX", "UNREAD"] },
       { path: "Sent", labels: ["SENT"] },
@@ -357,7 +366,7 @@ describe("Deleting a folder over IMAP", () => {
     const sent = server.commands.length;
 
     for (const labelId of ["INBOX", "SENT", "Sent", "ARCHIVE", "Kept", "SPAM", "Junk", "TRASH"]) {
-      await expect(provider.deleteLabel(accountId, labelId)).rejects.toThrow(
+      await expect(Effect.runPromise(provider.deleteLabel(accountId, labelId))).rejects.toThrow(
         "Only your own folders can be deleted.",
       );
     }
@@ -377,12 +386,12 @@ describe("Renaming a folder over IMAP", () => {
     server.boxes.delete("Projects");
 
     await expect(
-      provider.updateLabel(accountId, { labelId: "Projects", name: "Plans" }),
+      Effect.runPromise(provider.updateLabel(accountId, { labelId: "Projects", name: "Plans" })),
     ).rejects.toThrow("That folder isn't on the server any more.");
     for (const labelId of ["SENT", "Sent", "TRASH"]) {
-      await expect(provider.updateLabel(accountId, { labelId, name: "Plans" })).rejects.toThrow(
-        "Only your own folders can be renamed.",
-      );
+      await expect(
+        Effect.runPromise(provider.updateLabel(accountId, { labelId, name: "Plans" })),
+      ).rejects.toThrow("Only your own folders can be renamed.");
     }
     expect(server.commands.some((c) => c.startsWith("RENAME"))).toBe(false);
   });

@@ -37,7 +37,7 @@ async function addDemoMailbox(mailbox: DemoMailbox): Promise<void> {
   const account = await addDemoAccount(mailbox);
   mailSync.syncAccount(account.id, { force: true });
   await Effect.runPromise(accountAdded(account));
-  void refreshSignatures();
+  void Effect.runPromise(refreshSignatures());
   broadcast("gmail:accounts-changed");
 }
 

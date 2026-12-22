@@ -1,9 +1,9 @@
 import * as Effect from "effect/Effect";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import { mailEnabled } from "../visibility.ts";
 import { snoozeThread, listSchedules, cancelSchedule, futureTime } from "../sync/mail-schedule.ts";
-import { assertMailbox, assertString } from "./input.ts";
+import { assertString, requiredMailbox, requiredString } from "./input.ts";
 
 export const schedule = {
   listSchedules: () =>
@@ -16,11 +16,10 @@ export const schedule = {
     ),
 
   snoozeThread: (p) =>
-    attempt(() =>
-      snoozeThread(
-        assertMailbox(p?.accountId),
-        assertString(p?.threadId, "threadId"),
-        futureTime(p?.dueAt),
-      ),
-    ),
+    Effect.gen(function* () {
+      const accountId = yield* requiredMailbox(p?.accountId);
+      const threadId = yield* requiredString(p?.threadId, "threadId");
+      const dueAt = yield* evaluate(() => futureTime(p?.dueAt));
+      yield* snoozeThread(accountId, threadId, dueAt);
+    }),
 } satisfies Partial<Operations<MailOperations>>;

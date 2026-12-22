@@ -127,8 +127,8 @@ async function fetchAndStore(
     return fetched;
   };
   return platform().offlineDownloads
-    ? write(await fetchMessagesForIds(accountId, ids), store.upsertMessageDetails)
-    : write(await fetchMetadataForIds(accountId, ids), store.upsertMessages);
+    ? write(await inCallersLane(fetchMessagesForIds(accountId, ids)), store.upsertMessageDetails)
+    : write(await inCallersLane(fetchMetadataForIds(accountId, ids)), store.upsertMessages);
 }
 
 const LABEL_DETAIL_MIN_GAP_MS = 60_000;
@@ -144,13 +144,13 @@ async function refreshLabels(
   const age = Date.now() - state.labelsAt;
   let due = age > LABEL_DETAIL_MAX_AGE_MS || (state.labelsDirty && age > LABEL_DETAIL_MIN_GAP_MS);
   if (!due) {
-    const names = await listLabelNames(accountId, "sync");
+    const names = await inCallersLane(listLabelNames(accountId, "sync"));
     ctx.assertActive();
     const cached = new Map(store.getLabels(accountId).map((l) => [l.id, l.name]));
     due = names.length !== cached.size || names.some((l) => cached.get(l.id) !== l.name);
   }
   if (!due) return false;
-  const labels = await listLabels(accountId, "sync");
+  const labels = await inCallersLane(listLabels(accountId, "sync"));
   ctx.assertActive();
   store.upsertLabels(accountId, labels);
   state.labelsAt = Date.now();
@@ -199,11 +199,9 @@ async function fillMailbox(accountId: string, ctx: SyncContext): Promise<void> {
   ctx.update({ phase: "full", synced, total });
   if (resume) logger.info("mail-sync", `full sync resuming for ${accountId} at ${synced}`);
 
-  const inbox = await listMessageIdsPage(accountId, {
-    labelIds: ["INBOX"],
-    maxResults: 500,
-    spamTrash: false,
-  });
+  const inbox = await inCallersLane(
+    listMessageIdsPage(accountId, { labelIds: ["INBOX"], maxResults: 500, spamTrash: false }),
+  );
   ctx.assertActive();
   const inboxFresh = store.filterUnknownIds(accountId, inbox.ids);
   for (let i = 0; i < inboxFresh.length; i += META_CHUNK) {
@@ -217,7 +215,7 @@ async function fillMailbox(accountId: string, ctx: SyncContext): Promise<void> {
     accountId,
     async (pageToken) => {
       try {
-        return await listMessageIdsPage(accountId, { pageToken, spamTrash: false });
+        return await inCallersLane(listMessageIdsPage(accountId, { pageToken, spamTrash: false }));
       } catch (err) {
         if (
           !resume ||
@@ -228,7 +226,7 @@ async function fillMailbox(accountId: string, ctx: SyncContext): Promise<void> {
           throw err;
         ctx.assertActive();
         store.setKv(cursorKey(accountId), "");
-        return listMessageIdsPage(accountId, { spamTrash: false });
+        return inCallersLane(listMessageIdsPage(accountId, { spamTrash: false }));
       }
     },
     resume,
@@ -287,7 +285,7 @@ async function applyChanges(
 async function fillCategories(accountId: string, ctx: SyncContext): Promise<void> {
   for (const label of store.getLabels(accountId)) {
     if (!label.id.startsWith("CATEGORY_")) continue;
-    const ids = await listAllIds(accountId, label.id);
+    const ids = await inCallersLane(listAllIds(accountId, label.id));
     await applyChanges(
       accountId,
       ids.map((id) => [{ kind: "labelsAdded", id, labelIds: [label.id] }]),
@@ -314,12 +312,12 @@ async function refreshMailbox(accountId: string, ctx: SyncContext): Promise<void
   // What the cache held before listing; rows written after are the feed's,
   // newer than the listing.
   const cached = store.getAllMessageLabels(accountId);
-  const all = await listAllIds(accountId);
+  const all = await inCallersLane(listAllIds(accountId));
   ctx.update({ total: all.length });
   const listed = new Set(all);
   const members = new Map<string, Set<string>>();
   for (const label of store.getLabels(accountId)) {
-    members.set(label.id, new Set(await listAllIds(accountId, label.id)));
+    members.set(label.id, new Set(await inCallersLane(listAllIds(accountId, label.id))));
   }
 
   ctx.assertActive();
@@ -431,7 +429,7 @@ async function learnDraftIds(
 async function backfillSpamTrash(accountId: string, ctx: SyncContext): Promise<void> {
   for (const labelId of ["SPAM", "TRASH"]) {
     const pages = gmailPages(accountId, (pageToken) =>
-      listMessageIdsPage(accountId, { pageToken, labelIds: [labelId] }),
+      inCallersLane(listMessageIdsPage(accountId, { pageToken, labelIds: [labelId] })),
     );
     for await (const page of pages) {
       ctx.assertActive();

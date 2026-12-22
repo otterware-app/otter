@@ -7,7 +7,7 @@ import {
   type MailLabel,
   type MessageSummary,
 } from "@otter/contracts/mail-model";
-import { attachmentBytes } from "../queries.ts";
+import { getAttachmentBytes } from "../storage/attachment-cache.ts";
 import { turnedOffMailboxes } from "../visibility.ts";
 import { address, bodyText, decodeEntities, localTime, withoutQuote } from "../text.ts";
 import {
@@ -321,7 +321,7 @@ export const readingTools: AgentTool[] = [
           return yield* Effect.fail(
             new Error(`Message ${messageId} has no attachment ${attachmentId}.`),
           );
-        const bytes = yield* attachmentBytes(account.id, messageId, attachmentId);
+        const bytes = yield* getAttachmentBytes(account.id, messageId, attachmentId);
         const path = yield* attempt(() =>
           ctx.caller.files!.save(meta.filename || "attachment", bytes),
         );

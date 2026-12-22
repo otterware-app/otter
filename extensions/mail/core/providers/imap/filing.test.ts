@@ -40,8 +40,8 @@ vi.mock("./connection.ts", async (actual) => {
 });
 vi.mock("./folders.ts", async (actual) => ({
   ...(await actual<object>()),
-  foldersOf: async () => ({ withRole: fake.withRole }),
-  ensureFolder: fake.ensureFolder,
+  foldersOf: () => Effect.succeed({ withRole: fake.withRole }),
+  ensureFolder: () => Effect.promise(() => fake.ensureFolder()),
 }));
 
 beforeEach(() => {

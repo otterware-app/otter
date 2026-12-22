@@ -1,3 +1,4 @@
+import { mailProvider } from "./mail-provider.ts";
 import * as Effect from "effect/Effect";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import { DatabaseSync } from "node:sqlite";
@@ -6,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { ErrorKind, MailProvider } from "@otter/extension-mail/core/providers/provider";
+import type { Promised } from "@otter/runtime/testing";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 
 class FakeNotFoundError extends Error {
@@ -16,7 +18,10 @@ class FakeTransientError extends Error {
   readonly kind: ErrorKind = "network";
 }
 
-let currentProvider: Partial<MailProvider> & {
+let currentProvider: {
+  getThread?: Promised<NonNullable<MailProvider["getThread"]>>;
+  getMessage?: Promised<MailProvider["getMessage"]>;
+
   kind: MailProvider["kind"];
   errorKind: (err: unknown) => ErrorKind | null;
 };
@@ -25,8 +30,8 @@ const syncCalls: Array<{ accountId: string; opts: unknown }> = [];
 const forgotten: Array<{ accountId: string; messageId: string }> = [];
 
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  providerFor: () => currentProvider,
-  findProvider: () => currentProvider,
+  providerFor: () => mailProvider(currentProvider),
+  findProvider: () => mailProvider(currentProvider),
   isSignedIn: () => true,
   capabilitiesOf: () => ({}),
   signedOutMessage: () => "Signed out",

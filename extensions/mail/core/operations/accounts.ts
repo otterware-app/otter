@@ -52,15 +52,11 @@ export const accounts = {
       const owner = captureMailbox();
       yield* background(
         "Mail.signatures",
-        attempt(async () => {
-          if (owner.current()) await refreshSignatures();
-        }),
+        Effect.suspend(() => (owner.current() ? refreshSignatures() : Effect.void)),
       );
       yield* background(
         "Mail.profiles",
-        attempt(async () => {
-          if (owner.current()) await refreshMailProfiles();
-        }),
+        Effect.suspend(() => (owner.current() ? refreshMailProfiles() : Effect.void)),
       );
     }),
 
@@ -112,14 +108,11 @@ export const accounts = {
         ),
       );
       if (signature !== undefined)
-        updated = yield* attempt(() => saveSignature(updated, signature, owner.assertActive));
+        updated = yield* saveSignature(updated, signature, owner.assertActive);
       const sendAs = p?.sendAs;
-      if (Array.isArray(sendAs))
-        updated = yield* attempt(() => saveSendAs(updated, sendAs, owner.assertActive));
+      if (Array.isArray(sendAs)) updated = yield* saveSendAs(updated, sendAs, owner.assertActive);
       if (Array.isArray(p?.aliasMailboxes)) {
-        updated = yield* attempt(() =>
-          saveAliasMailboxes(updated, p.aliasMailboxes, owner.assertActive),
-        );
+        updated = yield* saveAliasMailboxes(updated, p.aliasMailboxes, owner.assertActive);
       }
       yield* evaluate(owner.assertActive);
       broadcast("gmail:accounts-changed");
@@ -156,7 +149,7 @@ export const accounts = {
       const accountId = yield* requiredMailbox(p?.accountId);
       const email = yield* requiredString(p?.email, "email");
       const owner = captureMailActivity(accountId)!;
-      const avatar = yield* attempt(() => getSenderAvatar(accountId, email));
+      const avatar = yield* getSenderAvatar(accountId, email);
       yield* evaluate(owner.assertActive);
       return avatar;
     }),

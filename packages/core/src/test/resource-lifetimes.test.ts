@@ -51,8 +51,8 @@ async function open(preferences: Record<string, string> = {}) {
   const sync = vi.spyOn(gmailProvider, "sync").mockResolvedValue();
   const send = vi.spyOn(gmailProvider, "send").mockReturnValue(Effect.succeed({}));
   vi.spyOn(gmailProvider, "needsBackfill").mockReturnValue(false);
-  vi.spyOn(gmailProvider.signatures!, "get").mockResolvedValue("");
-  vi.spyOn(gmailProvider, "sendAs").mockResolvedValue([]);
+  vi.spyOn(gmailProvider.signatures!, "get").mockReturnValue(Effect.succeed(""));
+  vi.spyOn(gmailProvider, "sendAs").mockReturnValue(Effect.succeed([]));
   const host = await boot([account], [], preferences, ["mail", "calendar"]);
   const setUi = (key: string, value: unknown) =>
     host.backend.invoke("preferences:setUi", { key, value: JSON.stringify(value) });
@@ -108,7 +108,7 @@ it("reads only a matching attachment and never substitutes the email for a missi
     { ...message, hasAttachments: true, attachments: [receipt] },
   ]);
   const bytes = Uint8Array.of(1, 2, 3);
-  const fetch = vi.spyOn(gmailProvider, "fetchAttachment").mockResolvedValue(bytes);
+  const fetch = vi.spyOn(gmailProvider, "fetchAttachment").mockReturnValue(Effect.succeed(bytes));
   for (const attachmentId of ["", "other"]) {
     await expect(selectMailFile({ ...selection, attachmentId })()).rejects.toThrow(
       "isn't on this email",
@@ -135,11 +135,13 @@ it("retires an attachment read if the mailbox is switched off and back on", asyn
   ]);
   const started = gate();
   const release = gate();
-  vi.spyOn(gmailProvider, "fetchAttachment").mockImplementation(async () => {
-    started.resolve();
-    await release.promise;
-    return Uint8Array.of(1, 2, 3);
-  });
+  vi.spyOn(gmailProvider, "fetchAttachment").mockImplementation(
+    answering(async () => {
+      started.resolve();
+      await release.promise;
+      return Uint8Array.of(1, 2, 3);
+    }),
+  );
   const pending = selectMailFile({ ...selection, attachmentId: receipt.id })();
   await started.promise;
   await mailbox(true);
@@ -318,11 +320,13 @@ it("does not cache labels returned by a previously disabled mailbox", async () =
   const { backend, mailbox } = await open();
   const started = gate(),
     release = gate();
-  vi.spyOn(gmailProvider, "listLabels").mockImplementation(async () => {
-    started.resolve();
-    await release.promise;
-    return [{ id: "old", name: "Previous", type: "user" }];
-  });
+  vi.spyOn(gmailProvider, "listLabels").mockImplementation(
+    answering(async () => {
+      started.resolve();
+      await release.promise;
+      return [{ id: "old", name: "Previous", type: "user" }];
+    }),
+  );
   const result = backend.invoke("gmail:listLabels", { accountId });
   await started.promise;
   await mailbox(true);
@@ -407,15 +411,17 @@ it("cancels the old read and rejects stale sync callbacks across a rapid mailbox
   const { backend, mailbox, sync } = await open();
   const started = gate();
   const abort = vi.fn();
-  vi.spyOn(gmailProvider, "getMessage").mockImplementation(async (_id, _message, opened) => {
-    started.resolve();
-    return new Promise((_resolve, reject) =>
-      opened!.signal.addEventListener("abort", () => {
-        abort();
-        reject(opened!.signal.reason);
-      }),
-    );
-  });
+  vi.spyOn(gmailProvider, "getMessage").mockImplementation(
+    answering((_id, _message, opened) => {
+      started.resolve();
+      return new Promise((_resolve, reject) =>
+        opened!.signal.addEventListener("abort", () => {
+          abort();
+          reject(opened!.signal.reason);
+        }),
+      );
+    }),
+  );
   await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
   const previous = sync.mock.calls[0]![1];
   const pending = backend.invoke("gmail:getMessage", { accountId, messageId: message.id });

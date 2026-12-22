@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type {
@@ -105,6 +106,7 @@ class Server {
 let server: Server;
 vi.mock("../connection.ts", async (original) => ({
   ...(await original<typeof import("../connection.ts")>()),
+  useImap: (_account: string, use: (client: unknown) => unknown) => use(server.client),
   withImap: async (_account: string, use: (client: unknown) => unknown) => use(server.client),
   inFolder: async (
     _account: string,
@@ -122,7 +124,7 @@ const folder: ImapFolder = {
 };
 vi.mock("../folders.ts", async (original) => ({
   ...(await original<typeof import("../folders.ts")>()),
-  listFolders: async (_account: string, _client: ImapClient) => new Folders([folder]),
+  listFolders: (_account: string, _client: ImapClient) => Effect.sync(() => new Folders([folder])),
 }));
 
 useNodePlatform();

@@ -1,5 +1,7 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { answering } from "@otter/runtime/testing";
 import { forgetFolders, mailboxOf, readMailbox, type Mailbox } from "./folders.ts";
 
 const kv = new Map<string, string>();
@@ -16,9 +18,9 @@ vi.mock("../../storage/mail-store.ts", () => ({
 
 vi.mock("@otter/runtime/connections/graph", async (original) => ({
   ...(await original()),
-  graph,
-  graphAll,
-  graphBatch,
+  askGraph: (_answer: unknown, ...request: unknown[]) => answering(graph)(...request),
+  askGraphAll: (_item: unknown, ...request: unknown[]) => answering(graphAll)(...request),
+  graphBatch: answering(graphBatch),
 }));
 
 const ME = "me@contoso.test";
@@ -72,9 +74,9 @@ describe("Outlook readMailbox cancellation", () => {
       return {};
     });
 
-    await expect(readMailbox(ME, { signal: deadline.signal, mark: () => {} })).rejects.toThrow(
-      "timed out",
-    );
+    await expect(
+      Effect.runPromise(readMailbox(ME, { signal: deadline.signal, mark: () => {} })),
+    ).rejects.toThrow("timed out");
 
     expect(mailboxOf(ME)?.categories).toEqual([{ name: "Important", color: "preset0" }]);
     const persisted = JSON.parse(kv.get(`outlookMailbox:${ME}`)!) as Mailbox;
@@ -87,10 +89,12 @@ describe("Outlook readMailbox cancellation", () => {
       return {};
     });
 
-    const result = await readMailbox(ME, {
-      signal: new AbortController().signal,
-      mark: () => {},
-    });
+    const result = await Effect.runPromise(
+      readMailbox(ME, {
+        signal: new AbortController().signal,
+        mark: () => {},
+      }),
+    );
     expect(result.categories).toEqual([]);
   });
 
@@ -108,9 +112,9 @@ describe("Outlook readMailbox cancellation", () => {
       deadline.abort(reason);
       throw reason;
     });
-    await expect(readMailbox(ME, { signal: deadline.signal, mark: () => {} })).rejects.toThrow(
-      "timed out",
-    );
+    await expect(
+      Effect.runPromise(readMailbox(ME, { signal: deadline.signal, mark: () => {} })),
+    ).rejects.toThrow("timed out");
     expect(graphBatch).toHaveBeenCalledTimes(1);
 
     // Immediately retrying must still query Recoverable Items rather than waiting an hour.
@@ -120,7 +124,7 @@ describe("Outlook readMailbox cancellation", () => {
       { status: 200, body: { id: "rec-ver" } },
     ]);
     graph.mockResolvedValue({ value: [] });
-    const result = await readMailbox(ME);
+    const result = await Effect.runPromise(readMailbox(ME));
     expect(graphBatch).toHaveBeenCalledTimes(2);
     expect(result.wellKnown.recoverableitemsdeletions).toBe("rec-del");
   });
@@ -146,9 +150,9 @@ describe("Outlook readMailbox cancellation", () => {
       throw reason;
     });
 
-    await expect(readMailbox(ME, { signal: deadline.signal, mark: () => {} })).rejects.toThrow(
-      "timed out",
-    );
+    await expect(
+      Effect.runPromise(readMailbox(ME, { signal: deadline.signal, mark: () => {} })),
+    ).rejects.toThrow("timed out");
     expect(graphBatch).toHaveBeenCalledTimes(1);
     expect(mailboxOf(ME)?.wellKnown.recoverableitemsdeletions).toBeUndefined();
 
@@ -159,12 +163,12 @@ describe("Outlook readMailbox cancellation", () => {
       { status: 404, body: {} },
     ]);
     graph.mockResolvedValue({ value: [] });
-    const committed = await readMailbox(ME);
+    const committed = await Effect.runPromise(readMailbox(ME));
     expect(graphBatch).toHaveBeenCalledTimes(2);
     expect(committed.wellKnown.recoverableitemsdeletions).toBe("rec-del");
 
     // Once committed, missing recoverable folders are not re-queried immediately.
-    await readMailbox(ME);
+    await Effect.runPromise(readMailbox(ME));
     expect(graphBatch).toHaveBeenCalledTimes(2);
   });
 });

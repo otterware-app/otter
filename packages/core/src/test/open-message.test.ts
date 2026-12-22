@@ -1,7 +1,9 @@
+import { mailProvider } from "./mail-provider.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import type { Lane, Opened } from "@otter/extension-mail/core/providers/provider";
+import { CurrentLane, type Lane } from "@otter/runtime/connections/requests";
+import type { Opened } from "@otter/extension-mail/core/providers/provider";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
 import { openMessage as readMessage } from "@otter/extension-mail/core/open-message";
@@ -12,19 +14,28 @@ const openMessage = (...args: Parameters<typeof readMessage>) =>
 const forgetMessage = vi.hoisted(() => vi.fn());
 const provider = {
   kind: "gmail",
-  background: vi.fn((_lane: Lane, fn: () => Promise<unknown>) => fn()),
   currentMessageId: vi.fn<(accountId: string, id: string) => string>((_accountId, id) => id),
-  getMessage:
-    vi.fn<
-      (accountId: string, id: string, opened?: Opened, lane?: Lane) => Promise<MessageDetail>
-    >(),
+  getMessage: vi.fn<(accountId: string, id: string, opened?: Opened) => Promise<MessageDetail>>(),
   errorKind: (err: unknown) =>
     err instanceof Error && err.message === "gone" ? ("notFound" as const) : null,
 };
 const cached = new Map<string, MessageDetail>();
 const logged: unknown[] = [];
+const lanes: (Lane | undefined)[] = [];
 
-vi.mock("@otter/extension-mail/core/providers/index", () => ({ providerFor: () => provider }));
+vi.mock("@otter/extension-mail/core/providers/index", () => ({
+  providerFor: () => {
+    const { getMessage, ...rest } = mailProvider(provider);
+    return {
+      ...rest,
+      getMessage: (...request: Parameters<typeof getMessage>) =>
+        Effect.andThen(
+          Effect.map(CurrentLane, (lane) => lanes.push(lane)),
+          getMessage(...request),
+        ),
+    };
+  },
+}));
 vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
   getMessageDetail: (_accountId: string, id: string) => cached.get(id) ?? null,
   upsertMessageDetail: (_accountId: string, detail: MessageDetail) => cached.set(detail.id, detail),
@@ -38,8 +49,7 @@ beforeEach(() => {
   cached.clear();
   logged.length = 0;
   forgetMessage.mockReset();
-  provider.background.mockReset();
-  provider.background.mockImplementation((_lane: Lane, fn: () => Promise<unknown>) => fn());
+  lanes.length = 0;
   provider.getMessage.mockReset();
   provider.currentMessageId.mockReset();
   provider.currentMessageId.mockImplementation((_accountId, id) => id);
@@ -119,10 +129,9 @@ describe("opening a message", () => {
     // Duplicate prefetches share one background prefetch request with no Opened context.
     const prefetch1 = openMessage(ME, "m5", { prefetch: true });
     const prefetch2 = openMessage(ME, "m5", { prefetch: true });
-    expect(provider.background).toHaveBeenCalledTimes(1);
-    expect(provider.background).toHaveBeenCalledWith("prefetch", expect.any(Function));
+    expect(lanes).toEqual(["prefetch"]);
     expect(provider.getMessage).toHaveBeenCalledTimes(1);
-    expect(provider.getMessage).toHaveBeenNthCalledWith(1, ME, "m5", undefined, "prefetch");
+    expect(provider.getMessage).toHaveBeenNthCalledWith(1, ME, "m5");
 
     // An explicit open for the same message starts an "opened" read immediately instead of waiting behind prefetch.
     const explicit = openMessage(ME, "m5");
@@ -174,7 +183,7 @@ describe("opening a message", () => {
     const explicit = openMessage(ME, "m6");
     const prefetch = openMessage(ME, "m6", { prefetch: true });
     expect(provider.getMessage).toHaveBeenCalledTimes(1);
-    expect(provider.background).not.toHaveBeenCalled();
+    expect(lanes).toEqual([undefined]);
 
     finishOpen(detail("m6"));
     expect(await Promise.all([explicit, prefetch])).toEqual([detail("m6"), detail("m6")]);

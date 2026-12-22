@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { BatchRequest } from "@otter/runtime/connections/graph";
@@ -17,27 +18,22 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@otter/runtime/connections/graph", async (original) => ({
   ...(await original()),
-  graph: async (
-    _account: string,
-    path: string,
-    { method = "GET", body }: { method?: string; body?: unknown } = {},
-  ) => {
-    if (path === "/me/outlook/masterCategories" && method === "GET")
-      return { value: state.categories };
-    state.requests.push([method, path, body]);
-    return path.endsWith("/move") ? { id: "moved" } : {};
-  },
-  graphAll: async () => state.messages,
-  graphBatch: async (_account: string, requests: BatchRequest[]) =>
-    requests.map(({ method, url, body }) => {
-      if (method === "GET") return { status: 200, body: state.messages[0] };
-      state.requests.push([method, url, body]);
-      return { status: 200, body: {} };
-    }),
+  askGraph: (_answer: unknown, ...request: Parameters<typeof graph>) =>
+    Effect.sync(() => graph(...request)),
+  tellGraph: (...request: Parameters<typeof graph>) => Effect.sync(() => void graph(...request)),
+  askGraphAll: () => Effect.sync(() => state.messages),
+  graphBatch: (_account: string, requests: BatchRequest[]) =>
+    Effect.sync(() =>
+      requests.map(({ method, url, body }) => {
+        if (method === "GET") return { status: 200, body: state.messages[0] };
+        state.requests.push([method, url, body]);
+        return { status: 200, body: {} };
+      }),
+    ),
 }));
 vi.mock("./folders.ts", async (original) => ({
   ...(await original<typeof import("./folders.ts")>()),
-  readMailbox: async () => state.after,
+  readMailbox: () => Effect.sync(() => state.after),
 }));
 vi.mock("../../storage/mail-store.ts", () => ({
   getKv: (key: string) => state.kv.get(key) ?? null,
@@ -49,6 +45,17 @@ vi.mock("../../storage/pending-label-writes.ts", () => ({
   renamePendingLabel: (_account: string, from: string, to: string) =>
     state.relabelled.push(`${from} > ${to}`),
 }));
+
+function graph(
+  _account: string,
+  path: string,
+  { method = "GET", body }: { method?: string; body?: unknown } = {},
+) {
+  if (path === "/me/outlook/masterCategories" && method === "GET")
+    return { value: state.categories };
+  state.requests.push([method, path, body]);
+  return path.endsWith("/move") ? { id: "moved" } : {};
+}
 
 const ME = "me@contoso.test";
 const folder = (id: string, name: string, labelId: string | null = `folder:${id}`) => ({
@@ -102,8 +109,8 @@ beforeEach(() => {
 async function writes(m: ApiMessage, change: LabelChange, thread = false) {
   state.requests = [];
   state.messages = [m];
-  if (thread) await modifyThread(ME, "t", change);
-  else await modifyMessage(ME, "m", change);
+  if (thread) await Effect.runPromise(modifyThread(ME, "t", change));
+  else await Effect.runPromise(modifyMessage(ME, "m", change));
   return state.requests as [string, string, Record<string, unknown>][];
 }
 const movedTo = async (...args: Parameters<typeof writes>) =>
@@ -206,7 +213,7 @@ describe("Editing a label", () => {
 
   it("recolors a category in place", async () => {
     state.categories = [{ id: "c1", displayName: "Trip", color: "preset7" }];
-    await updateLabel(ME, { labelId: "category:Trip", name: "Trip", color });
+    await Effect.runPromise(updateLabel(ME, { labelId: "category:Trip", name: "Trip", color }));
     expect(state.requests).toEqual([
       ["PATCH", "/me/outlook/masterCategories/c1", { color: "preset0" }],
     ]);
@@ -219,7 +226,7 @@ describe("Editing a label", () => {
       { id: "c3", displayName: "Travel/Rome", color: "preset2" },
     ];
     state.messages = [{ id: "m", categories: ["Trip", "Red"] }];
-    await updateLabel(ME, { labelId: "category:Trip", name: "Travel", color });
+    await Effect.runPromise(updateLabel(ME, { labelId: "category:Trip", name: "Travel", color }));
     expect(state.requests).toEqual([
       ["POST", "/me/outlook/masterCategories", { displayName: "Travel", color: "preset0" }],
       ["PATCH", "/me/messages/m", { categories: ["Red", "Travel"] }],
@@ -238,7 +245,7 @@ describe("Editing a label", () => {
       ...mailbox,
       folders: [folder("moved", "Home/Job"), folder("plans-2", "Home/Job/Plans")],
     };
-    await updateLabel(ME, { labelId: "folder:work", name: "Home/Job" });
+    await Effect.runPromise(updateLabel(ME, { labelId: "folder:work", name: "Home/Job" }));
     expect(state.requests).toEqual([
       ["POST", "/me/mailFolders/work/move", { destinationId: "home" }],
       ["PATCH", "/me/mailFolders/moved", { displayName: "Job" }],
@@ -250,9 +257,9 @@ describe("Editing a label", () => {
   });
 
   it("only moves or only renames when that is all that changed", async () => {
-    await updateLabel(ME, { labelId: "folder:plans", name: "Plans" });
-    await updateLabel(ME, { labelId: "folder:plans", name: "Work/Ideas" });
-    await updateLabel(ME, { labelId: "folder:work", color });
+    await Effect.runPromise(updateLabel(ME, { labelId: "folder:plans", name: "Plans" }));
+    await Effect.runPromise(updateLabel(ME, { labelId: "folder:plans", name: "Work/Ideas" }));
+    await Effect.runPromise(updateLabel(ME, { labelId: "folder:work", color }));
     expect(state.requests).toEqual([
       ["POST", "/me/mailFolders/plans/move", { destinationId: "msgfolderroot" }],
       ["PATCH", "/me/mailFolders/plans", { displayName: "Ideas" }],
@@ -266,7 +273,7 @@ describe("Editing a label", () => {
       [{ labelId: "INBOX", name: "X" }, "can't be renamed"],
       [{ labelId: "folder:work", name: "Nowhere/Work" }, "no folder Nowhere"],
     ] as const)
-      await expect(updateLabel(ME, edit)).rejects.toThrow(error);
+      await expect(Effect.runPromise(updateLabel(ME, edit))).rejects.toThrow(error);
     expect(state.requests).toEqual([]);
   });
 });

@@ -17,20 +17,20 @@ import { cancelSchedule, listSchedules } from "@otter/extension-mail/core/sync/m
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { drainWrites } from "@otter/runtime/writes";
 import { gate, type Promised } from "@otter/runtime/testing";
-import { sendingWith } from "./sending.ts";
+import { mailProvider } from "./mail-provider.ts";
 
 const provider = {
   send: vi.fn<Promised<MailProvider["send"]>>(),
   sendDraft: vi.fn<Promised<MailProvider["sendDraft"]>>(),
   getDraftVersion: vi.fn<Promised<MailProvider["getDraftVersion"]>>(),
   saveDraft: vi.fn<Promised<MailProvider["saveDraft"]>>(),
-  getSummaries: vi.fn<MailProvider["getSummaries"]>(),
+  getSummaries: vi.fn<Promised<MailProvider["getSummaries"]>>(),
   scheduleSend: undefined as Promised<NonNullable<MailProvider["scheduleSend"]>> | undefined,
   cancelScheduledSend: vi.fn<Promised<NonNullable<MailProvider["cancelScheduledSend"]>>>(),
   errorKind: () => null,
 };
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  providerFor: () => sendingWith(provider),
+  providerFor: () => mailProvider(provider),
 }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
   grantsService: () => true,

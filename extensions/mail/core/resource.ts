@@ -67,9 +67,9 @@ export const mailResource: AccountResource = {
   invitations: {
     cachedMessage,
     cachedThread,
-    fetchMessage,
-    getAttachmentData,
-    hasCachedAttachment,
+    fetchMessage: (...message) => Effect.runPromise(fetchMessage(...message)),
+    getAttachmentData: (...file) => Effect.runPromise(getAttachmentData(...file)),
+    hasCachedAttachment: (...file) => Effect.runPromise(hasCachedAttachment(...file)),
   },
   enabled: mailEnabled,
   async onPush(email) {
@@ -89,15 +89,8 @@ export const mailResource: AccountResource = {
       syncAccount(account.id, { force: true });
       if (account.sharedVia) return;
       if (account.provider === "outlook")
-        yield* background(
-          "Mail.profiles",
-          attempt(() => refreshMailProfiles(check)),
-        );
-      else
-        yield* background(
-          "Mail.signatures",
-          attempt(() => refreshSignatures(check)),
-        );
+        yield* background("Mail.profiles", refreshMailProfiles(check));
+      else yield* background("Mail.signatures", refreshSignatures(check));
     }),
   onGrantLost: pauseMailbox,
   async stop(id) {
@@ -113,6 +106,6 @@ export const mailResource: AccountResource = {
     }
     removeAccountData(id);
     if (running) updateDockBadge();
-    await pruneAttachmentCache();
+    await Effect.runPromise(pruneAttachmentCache);
   },
 };

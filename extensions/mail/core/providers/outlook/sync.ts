@@ -18,12 +18,14 @@ import {
   type Mailbox,
 } from "./folders.ts";
 import {
+  inCallersLane,
   GraphError,
   graph,
-  graphAll,
+  askGraphAll,
   isAccessDenied,
   type Page,
 } from "@otter/runtime/connections/graph";
+import { withId } from "./answers.ts";
 import {
   findApiMessages,
   getApiMessages,
@@ -133,7 +135,7 @@ async function refreshFolders(
   if (!force && before && age < FOLDERS_MAX_AGE_MS && !(state.dirty && age > FOLDERS_MIN_GAP_MS)) {
     return before;
   }
-  const mailbox = await readMailbox(accountId);
+  const mailbox = await inCallersLane(readMailbox(accountId));
   ctx.assertActive();
   state.at = Date.now();
   state.dirty = false;
@@ -180,9 +182,12 @@ async function relabelFolders(accountId: string, mailbox: Mailbox, ctx: SyncCont
     if (had !== folder.labelId) {
       let ids: { id: string }[];
       try {
-        ids = await graphAll<{ id: string }>(
-          accountId,
-          `/me/mailFolders/${encodeURIComponent(folder.id)}/messages?$select=id&$top=500`,
+        ids = await inCallersLane(
+          askGraphAll(
+            withId,
+            accountId,
+            `/me/mailFolders/${encodeURIComponent(folder.id)}/messages?$select=id&$top=500`,
+          ),
         );
       } catch (err) {
         if (refuse(accountId, folder, mailbox, err)) continue;
@@ -319,7 +324,9 @@ async function followDelta(
   // Read/flag changes can carry only part of a message. Resolve the current
   // summaries in batches before replacing any cached headers or labels.
   const summaries = (
-    await getApiMessages(accountId, [...new Set(present.map((m) => m.id))], SUMMARY_FIELDS, true)
+    await inCallersLane(
+      getApiMessages(accountId, [...new Set(present.map((m) => m.id))], SUMMARY_FIELDS, true),
+    )
   ).map((m) => toSummary(accountId, m));
   const presentIds = new Set(present.map((m) => m.id));
   const gone = removed.filter((id) => !presentIds.has(id));
@@ -327,7 +334,10 @@ async function followDelta(
   const moved: MessageSummary[] = [];
   if (gone.length > 0) {
     const found = new Map(
-      (await getApiMessages(accountId, gone, SUMMARY_FIELDS, true)).map((m) => [m.id, m]),
+      (await inCallersLane(getApiMessages(accountId, gone, SUMMARY_FIELDS, true))).map((m) => [
+        m.id,
+        m,
+      ]),
     );
     for (const id of gone) {
       const message = found.get(id);
@@ -484,7 +494,7 @@ async function reconcileUnlisted(
   ctx: SyncContext,
 ): Promise<void> {
   if (ids.length === 0) return;
-  const { found, gone } = await findApiMessages(accountId, ids);
+  const { found, gone } = await inCallersLane(findApiMessages(accountId, ids));
   ctx.assertActive();
   const synced = found.filter((m) => isSyncedFolder(accountId, m.parentFolderId));
   const kept = new Set(synced.map((m) => m.id));
@@ -508,12 +518,16 @@ async function repairRegularIds(accountId: string, ctx: SyncContext): Promise<vo
   let gone: string[];
   let fresh: ApiMessage[];
   try {
-    immutable = await toImmutableIds(accountId, regular);
-    ({ gone } = await findApiMessages(
-      accountId,
-      regular.filter((id) => !immutable.has(id)),
+    immutable = await inCallersLane(toImmutableIds(accountId, regular));
+    ({ gone } = await inCallersLane(
+      findApiMessages(
+        accountId,
+        regular.filter((id) => !immutable.has(id)),
+      ),
     ));
-    fresh = await getApiMessages(accountId, [...new Set(immutable.values())], SUMMARY_FIELDS, true);
+    fresh = await inCallersLane(
+      getApiMessages(accountId, [...new Set(immutable.values())], SUMMARY_FIELDS, true),
+    );
   } catch (err) {
     if (err instanceof SyncCancelled) throw err;
     logger.warn("outlook-sync", `couldn't repair regular ids of ${accountId}; trying next sync`, {

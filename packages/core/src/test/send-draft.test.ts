@@ -81,7 +81,7 @@ beforeEach(async () => {
   await installFakeOutlook(files);
   fake = fetch;
   await listAccounts();
-  await outlookProvider.listLabels(accountId);
+  await Effect.runPromise(outlookProvider.listLabels(accountId));
 });
 
 afterEach(async () => {
@@ -132,9 +132,9 @@ it("sends the local recipients and bytes after a conflicting remote attachment f
     if (input.endsWith("/$value")) throw new Error("Attachment unavailable");
     return fake(input, init);
   });
-  await expect(outlookProvider.fetchAttachment(accountId, draftId, "0")).rejects.toThrow(
-    "Attachment unavailable",
-  );
+  await expect(
+    Effect.runPromise(outlookProvider.fetchAttachment(accountId, draftId, "0")),
+  ).rejects.toThrow("Attachment unavailable");
   const result = await send({ draftId });
   if (result.status !== "sent" || !result.messageId) throw new Error("No submitted message");
   expect((await checkMessage(result.messageId, local)).isDraft).toBe(false);

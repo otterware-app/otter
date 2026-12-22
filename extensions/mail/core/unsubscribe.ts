@@ -33,8 +33,9 @@ const lookup = Effect.fnUntraced(function* (owner: MailboxSession, messageId: st
   yield* evaluate(() => assertMailboxActive(accountId));
   const cache = headers(owner);
   if (cache.has(messageId)) return cache.get(messageId)!;
-  const { listUnsubscribe, oneClick } = yield* attempt(() =>
-    providerFor(accountId).getUnsubscribeHeaders(accountId, messageId),
+  const { listUnsubscribe, oneClick } = yield* providerFor(accountId).getUnsubscribeHeaders(
+    accountId,
+    messageId,
   );
   yield* evaluate(owner.assertActive);
   const parsed = listUnsubscribe ? parse(listUnsubscribe, oneClick) : null;

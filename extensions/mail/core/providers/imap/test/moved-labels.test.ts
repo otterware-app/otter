@@ -225,10 +225,12 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
       });
       await started.promise;
 
-      const readOp = getMessage(account, "100:42:Old", {
-        signal: new AbortController().signal,
-        mark: () => {},
-      });
+      const readOp = Effect.runPromise(
+        getMessage(account, "100:42:Old", {
+          signal: new AbortController().signal,
+          mark: () => {},
+        }),
+      );
       finishRename.resolve();
       const [_, detail] = await Promise.all([renameOp, readOp]);
       expect(selectedPaths).toEqual(["New"]);

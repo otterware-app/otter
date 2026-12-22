@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { getAccount } from "@otter/runtime/connections/account-store";
 import { backendCache } from "@otter/runtime/cache";
 import { mailboxSession } from "@otter/runtime/connections/session";
@@ -173,32 +175,35 @@ function labelName(path: string, delimiter: string | null): string {
 
 const folderCache = backendCache(() => new Map<string, Folders>());
 
-export async function foldersOf(accountId: string, client: ImapClient): Promise<Folders> {
-  const cached = folderCache().get(accountId);
-  if (cached) return cached;
-  return listFolders(accountId, client);
-}
+export const foldersOf = (accountId: string, client: ImapClient): Effect.Effect<Folders, Error> =>
+  Effect.suspend(() => {
+    const cached = folderCache().get(accountId);
+    return cached ? Effect.succeed(cached) : listFolders(accountId, client);
+  });
 
-export async function listFolders(accountId: string, client: ImapClient): Promise<Folders> {
-  const owner = mailboxSession(accountId);
-  const selected = (await getAccount(accountId))?.sharedFolders ?? [];
-  owner.assertActive();
-  const list = await client.list();
+export const listFolders = Effect.fnUntraced(function* (accountId: string, client: ImapClient) {
+  const assertActive = evaluate(mailboxSession(accountId).assertActive);
+  const selected = (yield* attempt(() => getAccount(accountId)))?.sharedFolders ?? [];
+  yield* assertActive;
+  const list = [...(yield* attempt(() => client.list()))];
   for (const path of selected) {
     if (list.some((f) => f.path === path)) continue;
-    owner.assertActive();
-    try {
-      const folder = (await client.list(path)).find((f) => f.path === path);
-      if (folder) list.push({ ...folder, specialUse: null });
-    } catch (error) {
-      if (!(error instanceof ImapError && error.status === "NO")) throw error;
-    }
+    yield* assertActive;
+    const listed = yield* attempt(() => client.list(path)).pipe(
+      Effect.catch((error) =>
+        error instanceof ImapError && error.status === "NO"
+          ? Effect.succeed([])
+          : Effect.fail(error),
+      ),
+    );
+    const folder = listed.find((f) => f.path === path);
+    if (folder) list.push({ ...folder, specialUse: null });
   }
   const folders = new Folders(list, client.has("X-GM-EXT-1"));
-  owner.assertActive();
+  yield* assertActive;
   folderCache().set(accountId, folders);
   return folders;
-}
+});
 
 export function forgetFolders(accountId: string): void {
   folderCache().delete(accountId);
@@ -212,31 +217,32 @@ const SPECIAL_USE: Record<Exclude<Role, "INBOX">, SpecialUse> = {
   ARCHIVE: "\\Archive",
 };
 
-export async function ensureFolder(
+export const ensureFolder = Effect.fnUntraced(function* (
   accountId: string,
   client: ImapClient,
   role: Exclude<Role, "INBOX">,
   name: string,
-): Promise<Folder> {
+) {
   const find = (folders: Folders) =>
     role === "ARCHIVE" ? folders.archive : folders.withRole(role);
-  let folders = await foldersOf(accountId, client);
-  let folder = find(folders);
-  if (folder) return folder;
-  folders = await listFolders(accountId, client);
-  folder = find(folders);
-  if (folder) return folder;
+  const known = find(yield* foldersOf(accountId, client));
+  if (known) return known;
+  const folders = yield* listFolders(accountId, client);
+  const listed = find(folders);
+  if (listed) return listed;
   // Flagged for its use where the server can (RFC 6154), so other apps find it too;
   // a server may refuse the flag (USEATTR), and the name finds it then.
   const path = folders.pathFor(name);
-  await client.createMailbox(path, { specialUse: SPECIAL_USE[role] }).catch((err: unknown) => {
-    if (!client.has("CREATE-SPECIAL-USE")) throw err;
-    return client.createMailbox(path);
-  });
-  folder = find(await listFolders(accountId, client));
-  if (!folder) throw new Error(`Couldn't create a ${name} folder.`);
-  return folder;
-}
+  yield* attempt(() => client.createMailbox(path, { specialUse: SPECIAL_USE[role] })).pipe(
+    Effect.catch((error) =>
+      client.has("CREATE-SPECIAL-USE")
+        ? attempt(() => client.createMailbox(path))
+        : Effect.fail(error),
+    ),
+  );
+  const made = find(yield* listFolders(accountId, client));
+  return made ?? (yield* Effect.fail(new Error(`Couldn't create a ${name} folder.`)));
+});
 
 export type MessageRef = { uidValidity: number; uid: number; path: string };
 

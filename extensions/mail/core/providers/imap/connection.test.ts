@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { stopMailActivity } from "../../activity.ts";
 import { gate } from "@otter/runtime/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -191,11 +192,11 @@ describe("an IMAP account's command connection", () => {
     setPlatform({} as Platform);
     const list = vi.fn(async () => []);
     const client = { list, has: () => false } as unknown as ImapClient;
-    const current = await foldersOf(ME, client);
+    const current = await Effect.runPromise(foldersOf(ME, client));
     release.resolve();
     await expect(command).rejects.toThrow();
     await expect(clearing).rejects.toThrow();
-    expect(await foldersOf(ME, client)).toBe(current);
+    expect(await Effect.runPromise(foldersOf(ME, client))).toBe(current);
     expect(list).toHaveBeenCalledOnce();
   });
 

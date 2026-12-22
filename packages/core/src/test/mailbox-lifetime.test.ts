@@ -1,3 +1,6 @@
+import type { Lane } from "@otter/runtime/connections/requests";
+import type { Promised } from "@otter/runtime/testing";
+import { mailProvider } from "./mail-provider.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
@@ -37,18 +40,18 @@ const detail: MessageDetail = {
 const fresh = { ...detail, subject: "New mailbox", bodyText: "New message" };
 const provider = {
   kind: "gmail",
-  background: (_lane, run) => run(),
-  fetchAttachment: vi.fn<MailProvider["fetchAttachment"]>(),
-  getMessage: vi.fn<MailProvider["getMessage"]>(),
-  getThread: vi.fn<NonNullable<MailProvider["getThread"]>>(),
+  background: (_lane: Lane, run: () => Promise<unknown>) => run(),
+  fetchAttachment: vi.fn<Promised<MailProvider["fetchAttachment"]>>(),
+  getMessage: vi.fn<Promised<MailProvider["getMessage"]>>(),
+  getThread: vi.fn<Promised<NonNullable<MailProvider["getThread"]>>>(),
   sync: vi.fn<MailProvider["sync"]>(),
   describeError: String,
-  errorKind: (err) => (err instanceof Error && err.message === "gone" ? "notFound" : null),
-} satisfies Partial<MailProvider>;
+  errorKind: (err: unknown) => (err instanceof Error && err.message === "gone" ? "notFound" : null),
+};
 
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  providerFor: () => provider,
-  findProvider: () => provider,
+  providerFor: () => mailProvider(provider),
+  findProvider: () => mailProvider(provider),
   isSignedIn: () => true,
 }));
 
@@ -194,7 +197,7 @@ it("drops a download before caching or returning bytes from a removed account", 
     await release.promise;
     return Uint8Array.of(42);
   });
-  const result = getAttachmentBytes(accountId, detail.id, "a");
+  const result = Effect.runPromise(getAttachmentBytes(accountId, detail.id, "a"));
   await started.promise;
   await forgetAccount(accountId);
   release.resolve();
@@ -210,7 +213,7 @@ it("doesn't restart a delayed cache miss in a replacement mailbox", async () => 
     await release.promise;
     return null;
   });
-  const result = getAttachmentBytes(accountId, detail.id, "a");
+  const result = Effect.runPromise(getAttachmentBytes(accountId, detail.id, "a"));
   await started.promise;
   await forgetAccount(accountId);
   release.resolve();

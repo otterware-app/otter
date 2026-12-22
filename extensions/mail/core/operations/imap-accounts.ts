@@ -148,7 +148,7 @@ function imapLogin(id: string) {
     if (!owner.current()) return;
     broadcast("gmail:schedule-changed");
     broadcast("gmail:mail-changed");
-    await pruneAttachmentCache();
+    await Effect.runPromise(pruneAttachmentCache);
   }
 
   function save(account: MailAccount, password: string, previous: ImapSettings | undefined) {

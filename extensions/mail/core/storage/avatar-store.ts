@@ -1,3 +1,8 @@
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import { z } from "zod";
+import { attempt, evaluate } from "@otter/runtime/effects";
+import { jobsByKey } from "@otter/runtime/jobs";
 import type { SenderAvatarResult } from "@otter/contracts/mail-operations";
 import { backendCache } from "@otter/runtime/cache";
 /**
@@ -24,24 +29,39 @@ const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 6_000;
 
-type CacheEntry = SenderAvatarResult & { fetchedAt: number };
+const cacheEntry = z.object({
+  dataUrl: z.string().nullable(),
+  isLogo: z.boolean().optional(),
+  fetchedAt: z.number(),
+});
+type CacheEntry = z.infer<typeof cacheEntry>;
 
-const inFlight = backendCache(() => new Map<string, Promise<SenderAvatarResult>>());
+const lookups = backendCache(() => jobsByKey<string, SenderAvatarResult, Error>());
 
 // v2: bumped when the source cascade changes so stale misses re-resolve.
 function cacheKey(email: string): string {
   return `avatar2:${email}`;
 }
 
-type PeoplePerson = {
-  photos?: { url?: string; default?: boolean }[];
-  emailAddresses?: { value?: string }[];
-};
+const people = z.object({
+  results: z
+    .array(
+      z.object({
+        person: z
+          .object({
+            photos: z
+              .array(z.object({ url: z.string().optional(), default: z.boolean().optional() }))
+              .optional(),
+            emailAddresses: z.array(z.object({ value: z.string().optional() })).optional(),
+          })
+          .optional(),
+      }),
+    )
+    .optional(),
+});
+type PeopleResults = NonNullable<z.infer<typeof people>["results"]>;
 
-function photoFromPeopleResults(
-  results: { person?: PeoplePerson }[],
-  email: string,
-): string | null {
+function photoFromPeopleResults(results: PeopleResults, email: string): string | null {
   for (const result of results) {
     const person = result.person;
     if (!person) continue;
@@ -53,8 +73,10 @@ function photoFromPeopleResults(
   return null;
 }
 
-async function fromPeopleApi(accountId: string, email: string): Promise<string | null> {
-  const token = await platform().google.getAccessToken(accountId);
+const fetchImage = (url: string) => attempt(() => fetchImageAsDataUrl(url));
+
+const fromPeopleApi = Effect.fnUntraced(function* (accountId: string, email: string) {
+  const token = yield* attempt(() => platform().google.getAccessToken(accountId));
   const headers = { Authorization: `Bearer ${token}` };
   const query = encodeURIComponent(email);
   const readMask = "readMask=photos,emailAddresses";
@@ -63,26 +85,26 @@ async function fromPeopleApi(accountId: string, email: string): Promise<string |
     `https://people.googleapis.com/v1/otherContacts:search?query=${query}&${readMask}`,
   ];
   for (const endpoint of endpoints) {
-    const response = await fetch(endpoint, {
-      headers,
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    const results = yield* attempt(async () => {
+      const response = await fetch(endpoint, {
+        headers,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      return response.ok ? (people.parse(await response.json()).results ?? []) : [];
     });
-    if (!response.ok) continue;
-    const body = (await response.json()) as { results?: { person?: PeoplePerson }[] };
-    const photoUrl = photoFromPeopleResults(body.results ?? [], email);
-    if (photoUrl) {
-      const sized = photoUrl.includes("=") ? photoUrl : `${photoUrl}=s128`;
-      const dataUrl = await fetchImageAsDataUrl(sized);
-      if (dataUrl) return dataUrl;
-    }
+    const photo = photoFromPeopleResults(results, email);
+    if (!photo) continue;
+    const dataUrl = yield* fetchImage(photo.includes("=") ? photo : `${photo}=s128`);
+    if (dataUrl) return dataUrl;
   }
   return null;
-}
+});
 
-async function fromGravatar(email: string): Promise<string | null> {
-  const hash = await sha256Hex(email);
-  return fetchImageAsDataUrl(`https://www.gravatar.com/avatar/${hash}?s=128&d=404`);
-}
+const fromGravatar = (email: string) =>
+  Effect.flatMap(
+    attempt(() => sha256Hex(email)),
+    (hash) => fetchImage(`https://www.gravatar.com/avatar/${hash}?s=128&d=404`),
+  );
 
 function pngWidth(dataUrl: string): number {
   const base64 = dataUrl.split(",")[1] ?? "";
@@ -100,71 +122,65 @@ function registrableDomain(domain: string): string {
   return parts.slice(-take).join(".");
 }
 
-async function domainLogoFor(domain: string): Promise<string | null> {
-  const s2 = await fetchImageAsDataUrl(
-    `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`,
-  );
+const domainLogoFor = Effect.fnUntraced(function* (domain: string) {
+  const name = encodeURIComponent(domain);
+  const s2 = yield* fetchImage(`https://www.google.com/s2/favicons?domain=${name}&sz=64`);
   if (s2 && pngWidth(s2) >= 32) return s2;
-  return fetchImageAsDataUrl(`https://icons.duckduckgo.com/ip3/${encodeURIComponent(domain)}.ico`);
-}
+  return yield* fetchImage(`https://icons.duckduckgo.com/ip3/${name}.ico`);
+});
 
-async function fromDomainLogo(email: string): Promise<string | null> {
+const fromDomainLogo = Effect.fnUntraced(function* (email: string) {
   const domain = email.split("@")[1];
   if (!domain || FREEMAIL_DOMAINS.has(domain)) return null;
-  const exact = await domainLogoFor(domain);
+  const exact = yield* domainLogoFor(domain);
   if (exact) return exact;
   const root = registrableDomain(domain);
-  if (root !== domain && !FREEMAIL_DOMAINS.has(root)) return domainLogoFor(root);
-  return null;
-}
+  return root !== domain && !FREEMAIL_DOMAINS.has(root) ? yield* domainLogoFor(root) : null;
+});
 
-async function resolveAvatar(accountId: string, email: string): Promise<SenderAvatarResult> {
-  const sources = [
-    ...(findProvider(accountId)?.kind === "gmail" ? [() => fromPeopleApi(accountId, email)] : []),
-    () => fromGravatar(email),
-  ];
-  for (const source of sources) {
-    const dataUrl = await source().catch(() => null);
-    if (dataUrl) return { dataUrl, isLogo: false };
-  }
-  const logo = await fromDomainLogo(email).catch(() => null);
+const orNone = (source: Effect.Effect<string | null, Error>) =>
+  Effect.orElseSucceed(source, () => null);
+
+const resolveAvatar = Effect.fnUntraced(function* (accountId: string, email: string) {
+  const hasContacts = findProvider(accountId)?.kind === "gmail";
+  const photo =
+    (hasContacts ? yield* orNone(fromPeopleApi(accountId, email)) : null) ||
+    (yield* orNone(fromGravatar(email)));
+  if (photo) return { dataUrl: photo, isLogo: false };
+  const logo = yield* orNone(fromDomainLogo(email));
   return logo ? { dataUrl: logo, isLogo: true } : { dataUrl: null };
+});
+
+function cachedAvatar(email: string): SenderAvatarResult | null {
+  try {
+    const entry = cacheEntry.parse(JSON.parse(getKv(cacheKey(email)) ?? "null"));
+    const fresh = Date.now() - entry.fetchedAt < (entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS);
+    if (!fresh || (entry.dataUrl && entry.isLogo === undefined)) return null;
+    return { dataUrl: entry.dataUrl, isLogo: entry.isLogo };
+  } catch {
+    return null; // none, or a corrupt one: fetch it again
+  }
 }
 
-export async function getSenderAvatar(
+export const getSenderAvatar = Effect.fn("Mail.senderAvatar")(function* (
   accountId: string,
   email: string,
-): Promise<SenderAvatarResult> {
+): Effect.fn.Return<SenderAvatarResult, Error> {
   const normalized = email.trim().toLowerCase();
   if (!normalized.includes("@")) return { dataUrl: null };
+  const cached = cachedAvatar(normalized);
+  if (cached) return cached;
 
-  const cached = getKv(cacheKey(normalized));
-  if (cached) {
-    try {
-      const entry = JSON.parse(cached) as CacheEntry;
-      const ttl = entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS;
-      if (Date.now() - entry.fetchedAt < ttl && (!entry.dataUrl || entry.isLogo !== undefined))
-        return { dataUrl: entry.dataUrl, isLogo: entry.isLogo };
-    } catch {
-      // corrupt entry — refetch
-    }
-  }
-
-  const pending = inFlight().get(normalized);
-  if (pending) return pending;
-
-  const promise = (async () => {
-    const avatar = await resolveAvatar(accountId, normalized);
+  const lookup = Effect.gen(function* () {
+    const avatar: SenderAvatarResult = yield* resolveAvatar(accountId, normalized);
     const entry: CacheEntry = { ...avatar, fetchedAt: Date.now() };
-    setKv(cacheKey(normalized), JSON.stringify(entry));
+    yield* evaluate(() => setKv(cacheKey(normalized), JSON.stringify(entry)));
     logger.debug("avatar-store", "resolved sender avatar", {
       email: normalized,
       hit: avatar.dataUrl != null,
     });
     return avatar;
-  })().finally(() => {
-    inFlight().delete(normalized);
   });
-  inFlight().set(normalized, promise);
-  return promise;
-}
+  // Rows showing the same sender share one lookup, which outlives the first to leave.
+  return yield* Fiber.join(lookups().start(normalized, lookup));
+});

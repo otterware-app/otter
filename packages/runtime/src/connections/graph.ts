@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
-import type { z } from "zod";
+import { z } from "zod";
 import { backendCache } from "../cache.ts";
 /**
  * Microsoft Graph, for one Outlook mailbox at a time.
@@ -20,13 +20,7 @@ import { backendCache } from "../cache.ts";
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "../identity/microsoft.ts";
 import { attempt, evaluate } from "../effects.ts";
 import { platform } from "../platform.ts";
-import {
-  nextTurn,
-  requestTimeout,
-  sleepAbortable,
-  throwIfAborted,
-  unlessAborted,
-} from "../pool.ts";
+import { nextTurn, requestTimeout, throwIfAborted, unlessAborted } from "../pool.ts";
 import { sharedMailbox } from "./account-store.ts";
 import { mailboxSession } from "./session.ts";
 import { CurrentLane, type ErrorKind, type Lane, type Opened } from "./requests.ts";
@@ -487,7 +481,8 @@ export const tellGraph = (accountId: string, path: string, init: GraphInit = {})
 export const askGraphBytes = (accountId: string, path: string, init: GraphInit = {}) =>
   request(accountId, path, init, async (response) => new Uint8Array(await response.arrayBuffer()));
 
-const inCallersLane = <A>(work: Effect.Effect<A, Error>) =>
+/** Runs what a Promise caller asked for in the lane `tier` put it in. */
+export const inCallersLane = <A>(work: Effect.Effect<A, Error>) =>
   Effect.runPromise(Effect.provideService(work, CurrentLane, tier().get()));
 
 export async function graph<T = unknown>(
@@ -507,18 +502,32 @@ export type Page<T> = {
   "@odata.deltaLink"?: string;
 };
 
-export async function graphAll<T>(accountId: string, path: string, init?: GraphInit) {
+export const pageOf = <A>(item: z.ZodType<A>) =>
+  z.object({ value: z.array(item).optional(), "@odata.nextLink": z.string().optional() });
+
+/** Every item of a listing, page after page. */
+export const askGraphAll = Effect.fnUntraced(function* <A>(
+  item: z.ZodType<A>,
+  accountId: string,
+  path: string,
+  init?: GraphInit,
+): Effect.fn.Return<A[], Error> {
   const owner = mailboxSession(accountId);
-  const items: T[] = [];
+  const items: A[] = [];
   let next: string | undefined = path;
   while (next) {
-    owner.assertActive();
-    const page: Page<T> = await graph<Page<T>>(accountId, next, init);
+    yield* evaluate(owner.assertActive);
+    const page: z.infer<ReturnType<typeof pageOf<A>>> = yield* askGraph(
+      pageOf(item),
+      accountId,
+      next,
+      init,
+    );
     items.push(...(page.value ?? []));
     next = page["@odata.nextLink"];
   }
   return items;
-}
+});
 
 export type BatchRequest = {
   method: "GET" | "POST" | "PATCH" | "DELETE";
@@ -530,71 +539,83 @@ export type BatchResponse = { status: number; body: unknown };
 
 const BATCH_SIZE = 20;
 
-export async function graphBatch(
+const batchAnswer = z.object({
+  responses: z
+    .array(
+      z.object({
+        id: z.string(),
+        status: z.number(),
+        headers: z.record(z.string(), z.unknown()).nullish(),
+        body: z.unknown().optional(),
+      }),
+    )
+    .optional(),
+});
+
+const batchItem = (accountId: string, index: number, { method, url, body }: BatchRequest) => ({
+  id: String(index),
+  method,
+  url: mailboxPath(accountId, url),
+  headers: {
+    Prefer: preferHeader(),
+    ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+  },
+  ...(body !== undefined ? { body } : {}),
+});
+
+/** Many small requests in few: each one's answer, in order, refused ones too. */
+export const graphBatch = Effect.fnUntraced(function* (
   accountId: string,
   requests: BatchRequest[],
   init: Pick<GraphInit, "opened" | "signal" | "lane"> = {},
-): Promise<BatchResponse[]> {
+): Effect.fn.Return<BatchResponse[], Error> {
   const signal = init.opened?.signal ?? init.signal;
   const owner = mailboxSession(accountId);
+  const assertWanted = evaluate(() => {
+    throwIfAborted(signal);
+    owner.assertActive();
+  });
   const results: BatchResponse[] = Array.from({ length: requests.length });
   for (let start = 0; start < requests.length; start += BATCH_SIZE) {
     let pending = requests
       .slice(start, start + BATCH_SIZE)
       .map((request, i) => ({ index: start + i, request }));
     for (let round = 0; pending.length > 0; round++) {
-      throwIfAborted(signal);
-      owner.assertActive();
-      const answer = await graph<{
-        responses?: {
-          id: string;
-          status: number;
-          headers?: Record<string, string>;
-          body?: unknown;
-        }[];
-      }>(accountId, "/$batch", {
+      yield* assertWanted;
+      const answer = yield* askGraph(batchAnswer, accountId, "/$batch", {
+        ...init,
         method: "POST",
-        opened: init.opened,
-        signal: init.signal,
-        lane: init.lane,
-        body: {
-          requests: pending.map(({ index, request }) => ({
-            id: String(index),
-            method: request.method,
-            url: mailboxPath(accountId, request.url),
-            headers: {
-              Prefer: preferHeader(),
-              ...(request.body !== undefined ? { "Content-Type": "application/json" } : {}),
-            },
-            ...(request.body !== undefined ? { body: request.body } : {}),
-          })),
-        },
+        body: { requests: pending.map((p) => batchItem(accountId, p.index, p.request)) },
       });
       let retryAfter = 0;
       const throttled = new Set<number>();
-      for (const response of answer.responses ?? []) {
-        const index = Number(response.id);
-        if (response.status === 429 && round < BACKGROUND_MAX_RETRIES) {
+      for (const { id, status, headers, body } of answer.responses ?? []) {
+        const index = Number(id);
+        if (status === 429 && round < BACKGROUND_MAX_RETRIES) {
           throttled.add(index);
-          const header = response.headers?.["Retry-After"] ?? response.headers?.["retry-after"];
-          retryAfter = Math.max(retryAfter, Number(header ?? 2) * 1000);
+          const seconds = Number(headers?.["Retry-After"] ?? headers?.["retry-after"] ?? 2);
+          retryAfter = Math.max(retryAfter, (seconds || 0) * 1000);
         } else {
-          results[index] = { status: response.status, body: response.body ?? null };
+          results[index] = { status, body: body ?? null };
         }
       }
       pending = pending.filter(({ index }) => throttled.has(index));
       if (pending.length > 0) {
         cooldownUntil().set(accountId, Date.now() + Math.max(retryAfter, COOLDOWN_MS));
-        await sleepAbortable(retryAfter, signal);
-        throwIfAborted(signal);
+        yield* wait(retryAfter, signal);
+        yield* evaluate(() => throwIfAborted(signal));
       }
     }
   }
   return results;
-}
+});
+
+const refusal = z.object({
+  error: z.object({ code: z.string().nullish(), message: z.string().nullish() }),
+});
 
 export function batchError(response: BatchResponse): GraphError {
-  const error = (response.body as { error?: { code?: string; message?: string } } | null)?.error;
+  const error = refusal.safeParse(response.body).data?.error;
   return new GraphError(response.status, error?.code ?? "", error?.message ?? "");
 }
 

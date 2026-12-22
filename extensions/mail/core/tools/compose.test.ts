@@ -23,8 +23,8 @@ vi.mock("../operations/mail.ts", () => ({
       }),
   },
 }));
-vi.mock("../queries.ts", () => ({
-  attachmentBytes: (_account: string, _message: string, id: string) =>
+vi.mock("../storage/attachment-cache.ts", () => ({
+  getAttachmentBytes: (_account: string, _message: string, id: string) =>
     Effect.succeed(new TextEncoder().encode(id)),
 }));
 

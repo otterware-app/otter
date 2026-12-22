@@ -37,7 +37,7 @@ import { turnedOffMailboxes, updateVisibility } from "@otter/extension-mail/core
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { gate } from "@otter/runtime/testing";
 
-import { sendingWith } from "./sending.ts";
+import { mailProvider } from "./mail-provider.ts";
 
 const id = "me@example.test";
 const alias = "work@example.test";
@@ -84,8 +84,9 @@ vi.mock("@otter/runtime/connections/account-store", () => ({
   assertMailboxActive: () => {},
 }));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  providerFor: () => sendingWith({ getUnsubscribeHeaders: headers, sendRaw, getSummaries, search }),
-  findProvider: () => ({ listIds, getSummaries }),
+  providerFor: () =>
+    mailProvider({ getUnsubscribeHeaders: headers, sendRaw, getSummaries, search }),
+  findProvider: () => mailProvider({ listIds, getSummaries }),
   isSignedIn: () => true,
 }));
 
@@ -125,10 +126,10 @@ afterEach(async () => {
 it("starts a new backend without the previous mailbox and alias visibility choices", async () => {
   followAliasMailApart(JSON.stringify([id]));
   updateVisibility(JSON.stringify({ off: ["other"] }));
-  expect(await restScope(id)).toMatchObject({ aliases: [alias] });
+  expect(await Effect.runPromise(restScope(id))).toMatchObject({ aliases: [alias] });
   open();
   expect([...turnedOffMailboxes()]).toEqual([]);
-  expect(await restScope(id)).toBeUndefined();
+  expect(await Effect.runPromise(restScope(id))).toBeUndefined();
 });
 
 it("does not return an old alias scope after a mailbox is replaced mid-read", async () => {
@@ -137,7 +138,7 @@ it("does not return an old alias scope after a mailbox is replaced mid-read", as
     await release.promise;
     return account;
   });
-  const result = aliasScope(id, alias);
+  const result = Effect.runPromise(aliasScope(id, alias));
   await closeMailbox(id);
   release.resolve();
   await expect(result).rejects.toThrow();
@@ -149,7 +150,7 @@ it("does not combine an old account list with a new backend's alias settings", a
     await release.promise;
     return [account];
   });
-  const result = resolveMailbox(id);
+  const result = Effect.runPromise(resolveMailbox(id));
   open();
   release.resolve();
   await expect(result).rejects.toThrow();

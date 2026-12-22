@@ -26,7 +26,7 @@ const parseRules = Effect.fn("Mail.parseRules")(function* (raw: unknown) {
       accountId,
       allOf: asStringArray(item.allOf) ?? [],
       noneOf: asStringArray(item.noneOf) ?? [],
-      ...(alias ? { alias, scope: yield* attempt(() => aliasScope(accountId, alias)) } : {}),
+      ...(alias ? { alias, scope: yield* aliasScope(accountId, alias) } : {}),
     });
   }
   return rules.filter((r) => mailEnabled(r.accountId));
@@ -39,9 +39,7 @@ export const inbox = {
       const owner = mailActivity(accountId);
       const labelIds = asStringArray(p?.labelIds);
       const aliasId = asString(p?.alias);
-      const scope = aliasId
-        ? yield* attempt(() => aliasScope(accountId, aliasId))
-        : yield* attempt(() => restScope(accountId));
+      const scope = aliasId ? yield* aliasScope(accountId, aliasId) : yield* restScope(accountId);
       yield* evaluate(owner.assertActive);
       const pageToken = asString(p?.pageToken);
       const maxResults = asNumber(p?.maxResults) ?? LOCAL_PAGE_SIZE;
@@ -70,7 +68,7 @@ export const inbox = {
       const q = asString(p?.q) ?? "";
       const mailbox = asString(p?.accountId);
       const { accountId, scope } = mailbox
-        ? yield* attempt(() => resolveMailbox(mailbox))
+        ? yield* resolveMailbox(mailbox)
         : { accountId: null, scope: undefined };
       const labelId = asString(p?.labelId);
       const rules = p?.rules === undefined ? undefined : yield* parseRules(p.rules);

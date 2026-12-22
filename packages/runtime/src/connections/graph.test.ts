@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { gate } from "../testing.ts";
@@ -192,9 +193,11 @@ describe("Graph's requests in flight", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const deadline = new AbortController();
-    const running = graphBatch(ME, [{ method: "GET", url: "/me/mailFolders/inbox?$select=id" }], {
-      opened: { signal: deadline.signal, mark: () => {} },
-    });
+    const running = Effect.runPromise(
+      graphBatch(ME, [{ method: "GET", url: "/me/mailFolders/inbox?$select=id" }], {
+        opened: { signal: deadline.signal, mark: () => {} },
+      }),
+    );
 
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);

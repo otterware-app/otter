@@ -10,7 +10,7 @@ import { DraftChanged, SendUncertain } from "../provider.ts";
 import { createLabel, listLabelNames, listLabels } from "./labels.ts";
 import { fetchMetadataForIds, getMessage } from "./messages.ts";
 import { gmailProvider } from "./index.ts";
-import { acquireQuota, spentLastMinute } from "./quota.ts";
+import { acquireQuota, inCallersLane, spentLastMinute } from "./quota.ts";
 import { gmailFetch } from "./request.ts";
 
 const id = "me@example.test";
@@ -53,7 +53,7 @@ it("aborts a background Gmail fetch without closing the connection", async () =>
       }),
     );
   });
-  const reading = getMessage(id, "old");
+  const reading = inCallersLane(getMessage(id, "old"));
   await started.promise;
   const rejected = expect(reading).rejects.toThrow();
   await stopMailActivity(id);
@@ -64,7 +64,7 @@ it("aborts a background Gmail fetch without closing the connection", async () =>
 
 it("does not charge a replacement backend for an old quota waiter", async () => {
   await acquireQuota(id, 600);
-  const old = getMessage(id, "old").catch((error: unknown) => error);
+  const old = Effect.runPromise(getMessage(id, "old")).catch((error: unknown) => error);
   host();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(await old).toBeInstanceOf(Error);
@@ -74,7 +74,7 @@ it("does not charge a replacement backend for an old quota waiter", async () => 
 
 it("stops a delayed retry before asking for the reconnected mailbox's token", async () => {
   request.mockResolvedValueOnce(new Response("", { status: 429 }));
-  const old = getMessage(id, "old").catch((error: unknown) => error);
+  const old = Effect.runPromise(getMessage(id, "old")).catch((error: unknown) => error);
   await vi.advanceTimersByTimeAsync(0);
   await closeMailbox(id);
   expect(vi.getTimerCount()).toBe(0);
@@ -85,7 +85,7 @@ it("stops a delayed retry before asking for the reconnected mailbox's token", as
 
 it("closes a quota wait without making shutdown wait for a refill", async () => {
   await acquireQuota(id, 600);
-  const result = getMessage(id, "old").catch((error: unknown) => error);
+  const result = Effect.runPromise(getMessage(id, "old")).catch((error: unknown) => error);
   expect(vi.getTimerCount()).toBe(1);
   await closeMailbox(id);
   expect(vi.getTimerCount()).toBe(0);
@@ -102,7 +102,7 @@ it("aborts pending HTTP reads and releases their timer when a mailbox closes", a
         started.resolve();
       }),
   );
-  const read = getMessage(id, "old").catch((error: unknown) => error);
+  const read = Effect.runPromise(getMessage(id, "old")).catch((error: unknown) => error);
   await started.promise;
   await closeMailbox(id);
   expect(await read).toBeInstanceOf(Error);
@@ -113,7 +113,7 @@ it("refreshes once per request and counts the second attempt against quota", asy
   request
     .mockResolvedValueOnce(new Response("", { status: 401 }))
     .mockResolvedValueOnce(new Response("", { status: 401 }));
-  await expect(getMessage(id, "one")).rejects.toThrow("401");
+  await expect(Effect.runPromise(getMessage(id, "one"))).rejects.toThrow("401");
   expect(token.mock.calls.filter(([, options]) => options?.forceRefresh)).toHaveLength(1);
   expect(request).toHaveBeenCalledTimes(2);
   expect(spentLastMinute(id)).toBe(100);
@@ -123,7 +123,7 @@ it("releases the HTTP deadline before waiting to retry and prices each attempt",
   request
     .mockResolvedValueOnce(new Response("", { status: 429, headers: { "Retry-After": "2" } }))
     .mockResolvedValueOnce(new Response('{"id":"one","threadId":"t"}'));
-  const opening = getMessage(id, "one");
+  const opening = Effect.runPromise(getMessage(id, "one"));
   await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(1);
   await vi.advanceTimersByTimeAsync(1_999);
@@ -147,7 +147,7 @@ it("retries the sync label list without async context, then reads the returned l
       Response.json({ labels: [{ id: "INBOX", name: "INBOX", type: "system" }] }),
     )
     .mockResolvedValueOnce(Response.json({ messagesUnread: 3 }));
-  const labels = listLabels(id, "sync").catch((error: unknown) => error);
+  const labels = Effect.runPromise(listLabels(id, "sync")).catch((error: unknown) => error);
   await vi.advanceTimersByTimeAsync(999);
   expect(request).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(1);
@@ -161,7 +161,9 @@ it("propagates a persistent label list refusal instead of returning an empty lis
   request.mockImplementation(async () =>
     Response.json({ error: { message: "Precondition check failed." } }, { status: 400 }),
   );
-  const failed = expect(listLabelNames(id, "sync")).rejects.toThrow("Precondition check failed.");
+  const failed = expect(Effect.runPromise(listLabelNames(id, "sync"))).rejects.toThrow(
+    "Precondition check failed.",
+  );
   await vi.runAllTimersAsync();
   await failed;
   expect(request).toHaveBeenCalledTimes(4);
@@ -170,7 +172,7 @@ it("propagates a persistent label list refusal instead of returning an empty lis
 it("cancels the label list retry when Mail stops without closing the connection", async () => {
   request.mockResolvedValueOnce(refusedLabels());
   const connection = mailboxSession(id);
-  const failed = expect(listLabelNames(id, "sync")).rejects.toThrow();
+  const failed = expect(Effect.runPromise(listLabelNames(id, "sync"))).rejects.toThrow();
   await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(1);
   await stopMailActivity(id);
@@ -184,11 +186,11 @@ it("leaves other bad requests, foreground reads and label creation alone", async
   request.mockResolvedValueOnce(
     Response.json({ error: { message: "Bad request" } }, { status: 400 }),
   );
-  await expect(listLabelNames(id, "sync")).rejects.toThrow("Bad request");
+  await expect(Effect.runPromise(listLabelNames(id, "sync"))).rejects.toThrow("Bad request");
   request.mockImplementation(async () => refusedLabels());
-  await expect(listLabelNames(id)).rejects.toThrow("400");
+  await expect(Effect.runPromise(listLabelNames(id))).rejects.toThrow("400");
   host(true);
-  await expect(createLabel(id, "Travel")).rejects.toThrow("400");
+  await expect(Effect.runPromise(createLabel(id, "Travel"))).rejects.toThrow("400");
   expect(request).toHaveBeenCalledTimes(3);
 });
 
@@ -197,7 +199,7 @@ it("never retries a background create after the server may have applied it", asy
   request
     .mockResolvedValueOnce(new Response("", { status: 503 }))
     .mockResolvedValueOnce(new Response('{"id":"duplicate","name":"Travel"}'));
-  const result = createLabel(id, "Travel").catch((error: unknown) => error);
+  const result = Effect.runPromise(createLabel(id, "Travel")).catch((error: unknown) => error);
   await vi.runAllTimersAsync();
   expect(await result).toBeInstanceOf(Error);
   expect(request).toHaveBeenCalledOnce();
@@ -227,7 +229,7 @@ it("retains requested message order through out-of-order replies and a purged me
     if (key === "last") started.resolve();
     return new Response(JSON.stringify({ id: key, threadId: key }));
   });
-  const result = fetchMetadataForIds(id, ["first", "purged", "last"]);
+  const result = Effect.runPromise(fetchMetadataForIds(id, ["first", "purged", "last"]));
   await started.promise;
   release.resolve();
   expect((await result).map((row) => row.id)).toEqual(["first", "last"]);
@@ -240,7 +242,7 @@ it("does not empty a folder using a listing with a repeated continuation token",
     .mockResolvedValueOnce(new Response(page))
     .mockResolvedValueOnce(new Response("{}"))
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
-  await expect(gmailProvider.emptyFolder(id, "TRASH", [])).rejects.toThrow();
+  await expect(Effect.runPromise(gmailProvider.emptyFolder(id, "TRASH", []))).rejects.toThrow();
   expect(request).toHaveBeenCalledTimes(2);
 });
 

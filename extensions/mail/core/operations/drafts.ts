@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import { UserError } from "@otter/runtime/logger";
 import { guardSubmittedDraft } from "../storage/delivery-receipts.ts";
@@ -140,7 +140,7 @@ export const drafts = {
       const messageId = yield* requiredString(p?.messageId, "messageId");
       const owner = mailActivity(accountId);
       const provider = providerFor(accountId);
-      const detail = yield* attempt(() => provider.getMessage(accountId, messageId));
+      const detail = yield* provider.getMessage(accountId, messageId);
       yield* evaluate(owner.assertActive);
       const current = yield* provider.getDraftVersion(accountId, draftId);
       yield* evaluate(owner.assertActive);

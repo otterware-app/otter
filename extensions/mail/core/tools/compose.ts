@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import { mail as mailOperations } from "../operations/mail.ts";
 import { toBase64 } from "@otter/shared/bytes";
 import type { ComposeAttachment, MailAccount, MessageDetail } from "@otter/contracts/mail-model";
-import { attachmentBytes } from "../queries.ts";
+import { getAttachmentBytes } from "../storage/attachment-cache.ts";
 import {
   addressesOf,
   computeReply,
@@ -117,7 +117,7 @@ const forward = Effect.fn("Agents.forward")(function* (
   const htmlHead = head.map((line) => `<div>${escapeHtml(line)}</div>`).join("");
   const attachments: ComposeAttachment[] = [];
   for (const { id, filename, mimeType } of source.attachments) {
-    const bytes = yield* attachmentBytes(account.id, source.id, id);
+    const bytes = yield* getAttachmentBytes(account.id, source.id, id);
     attachments.push(attachment(filename, mimeType, bytes));
   }
   return {

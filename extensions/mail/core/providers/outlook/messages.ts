@@ -1,15 +1,19 @@
+import * as Effect from "effect/Effect";
 import { parseMessage } from "../../protocols/index.ts";
 import { getMessageLabelIds } from "../../storage/mail-store.ts";
 import type { MessageDetail, MessageSummary } from "@otter/contracts/mail-model";
 import { attachmentName, formatAddresses, snippetOf } from "../imap/messages.ts";
-import type { Lane, Opened } from "../provider.ts";
+import { attempt, evaluate } from "@otter/runtime/effects";
+import type { Opened, ReplyHeaders, UnsubscribeHeaders } from "../provider.ts";
+import * as answers from "./answers.ts";
 import { labelsFor, stillInMailbox } from "./folders.ts";
 import {
+  askGraph,
+  askGraphBytes,
   batchError,
-  graph,
   graphBatch,
-  graphBytes,
   GraphError,
+  type BatchResponse,
   type GraphInit,
   isAccessDenied,
   isNotFound,
@@ -45,9 +49,7 @@ export type ApiMessage = {
   id: string;
   conversationId?: string;
   changeKey?: string;
-  "@odata.etag"?: string;
   subject?: string | null;
-  body?: { content?: string };
   bodyPreview?: string;
   from?: Recipient | null;
   sender?: Recipient | null;
@@ -67,7 +69,6 @@ export type ApiMessage = {
   hasAttachments?: boolean;
   parentFolderId?: string;
   internetMessageId?: string | null;
-  internetMessageHeaders?: { name: string; value: string }[];
   "@removed"?: { reason?: string };
 };
 
@@ -111,63 +112,58 @@ export function toSummary(accountId: string, message: ApiMessage): MessageSummar
 
 export const messagePath = (id: string) => `/me/messages/${encodeURIComponent(id)}`;
 
+const readMessages = (accountId: string, ids: string[], fields: string) =>
+  graphBatch(
+    accountId,
+    ids.map((id) => ({ method: "GET", url: `${messagePath(id)}?$select=${fields}` })),
+  );
+
+const messageIn = ({ body }: BatchResponse) => evaluate(() => answers.message.parse(body));
+
 /**
  * Messages by id; those gone are left out. Sync (`readable`) leaves out those
  * this sign-in may not read too (moved into a locked folder, say); a write
  * must not, or it would seem done while Outlook kept the message as it was.
  */
-export async function getApiMessages(
+export const getApiMessages = Effect.fnUntraced(function* (
   accountId: string,
   ids: string[],
   fields = SUMMARY_FIELDS,
   readable = false,
-): Promise<ApiMessage[]> {
-  const answers = await graphBatch(
-    accountId,
-    ids.map((id) => ({ method: "GET", url: `${messagePath(id)}?$select=${fields}` })),
-  );
+) {
   const messages: ApiMessage[] = [];
-  for (const answer of answers) {
-    if (ok(answer)) messages.push(answer.body as ApiMessage);
+  for (const answer of yield* readMessages(accountId, ids, fields)) {
+    if (ok(answer)) messages.push(yield* messageIn(answer));
     else if (answer && answer.status !== 404) {
       const err = batchError(answer);
-      if (!readable || !isAccessDenied(err)) throw err;
+      if (!readable || !isAccessDenied(err)) return yield* Effect.fail(err);
     }
   }
   return messages;
-}
+});
 
-export async function findApiMessages(
-  accountId: string,
-  ids: string[],
-): Promise<{ found: ApiMessage[]; gone: string[] }> {
-  const answers = await graphBatch(
-    accountId,
-    ids.map((id) => ({ method: "GET", url: `${messagePath(id)}?$select=${SUMMARY_FIELDS}` })),
-  );
+export const findApiMessages = Effect.fnUntraced(function* (accountId: string, ids: string[]) {
   const found: ApiMessage[] = [];
   const gone: string[] = [];
-  answers.forEach((answer, i) => {
-    if (ok(answer)) found.push(answer.body as ApiMessage);
+  const read = yield* readMessages(accountId, ids, SUMMARY_FIELDS);
+  for (const [i, answer] of read.entries()) {
+    if (ok(answer)) found.push(yield* messageIn(answer));
     else if (answer?.status === 404) gone.push(ids[i]!);
-    else if (!answer || !isAccessDenied(batchError(answer))) {
-      throw answer ? batchError(answer) : new Error("Outlook didn't answer for a message.");
-    }
-  });
+    else if (!answer) return yield* Effect.fail(new Error("Outlook didn't answer for a message."));
+    else if (!isAccessDenied(batchError(answer))) return yield* Effect.fail(batchError(answer));
+  }
   return { found, gone };
-}
+});
 
 /** `$search` ignores the immutable-id preference: its results carry regular ids, which change on a move. */
 export const REGULAR_ID_PREFIXES = ["AAMk", "AQMk"];
 export const isRegularId = (id: string) => REGULAR_ID_PREFIXES.some((p) => id.startsWith(p));
 
-export async function toImmutableIds(
-  accountId: string,
-  ids: string[],
-): Promise<Map<string, string>> {
+export const toImmutableIds = Effect.fnUntraced(function* (accountId: string, ids: string[]) {
   const immutable = new Map<string, string>();
   for (let start = 0; start < ids.length; start += 1000) {
-    const answer = await graph<{ value?: { sourceId: string; targetId?: string }[] }>(
+    const { value = [] } = yield* askGraph(
+      answers.translatedIds,
       accountId,
       "/me/translateExchangeIds",
       {
@@ -179,96 +175,85 @@ export async function toImmutableIds(
         },
       },
     );
-    for (const { sourceId, targetId } of answer.value ?? []) {
-      if (targetId) immutable.set(sourceId, targetId);
-    }
+    for (const { sourceId, targetId } of value) if (targetId) immutable.set(sourceId, targetId);
   }
   return immutable;
-}
+});
 
-export async function getSummaries(accountId: string, ids: string[]): Promise<MessageSummary[]> {
-  return (await getApiMessages(accountId, ids)).map((m) => toSummary(accountId, m));
-}
+export const getSummaries = (accountId: string, ids: string[]) =>
+  Effect.map(getApiMessages(accountId, ids), (messages) =>
+    messages.map((m) => toSummary(accountId, m)),
+  );
 
 /** Graph's own link: Outlook on the web for work and personal accounts alike, taking the ids it knows. */
-export async function getWebLink(accountId: string, id: string): Promise<string | null> {
-  const message = await graph<{ webLink?: string }>(
-    accountId,
-    `${messagePath(id)}?$select=webLink`,
+export const getWebLink = (accountId: string, id: string) =>
+  askGraph(answers.webLink, accountId, `${messagePath(id)}?$select=webLink`).pipe(
+    Effect.map(({ webLink }) => webLink ?? null),
   );
-  return message.webLink ?? null;
-}
 
 /** Whole messages, by MIME source; the cache keeps no copy of it, so attachments re-read it. */
-async function source(
+const source = (accountId: string, id: string, init: Pick<GraphInit, "opened"> = {}) =>
+  askGraphBytes(accountId, `${messagePath(id)}/$value`, init).pipe(
+    Effect.flatMap((bytes) => attempt(() => parseMessage(bytes))),
+  );
+
+/**
+ * A draft's body and files, with the revision they are at. Another client may edit it between
+ * the two reads; never claim the newer key for an older body when the composer checks for conflicts.
+ */
+const pairedWithRevision = Effect.fnUntraced(function* (
   accountId: string,
   id: string,
-  init: Pick<GraphInit, "opened" | "signal" | "lane"> = {},
+  known: ApiMessage,
+  readMetadata: Effect.Effect<ApiMessage, Error>,
+  opened?: Opened,
 ) {
-  return parseMessage(await graphBytes(accountId, `${messagePath(id)}/$value`, init));
-}
+  let message = known;
+  for (let tries = 0; tries < 3; tries++) {
+    const parsed = yield* source(accountId, id, { opened });
+    const latest = yield* readMetadata;
+    if (latest.changeKey === message.changeKey) return { message: latest, parsed };
+    message = latest;
+  }
+  return yield* Effect.fail(new Error("This draft changed while opening. Open it again."));
+});
 
-export async function getMessage(
+export const getMessage = Effect.fnUntraced(function* (
   accountId: string,
   id: string,
   opened?: Opened,
-  lane?: Lane,
-): Promise<MessageDetail> {
+) {
   const path = `${messagePath(id)}?$select=${SUMMARY_FIELDS},ccRecipients,bccRecipients,replyTo`;
-  const knownDraft = getMessageLabelIds(accountId, id)?.includes("DRAFT");
   // Keep phase timings scoped to the body (`/$value`) request so quick metadata/folder calls don't mask MIME waits.
   const quiet = opened ? { signal: opened.signal, mark: () => {} } : undefined;
-  let message: ApiMessage;
-  let parsed: Awaited<ReturnType<typeof source>> | null;
-  if (knownDraft) {
-    message = await graph<ApiMessage>(accountId, path, { opened: quiet, lane });
-    parsed = null;
-  } else {
-    const parallel = new AbortController();
-    const forward = () => parallel.abort(opened?.signal.reason);
-    if (opened?.signal.aborted) forward();
-    else opened?.signal.addEventListener("abort", forward, { once: true });
-    const cancelSibling = (err: unknown): never => {
-      if (!parallel.signal.aborted) {
-        parallel.abort(new DOMException("Sibling request failed.", "AbortError"));
-      }
-      throw err;
-    };
-    const metaInit: Pick<GraphInit, "opened" | "signal" | "lane"> = opened
-      ? { opened: { signal: parallel.signal, mark: () => {} }, lane }
-      : { signal: parallel.signal, lane };
-    const mimeInit: Pick<GraphInit, "opened" | "signal" | "lane"> = opened
-      ? { opened: { signal: parallel.signal, mark: opened.mark }, lane }
-      : { signal: parallel.signal, lane };
-    try {
-      [message, parsed] = await Promise.all([
-        graph<ApiMessage>(accountId, path, metaInit).catch(cancelSibling),
-        source(accountId, id, mimeInit).catch(cancelSibling),
-      ]);
-    } finally {
-      opened?.signal.removeEventListener("abort", forward);
-    }
-  }
+  const readMetadata = askGraph(answers.message, accountId, path, { opened: quiet });
+  const knownDraft = getMessageLabelIds(accountId, id)?.includes("DRAFT");
+  const first = yield* Effect.all(
+    {
+      message: readMetadata,
+      parsed: knownDraft ? Effect.succeed(null) : source(accountId, id, { opened }),
+    },
+    { concurrency: 2 },
+  );
   // Graph still reads deleted mail by its immutable id, from Recoverable Items: it's gone.
-  if (!(await stillInMailbox(accountId, message.parentFolderId, quiet, lane))) {
-    throw new GraphError(404, "ErrorItemNotFound", "Deleted, in Recoverable Items");
-  }
-  if (message.isDraft && message.changeKey) {
-    // Pair the body/files with their revision. Another client may edit a
-    // draft between the metadata and MIME reads; never claim the newer key
-    // for an older body when the composer checks for conflicts.
-    for (let attempt = 0; ; attempt++) {
-      parsed = await source(accountId, id, { opened, lane });
-      const latest = await graph<ApiMessage>(accountId, path, { opened: quiet, lane });
-      if (latest.changeKey === message.changeKey) {
-        message = latest;
-        break;
-      }
-      if (attempt === 2) throw new Error("This draft changed while opening. Open it again.");
-      message = latest;
-    }
-  }
-  if (!parsed) parsed = await source(accountId, id, { opened });
+  if (!(yield* stillInMailbox(accountId, first.message.parentFolderId, quiet)))
+    return yield* Effect.fail(
+      new GraphError(404, "ErrorItemNotFound", "Deleted, in Recoverable Items"),
+    );
+  const revised =
+    first.message.isDraft && first.message.changeKey
+      ? yield* pairedWithRevision(accountId, id, first.message, readMetadata, opened)
+      : null;
+  const message = revised?.message ?? first.message;
+  const parsed = revised?.parsed ?? first.parsed ?? (yield* source(accountId, id, { opened }));
+  return detailOf(accountId, message, parsed);
+});
+
+function detailOf(
+  accountId: string,
+  message: ApiMessage,
+  parsed: Awaited<ReturnType<typeof parseMessage>>,
+): MessageDetail {
   const summary = toSummary(accountId, message);
   const attachments = parsed.attachments.map((a, i) => ({
     id: String(i),
@@ -297,46 +282,42 @@ export class MessageGone extends Error {
   }
 }
 
-export async function fetchAttachment(
+export const fetchAttachment = Effect.fnUntraced(function* (
   accountId: string,
   id: string,
   attachmentId: string,
-): Promise<Uint8Array> {
-  const attachment = (await source(accountId, id)).attachments[Number(attachmentId)];
-  if (!attachment) throw new MessageGone(`${id} attachment ${attachmentId}`);
+) {
+  const attachment = (yield* source(accountId, id)).attachments[Number(attachmentId)];
+  if (!attachment) return yield* Effect.fail(new MessageGone(`${id} attachment ${attachmentId}`));
   return attachment.bytes;
-}
+});
 
-async function headersOf(accountId: string, id: string) {
-  try {
-    const message = await graph<ApiMessage>(
-      accountId,
-      `${messagePath(id)}?$select=internetMessageId,internetMessageHeaders`,
-    );
-    const header = (name: string) =>
-      message.internetMessageHeaders?.find((h) => h.name.toLowerCase() === name)?.value ?? null;
-    return { messageId: message.internetMessageId ?? null, header };
-  } catch (err) {
-    if (isNotFound(err)) throw new MessageGone(id);
-    throw err;
-  }
-}
+const headersOf = (accountId: string, id: string) =>
+  askGraph(
+    answers.headers,
+    accountId,
+    `${messagePath(id)}?$select=internetMessageId,internetMessageHeaders`,
+  ).pipe(
+    Effect.map((message) => ({
+      messageId: message.internetMessageId ?? null,
+      header: (name: string) =>
+        message.internetMessageHeaders?.find((h) => h.name.toLowerCase() === name)?.value ?? null,
+    })),
+    Effect.mapError((error) => (isNotFound(error) ? new MessageGone(id) : error)),
+  );
 
-export async function getReplyHeaders(
-  accountId: string,
-  id: string,
-): Promise<{ messageIdHeader: string | null; referencesHeader: string | null }> {
-  const { messageId, header } = await headersOf(accountId, id);
-  return { messageIdHeader: messageId, referencesHeader: header("references") };
-}
+export const getReplyHeaders = (accountId: string, id: string) =>
+  headersOf(accountId, id).pipe(
+    Effect.map(({ messageId, header }): ReplyHeaders => ({
+      messageIdHeader: messageId,
+      referencesHeader: header("references"),
+    })),
+  );
 
-export async function getUnsubscribeHeaders(
-  accountId: string,
-  id: string,
-): Promise<{ listUnsubscribe: string; oneClick: boolean }> {
-  const { header } = await headersOf(accountId, id);
-  return {
-    listUnsubscribe: header("list-unsubscribe") ?? "",
-    oneClick: /one-click/i.test(header("list-unsubscribe-post") ?? ""),
-  };
-}
+export const getUnsubscribeHeaders = (accountId: string, id: string) =>
+  headersOf(accountId, id).pipe(
+    Effect.map(({ header }): UnsubscribeHeaders => ({
+      listUnsubscribe: header("list-unsubscribe") ?? "",
+      oneClick: /one-click/i.test(header("list-unsubscribe-post") ?? ""),
+    })),
+  );

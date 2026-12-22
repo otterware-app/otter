@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ImapClient, ImapFolder, SpecialUse } from "../../protocols/index.ts";
 import type { LabelChange } from "../provider.ts";
@@ -53,14 +54,16 @@ async function plan(
     id: `7:${i + 1}:${path}`,
     labelIds: [],
   }));
-  const moves = await planMoves({
-    accountId: "ann",
-    client: {} as ImapClient,
-    folders: new Folders(list),
-    rows,
-    change,
-    wholeThread: thread,
-  });
+  const moves = await Effect.runPromise(
+    planMoves({
+      accountId: "ann",
+      client: {} as ImapClient,
+      folders: new Folders(list),
+      rows,
+      change,
+      wholeThread: thread,
+    }),
+  );
   return [...moves].map(([id, dest]) => `${id.split(":").slice(1).join(":")} > ${dest.path}`);
 }
 
@@ -69,10 +72,9 @@ beforeEach(() => {
   sender = "bob@example.test";
   vi.mocked(ensureFolder)
     .mockReset()
-    .mockImplementation(async (_account, _client, role, name) => {
-      const folders = new Folders(all);
-      return folders.withRole(role) ?? created(name);
-    });
+    .mockImplementation((_account, _client, role, name) =>
+      Effect.succeed(new Folders(all).withRole(role) ?? created(name)),
+    );
 });
 
 describe("Choosing which messages move, and where", () => {

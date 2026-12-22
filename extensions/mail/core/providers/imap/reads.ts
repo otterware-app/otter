@@ -1,9 +1,11 @@
+import * as Effect from "effect/Effect";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { backendCache } from "@otter/runtime/cache";
-import { parseMessage, type FetchQuery, type FetchedMessage } from "../../protocols/index.ts";
-import type { MessageDetail, MessageSummary } from "@otter/contracts/mail-model";
-import type { Opened } from "../provider.ts";
-import { FolderGone, inFolder, selectFolder, withImap } from "./connection.ts";
-import { byFolder, foldersOf, parseMessageId, type Folder } from "./folders.ts";
+import { parseMessage, type FetchQuery } from "../../protocols/index.ts";
+import type { MessageSummary } from "@otter/contracts/mail-model";
+import type { Opened, ReplyHeaders, UnsubscribeHeaders } from "../provider.ts";
+import { selectFolder, useImap } from "./connection.ts";
+import { byFolder, foldersOf, parseMessageId, type MessageRef } from "./folders.ts";
 import { DETAIL_QUERY, SUMMARY_QUERY, toDetail, toSummary } from "./messages.ts";
 
 export class MessageGone extends Error {
@@ -44,90 +46,79 @@ export function forgetMoves(accountId: string): void {
   movedTo().delete(accountId);
 }
 
-async function fetchOne(
-  accountId: string,
-  id: string,
-  query: FetchQuery,
-  opened?: Opened,
-): Promise<{ folder: Folder; message: FetchedMessage; uidValidity: number }> {
-  try {
-    return await withImap(
-      accountId,
-      async (client) => {
-        const ref = parseMessageId(currentId(accountId, id));
-        const mailbox = await selectFolder(client, ref.path);
-        const folder = (await foldersOf(accountId, client)).get(ref.path);
-        if (mailbox.uidValidity !== ref.uidValidity || !folder) throw new MessageGone(id);
-        const [message] = await client.fetch([ref.uid], query);
-        if (!message) throw new MessageGone(id);
+const fetchOne = (accountId: string, id: string, query: FetchQuery, opened?: Opened) =>
+  useImap(
+    accountId,
+    (client) =>
+      Effect.gen(function* () {
+        const gone = new MessageGone(id);
+        const ref = yield* evaluate(() => parseMessageId(currentId(accountId, id)));
+        const mailbox = yield* selectFolder(client, ref.path).pipe(
+          Effect.catchTag("FolderGone", () => Effect.fail(gone)),
+        );
+        const folder = (yield* foldersOf(accountId, client)).get(ref.path);
+        if (mailbox.uidValidity !== ref.uidValidity || !folder) return yield* Effect.fail(gone);
+        const [message] = yield* attempt(() => client.fetch([ref.uid], query));
+        if (!message) return yield* Effect.fail(gone);
         opened?.mark("answered");
         return { folder, message, uidValidity: mailbox.uidValidity };
-      },
-      { opened },
-    );
-  } catch (err) {
-    throw err instanceof FolderGone ? new MessageGone(id) : err;
-  }
-}
+      }),
+    { opened },
+  );
 
-export async function getSummaries(accountId: string, ids: string[]): Promise<MessageSummary[]> {
-  const summaries: MessageSummary[] = [];
-  for (const [path, refs] of byFolder(ids.map((id) => currentId(accountId, id)))) {
-    await inFolder(accountId, path, async (client, mailbox) => {
-      const folder = (await foldersOf(accountId, client)).get(path);
+const summariesIn = (accountId: string, path: string, refs: MessageRef[]) =>
+  useImap(accountId, (client) =>
+    Effect.gen(function* () {
+      const mailbox = yield* selectFolder(client, path);
+      const folder = (yield* foldersOf(accountId, client)).get(path);
       const uids = refs.filter((r) => r.uidValidity === mailbox.uidValidity).map((r) => r.uid);
-      if (!folder || uids.length === 0) return;
-      for (const message of await client.fetch(uids, SUMMARY_QUERY)) {
-        summaries.push(await toSummary(folder, mailbox.uidValidity, message));
-      }
-    }).catch((err: unknown) => {
-      if (!(err instanceof FolderGone)) throw err;
-    });
-  }
+      if (!folder || uids.length === 0) return [];
+      const fetched = yield* attempt(() => client.fetch(uids, SUMMARY_QUERY));
+      return yield* Effect.forEach(fetched, (message) =>
+        attempt(() => toSummary(folder, mailbox.uidValidity, message)),
+      );
+    }).pipe(Effect.catchTag("FolderGone", () => Effect.succeed<MessageSummary[]>([]))),
+  );
+
+export const getSummaries = Effect.fnUntraced(function* (accountId: string, ids: string[]) {
+  const summaries: MessageSummary[] = [];
+  const folders = yield* evaluate(() => byFolder(ids.map((id) => currentId(accountId, id))));
+  for (const [path, refs] of folders)
+    summaries.push(...(yield* summariesIn(accountId, path, refs)));
   return summaries;
-}
+});
 
-export async function getMessage(
-  accountId: string,
-  id: string,
-  opened?: Opened,
-): Promise<MessageDetail> {
-  const { folder, message, uidValidity } = await fetchOne(accountId, id, DETAIL_QUERY, opened);
-  return toDetail(folder, uidValidity, message);
-}
+export const getMessage = (accountId: string, id: string, opened?: Opened) =>
+  fetchOne(accountId, id, DETAIL_QUERY, opened).pipe(
+    Effect.flatMap(({ folder, message, uidValidity }) =>
+      attempt(() => toDetail(folder, uidValidity, message)),
+    ),
+  );
 
-export async function fetchAttachment(
+export const fetchAttachment = Effect.fnUntraced(function* (
   accountId: string,
   id: string,
   attachmentId: string,
-): Promise<Uint8Array> {
-  const { message } = await fetchOne(accountId, id, { source: true });
-  const parsed = await parseMessage(message.source ?? new Uint8Array());
+) {
+  const { message } = yield* fetchOne(accountId, id, { source: true });
+  const parsed = yield* attempt(() => parseMessage(message.source ?? new Uint8Array()));
   const attachment = parsed.attachments[Number(attachmentId)];
-  if (!attachment) throw new MessageGone(`${id} attachment ${attachmentId}`);
+  if (!attachment) return yield* Effect.fail(new MessageGone(`${id} attachment ${attachmentId}`));
   return attachment.bytes;
-}
+});
 
-export async function getReplyHeaders(
-  accountId: string,
-  id: string,
-): Promise<{ messageIdHeader: string | null; referencesHeader: string | null }> {
-  const { message } = await fetchOne(accountId, id, { envelope: true, headers: ["References"] });
-  return {
-    messageIdHeader: message.envelope?.messageId ?? null,
-    referencesHeader: message.headers?.references || null,
-  };
-}
+export const getReplyHeaders = (accountId: string, id: string) =>
+  fetchOne(accountId, id, { envelope: true, headers: ["References"] }).pipe(
+    Effect.map(({ message }): ReplyHeaders => ({
+      messageIdHeader: message.envelope?.messageId ?? null,
+      referencesHeader: message.headers?.references || null,
+    })),
+  );
 
-export async function getUnsubscribeHeaders(
-  accountId: string,
-  id: string,
-): Promise<{ listUnsubscribe: string; oneClick: boolean }> {
-  const { message } = await fetchOne(accountId, id, {
-    headers: ["List-Unsubscribe", "List-Unsubscribe-Post"],
-  });
-  return {
-    listUnsubscribe: message.headers?.["list-unsubscribe"] ?? "",
-    oneClick: /one-click/i.test(message.headers?.["list-unsubscribe-post"] ?? ""),
-  };
-}
+export const getUnsubscribeHeaders = (accountId: string, id: string) =>
+  fetchOne(accountId, id, { headers: ["List-Unsubscribe", "List-Unsubscribe-Post"] }).pipe(
+    Effect.map(({ message }): UnsubscribeHeaders => ({
+      listUnsubscribe: message.headers?.["list-unsubscribe"] ?? "",
+      oneClick: /one-click/i.test(message.headers?.["list-unsubscribe-post"] ?? ""),
+    })),
+  );

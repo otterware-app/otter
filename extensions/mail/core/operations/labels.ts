@@ -1,17 +1,18 @@
 import * as Effect from "effect/Effect";
 import { mailActivity } from "../activity.ts";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import { providerFor } from "../providers/index.ts";
 import * as mailStore from "../storage/mail-store.ts";
-import { settleWrite } from "@otter/runtime/writes";
+import { commit, settleWrite } from "@otter/runtime/writes";
 import * as mailSync from "../sync/mail-sync.ts";
 import { aliasScope, restScope } from "../accounts/alias-mailboxes.ts";
 import { asString, requiredMailbox, requiredString } from "./input.ts";
 
-async function refreshLabels(accountId: string): Promise<void> {
-  mailStore.upsertLabels(accountId, await providerFor(accountId).listLabels(accountId));
-}
+const refreshLabels = (accountId: string) =>
+  providerFor(accountId)
+    .listLabels(accountId)
+    .pipe(Effect.flatMap((labels) => evaluate(() => mailStore.upsertLabels(accountId, labels))));
 
 export const labels = {
   listLabels: (p) =>
@@ -21,13 +22,13 @@ export const labels = {
       mailSync.syncAccount(accountId);
       const alias = asString(p?.alias);
       if (alias) {
-        const scope = yield* attempt(() => aliasScope(accountId, alias));
+        const scope = yield* aliasScope(accountId, alias);
         yield* evaluate(owner.assertActive);
         return mailStore.getAliasLabels(accountId, scope);
       }
       let labels = mailStore.getLabels(accountId);
       if (labels.length === 0) {
-        labels = yield* attempt(() => providerFor(accountId).listLabels(accountId));
+        labels = yield* providerFor(accountId).listLabels(accountId);
         yield* evaluate(owner.assertActive);
         mailStore.upsertLabels(accountId, labels);
       }
@@ -36,7 +37,7 @@ export const labels = {
         const drafts = labels.find((label) => label.id === "DRAFT");
         if (drafts) Object.assign(drafts, mailStore.countLabel(accountId, "DRAFT"));
       }
-      const rest = yield* attempt(() => restScope(accountId));
+      const rest = yield* restScope(accountId);
       yield* evaluate(owner.assertActive);
       return rest ? mailStore.withoutAliasMail(accountId, labels, rest) : labels;
     }),
@@ -47,9 +48,10 @@ export const labels = {
       const name = yield* requiredString(p?.name, "name");
       // Gmail assigns the id, so this one waits; mirror it so the renderer's
       // refetch (served from the cache) keeps showing the new label.
-      const label = yield* attempt(() => providerFor(accountId).createLabel(accountId, name));
-      mailStore.putLabel(accountId, label);
-      return label;
+      const create = providerFor(accountId).createLabel(accountId, name);
+      return yield* commit(
+        Effect.tap(create, (label) => evaluate(() => mailStore.putLabel(accountId, label))),
+      );
     }),
 
   updateLabel: (p) =>
@@ -70,8 +72,9 @@ export const labels = {
       const revert = mailStore.editLabelLocally(accountId, labelId, { name, color });
       return yield* settleWrite(
         "gmail:updateLabel",
-        attempt(() => providerFor(accountId).updateLabel(accountId, { labelId, name, color })).pipe(
-          Effect.andThen(attempt(() => refreshLabels(accountId))),
+        Effect.andThen(
+          providerFor(accountId).updateLabel(accountId, { labelId, name, color }),
+          refreshLabels(accountId),
         ),
         revert,
       );
@@ -88,9 +91,7 @@ export const labels = {
           : mailStore.removeLabelLocally(accountId, labelId);
       return yield* settleWrite(
         "gmail:deleteLabel",
-        attempt(() => provider.deleteLabel(accountId, labelId)).pipe(
-          Effect.andThen(attempt(() => refreshLabels(accountId))),
-        ),
+        Effect.andThen(provider.deleteLabel(accountId, labelId), refreshLabels(accountId)),
         revert,
       );
     }),

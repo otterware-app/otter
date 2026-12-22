@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { GMAIL_CAPABILITIES } from "@otter/contracts";
 
 import { SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/google";
@@ -43,8 +44,10 @@ export const gmailProvider: MailProvider = {
   getSummaries: fetchMetadataForIds,
   getMessage,
   getThread,
-  webLink: async (accountId, threadId) =>
-    `https://mail.google.com/mail/u/${encodeURIComponent(accountId)}/#all/${threadId}`,
+  webLink: (accountId, threadId) =>
+    Effect.succeed(
+      `https://mail.google.com/mail/u/${encodeURIComponent(accountId)}/#all/${threadId}`,
+    ),
   fetchAttachment,
   getReplyHeaders: fetchReplyHeaders,
   getUnsubscribeHeaders,
