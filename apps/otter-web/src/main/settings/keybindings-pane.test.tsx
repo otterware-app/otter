@@ -40,22 +40,21 @@ it("narrows to one module, then to what matches in it", () => {
   show();
   expect(sections()).toEqual(["Everywhere", "Mail", "Calendar", "Drive", "Agents", "Settings"]);
   pick("Calendar");
-  expect(sections()).toEqual(["Calendar"]);
+  expect(screen.getByText("Delete event")).toBeTruthy();
+  expect(screen.queryByText("Archive")).toBeNull();
   fireEvent.change(screen.getByLabelText("Search keybindings"), { target: { value: "archive" } });
-  expect(screen.getByText("No keybindings match your search.")).toBeTruthy();
+  expect(screen.getByText("No matching shortcuts")).toBeTruthy();
   pick("Mail");
   expect(screen.getByText("Archive")).toBeTruthy();
 });
 
-it("offers Custom once a shortcut was changed, opening the numbered set it's in", () => {
-  show();
-  expect(screen.queryByRole("button", { name: "Custom" })).toBeNull();
-  cleanup();
+it("shows only what was changed, opening the numbered set it's in", async () => {
   show([{ command: "mailbox.jump.3", key: "Mod+J" }]);
-  pick("Custom");
-  expect(sections()).toEqual(["Mail"]);
-  expect(screen.getByText("Open mailbox 3")).toBeTruthy();
+  pick("Show All shortcuts");
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Custom" }));
+  expect(await screen.findByText("Open mailbox 3")).toBeTruthy();
   expect(screen.queryByText("Open mailbox 4")).toBeNull();
+  expect(screen.queryByText("Archive")).toBeNull();
 });
 
 it("drops the filter for a shortcut a settings search opened", () => {

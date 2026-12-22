@@ -1,14 +1,17 @@
 import { useRef, useState } from "react";
-import { ChevronRightIcon, EllipsisIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, ListFilterIcon } from "lucide-react";
 import { Badge } from "@otter/ui/components/badge";
-import { IconButton } from "@otter/ui/components/button";
+import { Button, IconButton } from "@otter/ui/components/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@otter/ui/components/dropdown-menu";
 import {
+  SettingsGroup,
   SettingsPageContainer,
   SettingsSearchTarget,
   SettingsSectionHeader,
@@ -189,7 +192,14 @@ function RangeRow({
 }
 
 const ALL = "All";
-const CUSTOM = "Custom";
+const ANY = "All shortcuts";
+
+const STATES: Record<string, (rules: Keybinding[], command: KeybindingCommand) => boolean> = {
+  [ANY]: () => true,
+  Custom: isCustomized,
+  "Not set": (rules, command) => keysOf(rules, command).length === 0,
+  Conflicts: (rules, command) => warningsFor(rules, command).length > 0,
+};
 
 export function KeybindingsPane({ target }: { target?: string }) {
   const { rules, owner } = useKeybindingsState();
@@ -197,10 +207,11 @@ export function KeybindingsPane({ target }: { target?: string }) {
 }
 
 function KeybindingsEditor({ rules, target }: { rules: Keybinding[]; target?: string }) {
-  const [browse, setBrowse] = useState({ query: "", filter: ALL, target });
+  const everything = { query: "", place: ALL, state: ANY };
+  const [browse, setBrowse] = useState({ ...everything, target });
   // The row a settings search asks for may be filtered out.
-  if (browse.target !== target)
-    setBrowse(target ? { query: "", filter: ALL, target } : { ...browse, target });
+  if (browse.target !== target) setBrowse({ ...(target ? everything : browse), target });
+  const { place, state } = browse;
   const searchRef = useRef<HTMLInputElement>(null);
   useCommandHandlers({ "settings.search": () => searchRef.current?.focus() });
 
@@ -208,48 +219,70 @@ function KeybindingsEditor({ rules, target }: { rules: Keybinding[]; target?: st
   const found = commandsWith(rules).filter((command) => {
     const { name, scope } = commandOf(command);
     const keys = keysOf(rules, command).flatMap((key) => [key, shortcutText(key)]);
-    return [name, rangeOf(command)?.name, scopeLabel(scope), ...keys]
-      .join(" ")
-      .toLowerCase()
-      .includes(query);
+    return (
+      STATES[state](rules, command) &&
+      [name, rangeOf(command)?.name, scopeLabel(scope), ...keys]
+        .join(" ")
+        .toLowerCase()
+        .includes(query)
+    );
   });
-  const custom = commandsWith(rules).some((command) => isCustomized(rules, command));
-  const filter = browse.filter === CUSTOM && !custom ? ALL : browse.filter;
-  const matching = (name: string) =>
-    name === CUSTOM
-      ? sectionsOf(found.filter((command) => isCustomized(rules, command)))
-      : sectionsOf(found).filter(({ title }) => name === ALL || title === name);
-  const sections = matching(filter);
-  const filters = [
-    ALL,
-    ...sectionsOf(COMMAND_IDS).map(({ title }) => title),
-    ...(custom ? [CUSTOM] : []),
-  ];
+  const narrowed = query !== "" || state !== ANY;
+  const sectionsIn = (name: string) =>
+    sectionsOf(found).filter(({ title }) => name === ALL || title === name);
+  const sections = sectionsIn(place);
 
   return (
     <SettingsPageContainer
       searchId={searchableSetting("keybindings").id}
       title="Keybindings"
-      description="Shortcuts work in the module they’re listed under, or only in the part named beside them. To change one, click its keys and press the new ones."
+      description="Each works in the module it’s listed under. Click a shortcut to change it."
     >
       <div className="space-y-3">
-        <DirectorySearch
-          ref={searchRef}
-          label="Search keybindings"
-          placeholder="Search by name or keys"
-          query={browse.query}
-          onChange={(next) => setBrowse({ ...browse, query: next })}
-          onResetFilter={filter === ALL ? undefined : () => setBrowse({ ...browse, filter: ALL })}
-        />
+        <div className="flex items-center gap-2">
+          <DirectorySearch
+            ref={searchRef}
+            label="Search keybindings"
+            placeholder="Search by name or keys"
+            query={browse.query}
+            onChange={(next) => setBrowse({ ...browse, query: next })}
+            onResetFilter={
+              place === ALL && state === ANY
+                ? undefined
+                : () => setBrowse({ ...everything, target })
+            }
+          />
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={<Button className="h-9 gap-2 px-3" aria-label={`Show ${state}`} />}
+            >
+              <ListFilterIcon className="size-4" />
+              {state}
+              <ChevronDownIcon className="size-3.5 text-muted-foreground" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup
+                value={state}
+                onValueChange={(next: string) => setBrowse({ ...browse, state: next })}
+              >
+                {Object.keys(STATES).map((name) => (
+                  <DropdownMenuRadioItem key={name} value={name}>
+                    {name}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
         <ToggleGroup
-          aria-label="Filter keybindings"
-          value={[filter]}
+          aria-label="Module"
+          value={[place]}
           className="max-w-full flex-wrap"
           onValueChange={([next]) => {
-            if (next) setBrowse({ ...browse, filter: next });
+            if (next) setBrowse({ ...browse, place: next });
           }}
         >
-          {filters.map((name) => (
+          {[ALL, ...sectionsOf(COMMAND_IDS).map(({ title }) => title)].map((name) => (
             <Toggle
               key={name}
               value={name}
@@ -257,9 +290,9 @@ function KeybindingsEditor({ rules, target }: { rules: Keybinding[]; target?: st
               className="h-7 gap-1.5 px-3 text-body"
             >
               {name}
-              {query || name === CUSTOM ? (
+              {narrowed ? (
                 <span className="text-xs tabular-nums text-muted-foreground">
-                  {matching(name)
+                  {sectionsIn(name)
                     .flatMap(({ groups }) => groups)
                     .reduce((count, { commands }) => count + commands.length, 0)}
                 </span>
@@ -270,14 +303,14 @@ function KeybindingsEditor({ rules, target }: { rules: Keybinding[]; target?: st
       </div>
       {sections.map((section) => (
         <section key={section.title}>
-          <SettingsSectionHeader title={section.title} />
+          {place === ALL ? <SettingsSectionHeader title={section.title} /> : null}
           <div className="space-y-6">
             {section.groups.map((group) => (
               <div key={group.title ?? section.title}>
                 {group.title ? (
-                  <h3 className="mb-1 px-[17px] text-xs text-muted-foreground">{group.title}</h3>
+                  <h3 className="mb-2 px-[17px] text-xs text-muted-foreground">{group.title}</h3>
                 ) : null}
-                <div className="[&>*+*]:border-t [&>*+*]:border-border/40">
+                <SettingsGroup>
                   {rowsOf(group.commands).map((row) =>
                     typeof row === "string" ? (
                       <CommandRow key={row} command={row} rules={rules} />
@@ -290,16 +323,14 @@ function KeybindingsEditor({ rules, target }: { rules: Keybinding[]; target?: st
                       />
                     ),
                   )}
-                </div>
+                </SettingsGroup>
               </div>
             ))}
           </div>
         </section>
       ))}
       {sections.length === 0 ? (
-        <div className="py-12 text-center text-sm text-muted-foreground">
-          No keybindings match your search.
-        </div>
+        <div className="py-12 text-center text-sm text-muted-foreground">No matching shortcuts</div>
       ) : null}
     </SettingsPageContainer>
   );
