@@ -21,10 +21,19 @@ export const thumbnail = Effect.fnUntraced(function* (id: string, folderId?: str
   if (!url.startsWith(THUMBNAILS))
     return yield* Effect.fail(new Error("Not an Otter Drive thumbnail."));
   const file = yield* fetchFile(url, "image/*").pipe(
-    Effect.catchTag("DriveRefused", (refused) =>
-      refused.code === "expired_grant" || refused.code === "thumbnail_not_found"
-        ? Effect.succeed(null)
-        : Effect.fail(refused),
+    Effect.catchTag(
+      [
+        "ProviderNotFound",
+        "ProviderSignedOut",
+        "ProviderRefused",
+        "ProviderOffline",
+        "ProviderTimedOut",
+        "ProviderRateLimited",
+      ],
+      (refused) =>
+        refused.code === "expired_grant" || refused.code === "thumbnail_not_found"
+          ? Effect.succeed(null)
+          : Effect.fail(refused),
     ),
   );
   yield* assertCurrent(auth);
@@ -46,7 +55,7 @@ export const download = Effect.fnUntraced(function* (
   const { auth, folder, raw } = yield* documentAccess(id, folderId);
   let entry = raw.currentVersion;
   if (versionNumber && versionNumber !== entry?.number) {
-    const all = yield* ask(answers.versions, `${API}/artifacts/${ref(id)}/versions`, {
+    const all = yield* ask(answers.readVersions, `${API}/artifacts/${ref(id)}/versions`, {
       auth,
       folder,
     });

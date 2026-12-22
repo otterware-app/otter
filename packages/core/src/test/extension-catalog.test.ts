@@ -142,7 +142,7 @@ it("discovers without installing, verifies consent against a specific release an
   const app = await open();
   const { sha256, otter } = app.release!;
   const exposed = (await app.list()).entries[0].latest!;
-  exposed.otter.name = "Changed in the caller";
+  Object.assign(exposed.otter, { name: "Changed in the caller" });
   expect((await app.list()).entries[0].latest).toEqual(app.release);
   expect(activeExtensions(await app.list())).toEqual([]);
   expect(catalogTools()).toEqual([]);

@@ -19,6 +19,7 @@ type Options = {
 
 const fixture = vi.hoisted(() => ({
   request: vi.fn(),
+  loadIdentity: vi.fn<() => Promise<{ deviceId: string }>>(),
   hello: {} as object,
   fail: null as null | { failure?: Error; error?: Error },
   deferHello: false,
@@ -38,6 +39,9 @@ setPlatform({
 } as unknown as Platform);
 vi.mock("@openclaw/gateway-client/browser", () => ({
   GatewayBrowserDeviceAuthLifecycle: class {
+    constructor(options: { loadIdentity: () => Promise<{ deviceId: string }> }) {
+      fixture.loadIdentity.mockImplementation(options.loadIdentity);
+    }
     buildPlan = vi.fn();
     acceptHello = vi.fn();
   },
@@ -297,6 +301,30 @@ describe("an OpenClaw connection", () => {
     agent.stored.delete("token");
     await flush(30_000);
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "error", message: "detached" });
+  });
+
+  it("replaces an unreadable device key and reuses the saved identity after restart", async () => {
+    agent.stored.set("device-key", '{"kty":"OKP"}');
+    const { deviceId } = await fixture.loadIdentity();
+    expect(deviceId).toHaveLength(64);
+    openclaw.shutdown();
+    openclaw = createOpenClaw(agent);
+    expect((await fixture.loadIdentity()).deviceId).toBe(deviceId);
+  });
+
+  it("ignores damaged device tokens and accepts newer records with unreadable scopes", async () => {
+    gateway();
+    agent.stored.delete("token");
+    for (const raw of ["{", '{"token":42}']) {
+      agent.stored.set("device-token", raw);
+      expect((await Effect.runPromise(openclaw.checkStatus(settings))).status).toBe("warning");
+    }
+    expect(fixture.clients).toHaveLength(0);
+    agent.stored.set(
+      "device-token",
+      JSON.stringify({ token: "paired", scopes: [null], future: true }),
+    );
+    expect((await Effect.runPromise(openclaw.checkStatus(settings))).status).toBe("ready");
   });
 
   it("checks the agent again once the gateway is back after a check that couldn't reach it", async () => {

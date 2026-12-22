@@ -16,7 +16,7 @@ export const documentAccess = Effect.fnUntraced(function* (id: string, hint: str
   const lookup = auth.cache.documents.get(
     id,
     Effect.map(
-      ask(answers.artifact, `${API}/artifacts/${ref(id)}`, { auth, folder: hint }),
+      ask(answers.readArtifact, `${API}/artifacts/${ref(id)}`, { auth, folder: hint }),
       ({ data }) => data,
     ),
   );
@@ -33,7 +33,7 @@ export const getArtifact = (id: string, folderId?: string) =>
 
 export const versions = Effect.fnUntraced(function* (id: string, folderId?: string) {
   const { auth, folder } = yield* documentAccess(id, folderId);
-  const { data } = yield* ask(answers.versions, `${API}/artifacts/${ref(id)}/versions`, {
+  const { data } = yield* ask(answers.readVersions, `${API}/artifacts/${ref(id)}/versions`, {
     auth,
     folder,
   });

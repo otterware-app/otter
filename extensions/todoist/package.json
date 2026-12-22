@@ -17,13 +17,13 @@
     "@otter/client": "workspace:*",
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
+    "@otter/shared": "workspace:*",
     "@otter/ui": "workspace:*",
     "@tanstack/react-query": "^5.108.9",
     "@tanstack/react-router": "^1.171.0",
     "effect": "catalog:",
     "lucide-react": "^0.542.0",
-    "react": "catalog:",
-    "zod": "^4.6.7"
+    "react": "catalog:"
   },
   "devDependencies": {
     "@types/react": "catalog:",

@@ -1,3 +1,5 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { useSyncExternalStore } from "react";
 
 import { ipc, listen } from "./bridge.ts";
@@ -217,6 +219,31 @@ const MAX_HELD = 20;
 /** A guard against a bug sending in a loop: no one uses Otter 300 times in a day. */
 const MAX_PER_DAY = 300;
 
+const readSaved = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.StructWithRest(
+      S.Struct({
+        id: S.String,
+        day: S.optional(S.String),
+        once: S.optional(S.mutable(S.Array(S.String))),
+      }),
+      [S.Record(recordKey, S.Unknown)],
+    ),
+  ),
+);
+const readDay = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.StructWithRest(
+      S.Struct({
+        day: S.String,
+        minutes: S.Finite,
+        spaces: S.mutable(S.Array(S.String)),
+        counts: S.Record(recordKey, S.Finite),
+      }),
+      [S.Record(recordKey, S.Unknown)],
+    ),
+  ),
+);
 type Saved = { id: string; day?: string; once?: string[] };
 type Pending = { event: UsageEvent; properties: UsageProperties };
 
@@ -333,8 +360,7 @@ function summarize(day: Day): void {
 
 function loadDay(): Day | null {
   try {
-    const day = JSON.parse(host().storage.get(DAY_KEY) || "null") as Day | null;
-    return typeof day?.day === "string" ? day : null;
+    return readDay(host().storage.get(DAY_KEY) || "null");
   } catch {
     return null;
   }
@@ -380,8 +406,7 @@ function send({ event, properties }: Pending): void {
 
 function load(): Saved | null {
   try {
-    const saved = JSON.parse(host().storage.get(KEY) || "null") as Saved | null;
-    return typeof saved?.id === "string" ? saved : null;
+    return readSaved(host().storage.get(KEY) || "null");
   } catch {
     return null;
   }

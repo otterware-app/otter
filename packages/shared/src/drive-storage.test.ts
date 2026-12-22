@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { createStorageBackendInputSchema } from "@otter/contracts/drive";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -72,7 +73,7 @@ describe("Drive storage forms", () => {
       sasToken: form.sasToken,
     });
     const accountKey = storageInput("azure", { ...form, sasToken: " ", endpoint: " " }, false);
-    expect(createStorageBackendInputSchema.parse(accountKey)).toMatchObject({
+    expect(S.decodeUnknownSync(createStorageBackendInputSchema)(accountKey)).toMatchObject({
       accountKey: form.accountKey,
     });
     expect(accountKey).not.toHaveProperty("endpoint");

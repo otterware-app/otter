@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { backendCache } from "@otter/runtime/cache";
 import { sha256Hex } from "@otter/shared/bytes";
@@ -10,6 +10,7 @@ import {
   type TranslationResult,
 } from "@otter/runtime/platform";
 
+const readTexts = S.decodeUnknownSync(S.fromJsonString(S.mutable(S.Array(S.String))));
 const MAX_DETECTIONS = 500;
 const cache = backendCache(() => new Map<string, LanguageDetection>());
 
@@ -44,9 +45,7 @@ export const translateSegments = Effect.fnUntraced(function* (
   const files = platform().files;
   const texts = yield* attempt(() => files.read(cacheFile)).pipe(
     Effect.flatMap((bytes) =>
-      evaluate(() =>
-        bytes ? z.array(z.string()).parse(JSON.parse(new TextDecoder().decode(bytes))) : null,
-      ),
+      evaluate(() => (bytes ? readTexts(new TextDecoder().decode(bytes)) : null)),
     ),
     Effect.orElseSucceed(() => null),
   );

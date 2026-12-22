@@ -1,30 +1,67 @@
-import { z } from "zod";
-export const rowSchema = z.record(z.string(), z.unknown());
-export const readableRows = <A>(schema: z.ZodType<A>) =>
-  z.array(z.unknown()).transform((rows) =>
-    rows.flatMap((row) => {
-      const parsed = schema.safeParse(row);
-      return parsed.success ? [parsed.data] : [];
-    }),
-  );
-export const rowList = readableRows(rowSchema);
-export const historySchema = z.object({
-  sessionId: z.string().optional().catch(undefined),
-  messages: rowList.nullish(),
-  sessionInfo: z
-    .looseObject({
-      activeRunIds: readableRows(z.string()).optional().catch(undefined),
-      hasActiveRun: z.boolean().optional().catch(undefined),
-    })
-    .optional()
-    .catch(undefined),
+import * as Predicate from "effect/Predicate";
+import * as Option from "effect/Option";
+import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
+import { recordKey } from "@otter/contracts/formats";
+import { readableItems } from "@otter/shared/schema";
+
+export const rowSchema = S.Record(recordKey, S.Unknown);
+// History and event payloads are already JSON. Only dictionaries with a prototype
+// setter key need the record decoder to copy and filter their keys.
+const gatewayRow = S.Union([
+  S.declare(
+    (value): value is Record<string, unknown> =>
+      Predicate.isObject(value) && !Object.hasOwn(value, "__proto__"),
+  ),
+  rowSchema,
+]);
+export const decodeRow = S.decodeUnknownOption(gatewayRow);
+export const strings = S.mutable(S.Array(S.String)).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some([]))),
+  S.withDecodingDefaultType(Effect.sync(() => [])),
+);
+export const optionalString = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+export const optionalBoolean = S.optional(S.Boolean).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+export const optionalNumber = S.optional(S.Finite).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+export const nullableString = S.optional(S.NullOr(S.String)).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+export const rowList = readableItems(gatewayRow);
+export const historySchema = S.Struct({
+  sessionId: optionalString,
+  messages: S.optional(S.NullOr(rowList)),
+  sessionInfo: S.optional(
+    S.StructWithRest(
+      S.Struct({
+        activeRunIds: S.optional(readableItems(S.String)).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+        ),
+        hasActiveRun: optionalBoolean,
+      }),
+      [rowSchema],
+    ),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
-export const sessionsSchema = z.object({ sessions: rowList.catch([]) });
-export const eventSchema = z.object({
-  event: z.string(),
-  payload: rowSchema.optional().catch(undefined),
+export const sessionsSchema = S.Struct({
+  sessions: rowList.pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+    S.withDecodingDefaultType(Effect.sync(() => [])),
+  ),
 });
-export type GatewayEvent = z.infer<typeof eventSchema>;
+const eventSchema = S.Struct({
+  event: S.String,
+  payload: S.optional(gatewayRow).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+});
+export const decodeEvent = S.decodeUnknownOption(eventSchema);
+export type GatewayEvent = typeof eventSchema.Type;
 
 export function sendKeyOf(row: Record<string, unknown>): string | undefined {
   const meta = row.__openclaw as

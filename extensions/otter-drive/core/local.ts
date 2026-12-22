@@ -1,6 +1,8 @@
+import type * as Result from "effect/Result";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import type { z } from "zod";
 import {
   attempt,
   backendCache,
@@ -14,6 +16,8 @@ import {
 import type { DrivePreview } from "../shared/operations.ts";
 import { keptPreview } from "./answers.ts";
 
+const readPreview = S.decodeUnknownOption(keptPreview);
+
 const LISTS = "otter-drive/lists";
 const DOCUMENTS = "otter-drive/documents";
 const FILES = "otter-drive/files";
@@ -24,7 +28,7 @@ const MAX_DOCUMENTS = 500 * 1024 * 1024;
 const readJson = (path: string): Effect.Effect<unknown> =>
   attempt(async () => {
     const bytes = await platform().files.read(path);
-    return bytes?.length ? (JSON.parse(utf8Decode(bytes)) as unknown) : null;
+    return bytes?.length ? JSON.parse(utf8Decode(bytes)) : null;
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 
 /** A list's file: by the Otter account too, so another account's never shows. */
@@ -32,14 +36,16 @@ const listPath = (user: string, key: string) =>
   Effect.map(sha256Hex(`${user}\n${key}`), (name) => `${LISTS}/${name}.json`);
 
 export const savedList = Effect.fnUntraced(function* <A>(
-  list: z.ZodType<A>,
+  list: (input: unknown) => Result.Result<A, S.SchemaError>,
   user: string,
   key: string,
 ) {
   const saved = yield* readJson(yield* listPath(user, key));
   if (!saved || typeof saved !== "object" || !("at" in saved) || !("data" in saved)) return null;
-  const { success, data } = list.safeParse(saved.data);
-  return success && typeof saved.at === "number" ? { at: saved.at, data } : null;
+  const result = list(saved.data);
+  return result._tag === "Success" && typeof saved.at === "number"
+    ? { at: saved.at, data: result.success }
+    : null;
 });
 
 const storage = backendCache(() => ({ lock: Semaphore.makeUnsafe(1), generation: 0 }));
@@ -92,7 +98,7 @@ const keyOf = (k: Kept) => sha256Hex(`${k.user}\n${k.folder ?? ""}\n${k.id}\n${k
 
 export const savedDocument = Effect.fnUntraced(function* (kept: Kept) {
   const saved = yield* readJson(`${DOCUMENTS}/${yield* keyOf(kept)}.json`);
-  return keptPreview.safeParse(saved).data ?? null;
+  return Option.getOrNull(readPreview(saved));
 });
 
 export const saveDocument = (kept: Kept, preview: DrivePreview, since: number) =>

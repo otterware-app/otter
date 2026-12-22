@@ -20,11 +20,12 @@ import {
   type ImportLine,
   type PendingLine,
 } from "@otter/contracts/accounting";
-import { z } from "zod";
+import * as S from "effect/Schema";
 
 import type { LedgerRequest, LedgerResponse } from "./api.ts";
 import { minorDigits } from "./csv.ts";
 import type { Ledger } from "./ledger.ts";
+import { requestBody } from "./validation.ts";
 import { LedgerError } from "./store.ts";
 
 export type RemoteAccount = {
@@ -55,6 +56,7 @@ export interface BankHost {
   provider(application: StoredBankApplication): Effect.Effect<BankProvider, Error>;
 }
 
+const readApplication = requestBody(setBankApplicationSchema);
 /**
  * An application someone brings, sealed and ready to keep. It is asked something only its key
  * can answer first: one Enable Banking doesn't accept isn't kept.
@@ -64,7 +66,7 @@ export const acceptBankApplication = Effect.fnUntraced(function* (
   owner: string,
   input: unknown,
 ): Effect.fn.Return<StoredBankApplication, Error | LedgerError> {
-  const { appId, privateKey } = yield* evaluate(() => setBankApplicationSchema.parse(input));
+  const { appId, privateKey } = yield* evaluate(() => readApplication(input));
   const application = { appId, sealedKey: yield* host.seal(owner, privateKey), owner };
   const provider = yield* host.provider(application);
   yield* provider
@@ -160,7 +162,7 @@ export const syncFeed = Effect.fnUntraced(function* (
       digits: minorDigits(feed.currency),
     })
     .pipe(
-      Effect.flatMap(({ booked, pending }) =>
+      Effect.flatMap(({ booked, pending }): Effect.Effect<void, Error | LedgerError> =>
         evaluate(() => {
           for (let at = 0; at < booked.length; at += MAX_LINES)
             ledger.importLines(actor, {
@@ -188,11 +190,12 @@ export const syncFeed = Effect.fnUntraced(function* (
           });
         }),
       ),
-      Effect.catchTag(
-        "ConsentExpired",
-        (error) => recordFailure(error, true),
-        (error) =>
-          error instanceof LedgerError ? Effect.fail(error) : recordFailure(error, false),
+      Effect.catchTags(
+        {
+          ConsentExpired: (error) => recordFailure(error, true),
+          LedgerError: (error: LedgerError) => Effect.fail(error),
+        },
+        (error) => recordFailure(error, false),
       ),
     );
 });
@@ -275,8 +278,9 @@ export type FeedRequest = LedgerRequest & {
 };
 
 /** The `complete` route's body: the bank's code, and what the consent was asked for. */
-export const completeConsentSchema = connectBankSchema.extend({
-  code: z.string().min(1).max(2000),
+export const completeConsentSchema = S.Struct({
+  ...connectBankSchema.fields,
+  code: S.String.check(S.isMinLength(1)).check(S.isMaxLength(2000)),
 });
 
 const ok = (data: unknown, status = 200): LedgerResponse => ({ status, body: { data } });
@@ -287,7 +291,6 @@ const fail = (status: number, code: string, message: string): LedgerResponse => 
 });
 
 function feedFailure(error: unknown): LedgerResponse {
-  if (error instanceof z.ZodError) return fail(400, "invalid", "Invalid request.");
   return fail(
     502,
     "bank",
@@ -312,20 +315,25 @@ const ownersProvider = Effect.fnUntraced(function* ({
   return yield* host.provider(request.application);
 });
 
-const countrySchema = z
-  .string()
-  .regex(/^[A-Z]{2}$/)
-  .default("BE");
+const countrySchema = S.String.check(S.isPattern(/^[A-Z]{2}$/)).pipe(
+  S.withDecodingDefault(Effect.succeed("BE")),
+);
 
+const readCountry = S.decodeUnknownEffect(countrySchema);
+const readConnect = S.decodeUnknownEffect(connectBankSchema);
+const readConsent = S.decodeUnknownEffect(completeConsentSchema);
+const readSync = S.decodeUnknownEffect(
+  S.Struct({ id: S.optional(S.String.check(S.isMaxLength(64))) }),
+);
 const listBanks = Effect.fnUntraced(function* (call: FeedCall) {
   const provider = yield* ownersProvider(call);
   const country = call.request.query.get("country") ?? undefined;
-  return ok(yield* provider.banks(yield* evaluate(() => countrySchema.parse(country))));
+  return ok(yield* provider.banks(yield* readCountry(country)));
 });
 
 const startConnection = Effect.fnUntraced(function* (call: FeedCall) {
   const { ledger, request } = call;
-  const input = yield* evaluate(() => connectBankSchema.parse(request.body));
+  const input = yield* readConnect(request.body);
   const provider = yield* ownersProvider(call);
   const started = yield* provider.startConsent({
     bank: input.bank,
@@ -352,7 +360,7 @@ const startConnection = Effect.fnUntraced(function* (call: FeedCall) {
 
 const completeConnection = Effect.fnUntraced(function* (call: FeedCall) {
   const { ledger, request } = call;
-  const { code, ...input } = yield* evaluate(() => completeConsentSchema.parse(request.body));
+  const { code, ...input } = yield* readConsent(request.body);
   const provider = yield* ownersProvider(call);
   return ok(yield* completeConsent(ledger, provider, request.actor, code, input, request.now), 201);
 });
@@ -360,9 +368,7 @@ const completeConnection = Effect.fnUntraced(function* (call: FeedCall) {
 const syncConnections = Effect.fnUntraced(function* (call: FeedCall) {
   const { ledger, host, request } = call;
   const { actor, application, now } = request;
-  const only = yield* evaluate(
-    () => z.object({ id: z.string().max(64).optional() }).parse(request.body ?? {}).id,
-  );
+  const { id: only } = yield* readSync(request.body ?? {});
   if (only) yield* syncFeed(ledger, yield* ownersProvider(call), actor, only, now);
   else yield* syncFeeds(ledger, host, application, actor, now);
   return yield* evaluate(() => ok(ledger.feeds()));
@@ -389,7 +395,7 @@ const disconnect = Effect.fnUntraced(function* (call: FeedCall, id: string) {
 
 const feedRoutes: Record<
   string,
-  (call: FeedCall, id: string) => Effect.Effect<LedgerResponse, Error | LedgerError>
+  (call: FeedCall, id: string) => Effect.Effect<LedgerResponse, Error | LedgerError | S.SchemaError>
 > = {
   "GET banks": listBanks,
   "GET feeds": ({ ledger }) => evaluate(() => ok(ledger.feeds())),
@@ -421,6 +427,7 @@ export const handleFeedRequest = Effect.fnUntraced(function* (
     : feedRoutes[collection];
   if (!answer) return null;
   return yield* answer({ ledger, host, request }, id ?? "").pipe(
+    Effect.catchTag("SchemaError", () => Effect.succeed(fail(400, "invalid", "Invalid request."))),
     Effect.catchTag("LedgerError", (error) =>
       Effect.succeed(fail(error.status, error.code, error.message)),
     ),

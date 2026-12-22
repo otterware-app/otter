@@ -1,8 +1,9 @@
+import * as S from "effect/Schema";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { DEMO_ACCOUNTS } from "@otter/shared/demo-mailboxes";
 import type { Platform } from "@otter/runtime/platform";
-import { installFakeGmail } from "./gmail.ts";
+import { installFakeGmail, readMessages } from "./gmail.ts";
 import { generatedBody, generatedOpening, largeMailbox } from "./large-mailbox.ts";
 
 const EMAIL = DEMO_ACCOUNTS[0]!.email;
@@ -24,12 +25,23 @@ function memoryFiles(): Platform["files"] & { text(path: string): string } {
   };
 }
 
-async function gmail(path: string, init: RequestInit = {}) {
+const readMessage = S.decodeUnknownSync(
+  S.Struct({
+    payload: S.StructWithRest(S.Struct({ mimeType: S.String }), [S.Record(S.String, S.Unknown)]),
+    snippet: S.String,
+    labelIds: S.Array(S.String),
+  }),
+);
+const readHistory = S.decodeUnknownSync(S.Struct({ history: S.Array(S.Unknown) }));
+const readProfile = S.decodeUnknownSync(S.Struct({ historyId: S.String }));
+const readError = S.decodeUnknownSync(S.Struct({ error: S.Struct({ code: S.Finite }) }));
+const readSent = S.decodeUnknownSync(S.Struct({ id: S.String }));
+async function gmail(path: string, init: RequestInit = {}): Promise<unknown> {
   const response = await fetch(`${GMAIL}${path}`, {
     ...init,
     headers: { Authorization: `Bearer demo:${EMAIL}` },
   });
-  return (response.status === 204 ? {} : await response.json()) as Record<string, any>;
+  return response.status === 204 ? {} : response.json();
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -61,15 +73,17 @@ describe("the fake Gmail", () => {
     const files = memoryFiles();
     await installFakeGmail(files, { messages: 1000 });
 
-    const first = await gmail("/messages?maxResults=500");
+    const first = readMessages(await gmail("/messages?maxResults=500"));
     expect(first.messages).toHaveLength(500);
-    const second = await gmail(`/messages?maxResults=500&pageToken=${first.nextPageToken}`);
+    const second = readMessages(
+      await gmail(`/messages?maxResults=500&pageToken=${first.nextPageToken}`),
+    );
     expect(second.messages.length).toBeGreaterThan(500 - 50);
-    const { id } = first.messages.find((m: { id: string }) => m.id.startsWith("190f"));
-    const full = await gmail(`/messages/${id}?format=full`);
+    const { id } = first.messages.find((m) => m.id.startsWith("190f"))!;
+    const full = readMessage(await gmail(`/messages/${id}?format=full`));
     expect(JSON.stringify(full.payload)).toContain('"mimeType":"text/html"');
 
-    const { historyId } = await gmail("/profile");
+    const { historyId } = readProfile(await gmail("/profile"));
     await gmail(`/messages/${id}/modify`, {
       method: "POST",
       body: JSON.stringify({ addLabelIds: ["STARRED"] }),
@@ -78,18 +92,18 @@ describe("the fake Gmail", () => {
       method: "POST",
       body: JSON.stringify({ removeLabelIds: ["STARRED"] }),
     });
-    const page = await gmail(`/history?startHistoryId=${historyId}&maxResults=1`);
+    const page = readHistory(await gmail(`/history?startHistoryId=${historyId}&maxResults=1`));
     expect(page.history).toHaveLength(1);
-    expect((await gmail(`/history?startHistoryId=${historyId}&pageToken=1`)).history).toHaveLength(
-      1,
-    );
+    expect(
+      readHistory(await gmail(`/history?startHistoryId=${historyId}&pageToken=1`)).history,
+    ).toHaveLength(1);
     await gmail(`/messages/${id}/modify`, {
       method: "POST",
       body: JSON.stringify({ addLabelIds: ["STARRED"] }),
     });
     const deleted = first.messages.find(
       (m: { id: string }) => m.id.startsWith("190f") && m.id !== id,
-    ).id;
+    )!.id;
     await gmail(`/messages/${deleted}`, { method: "DELETE" });
     await new Promise((resolve) => setTimeout(resolve, 250));
 
@@ -101,18 +115,20 @@ describe("the fake Gmail", () => {
     expect(saved.mailboxes[EMAIL].generatedEdits[deleted]).toBeNull();
     expect(saved.mailboxes[EMAIL].messages[id]).toBeUndefined();
     await installFakeGmail(files, { messages: 1000 });
-    expect((await gmail(`/messages/${id}?format=full`)).labelIds).toContain("STARRED");
-    expect((await gmail(`/messages/${deleted}`)).error.code).toBe(404);
+    expect(readMessage(await gmail(`/messages/${id}?format=full`)).labelIds).toContain("STARRED");
+    expect(readError(await gmail(`/messages/${deleted}`)).error.code).toBe(404);
   });
 
   it("says a message's type in metadata without writing its body", async () => {
     vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
     await installFakeGmail(memoryFiles(), { messages: 1000 });
-    const { messages } = await gmail("/messages?maxResults=100");
+    const { messages } = readMessages(await gmail("/messages?maxResults=100"));
     const types = new Set<string>();
     for (const { id } of messages) {
-      const metadata = await gmail(`/messages/${id}?format=metadata&metadataHeaders=Subject`);
-      const full = await gmail(`/messages/${id}?format=full`);
+      const metadata = readMessage(
+        await gmail(`/messages/${id}?format=metadata&metadataHeaders=Subject`),
+      );
+      const full = readMessage(await gmail(`/messages/${id}?format=full`));
       expect(metadata.payload.mimeType).toBe(full.payload.mimeType);
       expect(metadata.snippet).toBe(full.snippet);
       types.add(metadata.payload.mimeType);
@@ -125,12 +141,14 @@ describe("the fake Gmail", () => {
   it("keeps its listing newest first as mail comes and goes", async () => {
     vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
     await installFakeGmail(memoryFiles(), { messages: 1000 });
-    const before = (await gmail("/messages?maxResults=500")).messages as { id: string }[];
+    const before = readMessages(await gmail("/messages?maxResults=500")).messages;
     const raw = btoa(`From: a@example.com\r\nTo: ${EMAIL}\r\nSubject: Hi\r\n\r\nHello`);
-    const sent = await gmail("/messages/send", { method: "POST", body: JSON.stringify({ raw }) });
+    const sent = readSent(
+      await gmail("/messages/send", { method: "POST", body: JSON.stringify({ raw }) }),
+    );
     await gmail(`/messages/${before[1]!.id}`, { method: "DELETE" });
 
-    const after = (await gmail("/messages?maxResults=500")).messages as { id: string }[];
+    const after = readMessages(await gmail("/messages?maxResults=500")).messages;
     expect(after[0]!.id).toBe(sent.id);
     expect(after.map((m) => m.id)).not.toContain(before[1]!.id);
     expect(after.slice(1, 3).map((m) => m.id)).toEqual([before[0]!.id, before[2]!.id]);

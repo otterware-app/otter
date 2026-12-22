@@ -1,6 +1,10 @@
+import * as S from "effect/Schema";
 import { useQuery } from "@tanstack/react-query";
 import { artifactPreviewResponseSchema, linkPreviewResponseSchema } from "@otter/contracts/drive";
 import { api } from "#/lib/api";
+
+const readArtifactPreviewResponse = S.decodeUnknownSync(artifactPreviewResponseSchema);
+const readLinkPreviewResponse = S.decodeUnknownSync(linkPreviewResponseSchema);
 
 // Content cookies last four hours. Refresh before that, and on returning to a
 // stale reader, so late images and links use the session rather than URL grants.
@@ -31,14 +35,14 @@ export function useContentSession({
     ],
     queryFn: async ({ signal }) => {
       const preview = linkToken
-        ? linkPreviewResponseSchema.parse(
-            await api<unknown>(
+        ? readLinkPreviewResponse(
+            await api(
               `/api/v1/links/${encodeURIComponent(linkToken)}/documents/${encodeURIComponent(reference)}`,
               { signal },
             ),
           ).data
-        : artifactPreviewResponseSchema.parse(
-            await api<unknown>(
+        : readArtifactPreviewResponse(
+            await api(
               `/api/v1/artifacts/${encodeURIComponent(reference)}/preview?version=${version}`,
               { folderId, signal },
             ),

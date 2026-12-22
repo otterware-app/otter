@@ -1,6 +1,19 @@
-import { readableRows, rowList } from "./rows.ts";
+import * as Data from "effect/Data";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import { recordKey } from "@otter/contracts/formats";
+import { readableItems } from "@otter/shared/schema";
+import {
+  rowSchema,
+  rowList,
+  optionalBoolean,
+  optionalNumber,
+  optionalString,
+  nullableString,
+} from "./rows.ts";
+
 import { read, type Request, gatewayCode, CONNECT_PROBLEMS } from "./gateway.ts";
-import { z } from "zod";
+
 import * as Effect from "effect/Effect";
 import type {
   AgentScheduledTasks,
@@ -17,12 +30,6 @@ import type {
 
 import { gatewayModels } from "./models.ts";
 
-const optionalNumber = z.number().optional().catch(undefined);
-
-const optionalBoolean = z.boolean().optional().catch(undefined);
-
-const optionalString = z.string().optional().catch(undefined);
-
 /** The gateway as the scheduler sees it: what it answers, what this device may do, its agents. */
 export type CronGateway = {
   request: Request;
@@ -31,79 +38,80 @@ export type CronGateway = {
   otterChannel: boolean;
 };
 
-const runStatus = z.enum(["ok", "error", "skipped"]).optional().catch(undefined);
-const jobSchema = z.looseObject({
-  id: z.string(),
-  name: z.string(),
-  displayName: z.string().nullish().catch(undefined),
-  declarationKey: z.string().nullish().catch(undefined),
-  description: z.string().nullish().catch(undefined),
-  agentId: z.string().nullish().catch(undefined),
-  sessionKey: z.string().nullish().catch(undefined),
-  sessionTarget: optionalString,
-  enabled: z.boolean(),
-  configRevision: optionalString,
-  schedule: z.looseObject({ kind: z.string() }),
-  payload: z.looseObject({ kind: z.string() }),
-  delivery: z
-    .union([z.looseObject({ mode: z.string() }), z.null()])
-    .optional()
-    .catch(undefined),
-  failureAlert: z
-    .union([z.literal(false), z.record(z.string(), z.unknown()), z.null()])
-    .optional()
-    .catch(undefined),
-  trigger: z.unknown().optional(),
-  state: z
-    .object({
-      nextRunAtMs: optionalNumber,
-      runningAtMs: optionalNumber,
-      lastRunAtMs: optionalNumber,
-      lastRunStatus: runStatus,
-      lastStatus: runStatus,
-      lastError: optionalString,
-      lastDiagnosticSummary: optionalString,
-      lastDurationMs: optionalNumber,
-      autoDisabled: z
-        .object({ reason: z.string(), consecutiveErrors: z.number() })
-        .optional()
-        .catch(undefined),
-    })
-    .optional()
-    .catch(undefined),
-  nextRunAtMs: optionalNumber,
-});
-type Job = z.infer<typeof jobSchema>;
+const runStatus = S.optional(S.Literals(["ok", "error", "skipped"])).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const jobSchema = S.StructWithRest(
+  S.Struct({
+    id: S.String,
+    name: S.String,
+    displayName: nullableString,
+    declarationKey: nullableString,
+    description: nullableString,
+    agentId: nullableString,
+    sessionKey: nullableString,
+    sessionTarget: optionalString,
+    enabled: S.Boolean,
+    configRevision: optionalString,
+    schedule: S.StructWithRest(S.Struct({ kind: S.String }), [rowSchema]),
+    payload: S.StructWithRest(S.Struct({ kind: S.String }), [rowSchema]),
+    delivery: S.optional(
+      S.Union([S.StructWithRest(S.Struct({ mode: S.String }), [rowSchema]), S.Null]),
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+    failureAlert: S.optional(S.Union([S.Literal(false), rowSchema, S.Null])).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    trigger: S.optional(S.Unknown),
+    state: S.optional(
+      S.Struct({
+        nextRunAtMs: optionalNumber,
+        runningAtMs: optionalNumber,
+        lastRunAtMs: optionalNumber,
+        lastRunStatus: runStatus,
+        lastStatus: runStatus,
+        lastError: optionalString,
+        lastDiagnosticSummary: optionalString,
+        lastDurationMs: optionalNumber,
+        autoDisabled: S.optional(S.Struct({ reason: S.String, consecutiveErrors: S.Finite })).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+        ),
+      }),
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+    nextRunAtMs: optionalNumber,
+  }),
+  [rowSchema],
+);
+type Job = typeof jobSchema.Type;
 
-const runEntrySchema = z.object({
-  ts: z.number(),
+const runEntrySchema = S.Struct({
+  ts: S.Finite,
   runId: optionalString,
   runAtMs: optionalNumber,
   status: runStatus,
   error: optionalString,
   summary: optionalString,
-  diagnostics: z.object({ summary: optionalString }).optional().catch(undefined),
+  diagnostics: S.optional(S.Struct({ summary: optionalString })).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
   durationMs: optionalNumber,
   model: optionalString,
   delivered: optionalBoolean,
   deliveryStatus: optionalString,
   deliverySuppressionReason: optionalString,
-  delivery: z
-    .object({
-      resolved: z
-        .object({
+  delivery: S.optional(
+    S.Struct({
+      resolved: S.optional(
+        S.Struct({
           channel: optionalString,
-          to: z.string().nullish().catch(undefined),
+          to: nullableString,
           ok: optionalBoolean,
           error: optionalString,
-        })
-        .optional()
-        .catch(undefined),
-    })
-    .optional()
-    .catch(undefined),
+        }),
+      ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+    }),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
-type RunEntry = z.infer<typeof runEntrySchema>;
+type RunEntry = typeof runEntrySchema.Type;
 
 /** What the scheduler's channels are called (`channels.status`), by id. */
 type ChannelLabels = Record<string, string>;
@@ -175,11 +183,11 @@ const str = (value: unknown) =>
       : undefined;
 
 /** The gateway's description of where a result would go: "announce -> telegram:123". */
-const previewSchema = z.object({
+const previewSchema = S.Struct({
   label: optionalString,
   detail: optionalString,
 });
-type Preview = z.infer<typeof previewSchema>;
+type Preview = typeof previewSchema.Type;
 
 export function deliveryOf(job: Job, labels: ChannelLabels = {}, preview?: Preview): TaskDelivery {
   const delivery = job.delivery;
@@ -367,6 +375,19 @@ const call = (g: CronGateway, method: string, params: unknown) =>
 
 const PAGE = 200;
 
+const readJobs = read(
+  S.Struct({
+    jobs: readableItems(jobSchema),
+    hasMore: optionalBoolean,
+    nextOffset: S.optional(S.Union([S.Finite, S.Null])).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    deliveryPreviews: S.optional(S.Record(recordKey, previewSchema)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
+
 export const listTasks = Effect.fnUntraced(function* (
   g: CronGateway,
   defaultAgent: string,
@@ -381,16 +402,7 @@ export const listTasks = Effect.fnUntraced(function* (
       limit: PAGE,
       offset,
       includeDeliveryPreviews: true,
-    }).pipe(
-      read(
-        z.object({
-          jobs: readableRows(jobSchema),
-          hasMore: optionalBoolean,
-          nextOffset: z.union([z.number(), z.null()]).optional().catch(undefined),
-          deliveryPreviews: z.record(z.string(), previewSchema).optional().catch(undefined),
-        }),
-      ),
-    );
+    }).pipe(readJobs);
     jobs.push(...page.jobs);
     Object.assign(previews, page.deliveryPreviews);
     if (!page.hasMore || typeof page.nextOffset !== "number" || page.nextOffset <= offset) break;
@@ -412,28 +424,35 @@ export const listTasks = Effect.fnUntraced(function* (
   };
 });
 
-const channelsStatusSchema = z.object({
-  channelOrder: z.array(z.string()).optional().catch(undefined),
-  channelLabels: z.record(z.string(), z.string()).optional().catch(undefined),
-  channelMeta: readableRows(z.object({ id: z.string(), label: z.string() }))
-    .optional()
-    .catch(undefined),
-  channelAccounts: z
-    .record(
-      z.string(),
-      readableRows(
-        z.object({
-          accountId: z.string(),
+const channelsStatusSchema = S.Struct({
+  channelOrder: S.optional(S.mutable(S.Array(S.String))).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  channelLabels: S.optional(S.Record(recordKey, S.String)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  channelMeta: S.optional(readableItems(S.Struct({ id: S.String, label: S.String }))).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  channelAccounts: S.optional(
+    S.Record(
+      recordKey,
+      readableItems(
+        S.Struct({
+          accountId: S.String,
           enabled: optionalBoolean,
           configured: optionalBoolean,
         }),
       ),
-    )
-    .optional()
-    .catch(undefined),
-  channelDefaultAccountId: z.record(z.string(), z.string()).optional().catch(undefined),
+    ),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  channelDefaultAccountId: S.optional(S.Record(recordKey, S.String)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
 });
-type ChannelsStatus = z.infer<typeof channelsStatusSchema>;
+type ChannelsStatus = typeof channelsStatusSchema.Type;
+
+const readChannelsStatus = read(channelsStatusSchema);
 
 /** The chat apps the gateway has set up (not Otter, offered on its own), from its snapshot: no probe. */
 export const deliveryChannels = Effect.fnUntraced(function* (
@@ -441,7 +460,7 @@ export const deliveryChannels = Effect.fnUntraced(function* (
 ): Effect.fn.Return<{ channels: DeliveryChannel[]; labels: ChannelLabels }, Error> {
   const status = yield* g
     .request("channels.status", {})
-    .pipe(read(channelsStatusSchema))
+    .pipe(readChannelsStatus)
     .pipe(Effect.catch(() => Effect.succeed<ChannelsStatus>({})));
   const labels: ChannelLabels = { ...status.channelLabels };
   for (const meta of status.channelMeta ?? []) labels[meta.id] = meta.label;
@@ -465,6 +484,20 @@ export const deliveryChannels = Effect.fnUntraced(function* (
   return { channels, labels };
 });
 
+const readConversations = read(
+  S.Struct({
+    conversations: S.optional(
+      readableItems(
+        S.Struct({
+          target: optionalString,
+          label: optionalString,
+          accountId: optionalString,
+        }),
+      ),
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  }),
+);
+
 /** Who results could go to on a channel: its directory and the conversations the agent has had there. */
 export const channelTargets = Effect.fnUntraced(function* (
   g: CronGateway,
@@ -473,21 +506,7 @@ export const channelTargets = Effect.fnUntraced(function* (
 ): Effect.fn.Return<ChannelTarget[], Error> {
   const result = yield* g
     .request("conversations.list", { agentId, channel, limit: 100 })
-    .pipe(
-      read(
-        z.object({
-          conversations: readableRows(
-            z.object({
-              target: optionalString,
-              label: optionalString,
-              accountId: optionalString,
-            }),
-          )
-            .optional()
-            .catch(undefined),
-        }),
-      ),
-    )
+    .pipe(readConversations)
     .pipe(Effect.catch(() => Effect.succeed({ conversations: [] })));
   const seen = new Set<string>();
   return (result.conversations ?? []).flatMap((row) => {
@@ -562,6 +581,15 @@ export function deliveryPatch(
   };
 }
 
+const readCreated = read(
+  S.Struct({
+    id: optionalString,
+    job: S.optional(S.Struct({ id: optionalString })).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
+
 const addTask = Effect.fnUntraced(function* (
   g: CronGateway,
   input: ScheduledTaskInput,
@@ -581,14 +609,7 @@ const addTask = Effect.fnUntraced(function* (
       ...(input.model ? { model: input.model } : {}),
     },
     delivery: deliveryFor(input.resultsTo ?? { kind: "off" }),
-  }).pipe(
-    read(
-      z.object({
-        id: optionalString,
-        job: z.object({ id: optionalString }).optional().catch(undefined),
-      }),
-    ),
-  );
+  }).pipe(readCreated);
   return added.id ?? added.job?.id ?? "";
 });
 
@@ -635,12 +656,14 @@ function resultsPatch(job: Job, resultsTo: ResultsTo | undefined): Record<string
   return delivery ? { delivery } : {};
 }
 
+const readJob = read(jobSchema);
+
 const updateTask = Effect.fnUntraced(function* (
   g: CronGateway,
   id: string,
   input: ScheduledTaskInput,
 ): Effect.fn.Return<void, Error> {
-  const job = yield* call(g, "cron.get", { id }).pipe(read(jobSchema));
+  const job = yield* call(g, "cron.get", { id }).pipe(readJob);
   if (job.declarationKey)
     return yield* Effect.fail(
       new Error("OpenClaw keeps this one itself: it can be paused or run, not changed."),
@@ -686,7 +709,7 @@ export const runTask = Effect.fnUntraced(function* (g: CronGateway, id: string) 
 });
 
 export const removeTask = Effect.fnUntraced(function* (g: CronGateway, id: string) {
-  const job = yield* call(g, "cron.get", { id }).pipe(read(jobSchema));
+  const job = yield* call(g, "cron.get", { id }).pipe(readJob);
   if (job.declarationKey)
     return yield* Effect.fail(
       new Error("OpenClaw keeps this one itself: pause it instead of deleting it."),
@@ -702,6 +725,16 @@ export type PromptedTask = {
   revision?: string;
 };
 
+const readJobPage = read(
+  S.Struct({
+    jobs: readableItems(jobSchema),
+    hasMore: optionalBoolean,
+    nextOffset: S.optional(S.Union([S.Finite, S.Null])).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
+
 /** A task by its id, or by its name for an agent that knows it by that. */
 const findJob = Effect.fnUntraced(function* (
   g: CronGateway,
@@ -711,13 +744,7 @@ const findJob = Effect.fnUntraced(function* (
   const jobs: Job[] = [];
   for (let offset = 0; ;) {
     const page = yield* call(g, "cron.list", { includeDisabled: true, limit: PAGE, offset }).pipe(
-      read(
-        z.object({
-          jobs: readableRows(jobSchema),
-          hasMore: optionalBoolean,
-          nextOffset: z.union([z.number(), z.null()]).optional().catch(undefined),
-        }),
-      ),
+      readJobPage,
     );
     jobs.push(...page.jobs);
     if (!page.hasMore || typeof page.nextOffset !== "number" || page.nextOffset <= offset) break;
@@ -766,7 +793,7 @@ export const setTaskPrompt = Effect.fnUntraced(function* (
 ) {
   // Without a revision to name, the gateway can't refuse a stale write: look again first.
   if (!task.revision) {
-    const now = yield* call(g, "cron.get", { id: task.id }).pipe(read(jobSchema));
+    const now = yield* call(g, "cron.get", { id: task.id }).pipe(readJob);
     if (JSON.stringify(now.payload) !== JSON.stringify(task.payload))
       return yield* Effect.fail(new Error(CHANGED));
   }
@@ -783,6 +810,8 @@ const HISTORY_PAGES = 5;
 /** A run's id for Otter: the gateway's run id, or when it ran for runs logged without one. */
 const runKey = (entry: RunEntry) => entry.runId ?? `at:${entry.runAtMs ?? entry.ts}`;
 
+const readEntries = read(S.Struct({ entries: readableItems(runEntrySchema) }));
+
 export const taskRuns = Effect.fnUntraced(function* (
   g: CronGateway,
   id: string,
@@ -792,7 +821,7 @@ export const taskRuns = Effect.fnUntraced(function* (
     id,
     limit,
     sortDir: "desc",
-  }).pipe(read(z.object({ entries: readableRows(runEntrySchema) })));
+  }).pipe(readEntries);
   return entries.map((entry) => ({
     id: runKey(entry),
     at: entry.runAtMs ?? entry.ts,
@@ -825,37 +854,37 @@ export const taskRuns = Effect.fnUntraced(function* (
   }));
 });
 
+const readAgents = read(
+  S.Struct({
+    agents: S.optional(
+      readableItems(
+        S.Struct({
+          id: S.String,
+          model: S.optional(S.Struct({ primary: optionalString })).pipe(
+            S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+          ),
+        }),
+      ),
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  }),
+);
+
 /** What the agent `agentId`'s tasks can run on: the models the gateway offers it, and its own. */
 export const taskModels = Effect.fnUntraced(function* (
   g: CronGateway,
   agentId: string,
 ): Effect.fn.Return<TaskModels, Error> {
   const [models, { agents }] = yield* Effect.all(
-    [
-      gatewayModels(g.request, agentId),
-      g.request("agents.list", {}).pipe(
-        read(
-          z.object({
-            agents: readableRows(
-              z.object({
-                id: z.string(),
-                model: z.object({ primary: optionalString }).optional().catch(undefined),
-              }),
-            )
-              .optional()
-              .catch(undefined),
-          }),
-        ),
-      ),
-    ],
+    [gatewayModels(g.request, agentId), g.request("agents.list", {}).pipe(readAgents)],
     { concurrency: "unbounded" },
   );
   const agentModel = agents?.find((agent) => agent.id === agentId)?.model?.primary;
   return { ...(agentModel ? { agentModel } : {}), models };
 });
 
-const transcriptGone = (error: unknown) =>
-  error instanceof Error && error.message.startsWith("The recorded cron transcript is unavailable");
+class TranscriptUnavailable extends Data.TaggedError("TranscriptUnavailable") {}
+
+const readMessages = read(S.Struct({ messages: rowList, nextCursor: optionalString }));
 
 /**
  * The rows of one run (`cron.history`). The scheduler writes the job's message, with its own
@@ -876,16 +905,16 @@ export const runRows = Effect.fnUntraced(function* (
       limit: 200,
       ...(cursor ? { cursor } : {}),
     };
-    const answer = yield* Effect.result(
-      g
-        .request("cron.history", params)
-        .pipe(read(z.object({ messages: rowList, nextCursor: optionalString }))),
+    const result = yield* g.request("cron.history", params).pipe(
+      readMessages,
+      Effect.mapError((error): Error | TranscriptUnavailable =>
+        page === 0 && error.message.startsWith("The recorded cron transcript is unavailable")
+          ? new TranscriptUnavailable()
+          : cronError(error),
+      ),
+      Effect.catchTag("TranscriptUnavailable", () => Effect.succeed(null)),
     );
-    if (answer._tag === "Failure") {
-      if (page === 0 && transcriptGone(answer.failure)) return [];
-      return yield* Effect.fail(cronError(answer.failure));
-    }
-    const result = answer.success;
+    if (!result) return [];
     messages.push(...result.messages);
     cursor = result.nextCursor;
     if (!cursor) break;

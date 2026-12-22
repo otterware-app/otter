@@ -1,6 +1,9 @@
+import * as G from "effect/SchemaGetter";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/shared/effects";
-import { z } from "zod";
 import type { CookiesSetDetails } from "electron";
 import { installExtension } from "electron-chrome-web-store";
 import { createDecipheriv, createHash } from "node:crypto";
@@ -25,29 +28,42 @@ export type ImportResult = { cookies: number; extensions: number; failed: string
 
 type Profile = { browser: ChromiumBrowser; dir: string; name: string };
 
-const name = z.string().optional().catch(undefined);
-const extensionSettings = z
-  .object({
-    location: z.number().optional(),
-    from_webstore: z.boolean().optional(),
-    was_installed_by_default: z.boolean().nullish(),
-    disable_reasons: z.array(z.unknown()).nullish(),
-    state: z.number().nullish(),
-    manifest: z.object({ name }).optional().catch(undefined),
-  })
-  .catch({});
-const localState = z.object({
-  profile: z.object({ info_cache: z.record(z.string(), z.object({ name }).catch({})) }),
+const name = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const extensionSettings = S.Struct({
+  location: S.optional(S.Finite),
+  from_webstore: S.optional(S.Boolean),
+  was_installed_by_default: S.optional(S.NullOr(S.Boolean)),
+  disable_reasons: S.optional(S.NullOr(S.Array(S.Unknown))),
+  state: S.optional(S.NullOr(S.Finite)),
+  manifest: S.optional(S.Struct({ name })).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+}).pipe(S.catchDecoding(() => Effect.succeed(Option.some({}))));
+const localState = S.Struct({
+  profile: S.Struct({
+    info_cache: S.Record(
+      recordKey,
+      S.Struct({ name }).pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))),
+    ),
+  }),
 });
-const preferences = z.object({
-  extensions: z.object({ settings: z.record(z.string(), extensionSettings) }),
+const preferences = S.Struct({
+  extensions: S.Struct({ settings: S.Record(recordKey, extensionSettings) }),
 });
-const manifestFile = z.object({ name, default_locale: name });
-const messagesFile = z.record(z.string(), z.object({ message: name }).catch({}));
-
-const readJson = <T>(schema: z.ZodType<T>, file: string): T | null => {
+const manifestFile = S.Struct({ name, default_locale: name });
+const messagesFile = S.Record(
+  recordKey,
+  S.Struct({ message: name }).pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))),
+);
+const readState = S.decodeUnknownSync(localState);
+const readPreferences = S.decodeUnknownSync(preferences);
+const readManifest = S.decodeUnknownSync(manifestFile);
+const readMessages = S.decodeUnknownSync(messagesFile);
+const readJson = <T>(decode: (value: unknown) => T, file: string): T | null => {
   try {
-    return schema.parse(JSON.parse(fs.readFileSync(file, "utf8")));
+    return decode(JSON.parse(fs.readFileSync(file, "utf8")));
   } catch {
     return null;
   }
@@ -56,7 +72,7 @@ const readJson = <T>(schema: z.ZodType<T>, file: string): T | null => {
 function profiles(): Profile[] {
   return browserOS.chromiumBrowsers().flatMap((browser) => {
     const cache =
-      readJson(localState, path.join(browser.dataDir, "Local State"))?.profile?.info_cache ?? {};
+      readJson(readState, path.join(browser.dataDir, "Local State"))?.profile?.info_cache ?? {};
     return Object.entries(cache)
       .filter(([dir]) => fs.existsSync(path.join(browser.dataDir, dir)))
       .map(([dir, info]) => ({ browser, dir, name: info.name || dir }));
@@ -74,8 +90,8 @@ function cookiesFile(profileDir: string): string | null {
 /** What the user installed from the Chrome Web Store and has on, without what the browser came with. */
 function storeExtensions(profileDir: string): { id: string; name: string }[] {
   const settings = {
-    ...readJson(preferences, path.join(profileDir, "Preferences"))?.extensions?.settings,
-    ...readJson(preferences, path.join(profileDir, "Secure Preferences"))?.extensions?.settings,
+    ...readJson(readPreferences, path.join(profileDir, "Preferences"))?.extensions?.settings,
+    ...readJson(readPreferences, path.join(profileDir, "Secure Preferences"))?.extensions?.settings,
   };
   return Object.entries(settings)
     .filter(
@@ -95,11 +111,11 @@ function extensionName(profileDir: string, id: string, name: string | undefined)
   const versions = path.join(profileDir, "Extensions", id);
   try {
     const dir = path.join(versions, fs.readdirSync(versions).toSorted().at(-1)!);
-    const manifest = readJson(manifestFile, path.join(dir, "manifest.json"));
+    const manifest = readJson(readManifest, path.join(dir, "manifest.json"));
     const key = message ?? /^__MSG_(.+)__$/.exec(manifest?.name ?? "")?.[1];
     if (!key) return manifest?.name ?? id;
     const messages = readJson(
-      messagesFile,
+      readMessages,
       path.join(dir, "_locales", manifest?.default_locale ?? "en", "messages.json"),
     );
     const entry = Object.entries(messages ?? {}).find(
@@ -170,20 +186,33 @@ export function decryptValue(
   }
 }
 
-const cookieRow = z.object({
-  host_key: z.string(),
-  top_frame_site_key: z.string(),
-  name: z.string(),
-  value: z.string(),
-  encrypted_value: z.instanceof(Uint8Array),
-  path: z.string(),
-  expires_utc: z.union([z.number(), z.bigint()]),
-  has_expires: z.coerce.number(),
-  is_secure: z.coerce.number(),
-  is_httponly: z.coerce.number(),
-  samesite: z.coerce.number(),
+const cookieNumber = S.Unknown.pipe(
+  S.decodeTo(S.Finite, {
+    decode: G.transform((v) => {
+      try {
+        return Number(v);
+      } catch {
+        return NaN;
+      }
+    }),
+    encode: G.passthroughSubtype(),
+  }),
+);
+const cookieRow = S.Struct({
+  host_key: S.String,
+  top_frame_site_key: S.String,
+  name: S.String,
+  value: S.String,
+  encrypted_value: S.instanceOf(Uint8Array),
+  path: S.String,
+  expires_utc: S.Union([S.Finite, S.BigInt]),
+  has_expires: cookieNumber,
+  is_secure: cookieNumber,
+  is_httponly: cookieNumber,
+  samesite: cookieNumber,
 });
-type CookieRow = z.infer<typeof cookieRow>;
+const readCookie = S.decodeUnknownOption(cookieRow);
+type CookieRow = typeof cookieRow.Type;
 
 const SAME_SITE: Record<number, CookiesSetDetails["sameSite"]> = {
   0: "no_restriction",
@@ -232,7 +261,7 @@ const importCookies = Effect.fnUntraced(function* (profileDir: string, browser: 
   yield* Effect.forEach(
     rows,
     Effect.fnUntraced(function* (source) {
-      const row = cookieRow.safeParse(source).data;
+      const row = Option.getOrUndefined(readCookie(source));
       if (!row) {
         unreadable++;
         return;

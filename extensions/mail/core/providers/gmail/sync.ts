@@ -10,7 +10,7 @@ import { mailboxSession, mailboxState } from "@otter/runtime/connections/session
 import * as store from "../../storage/mail-store.ts";
 import { SyncCancelled, type SyncContext } from "../provider.ts";
 import { listDraftIds } from "./drafts.ts";
-import { describeError, GmailApiError } from "./errors.ts";
+import { describeError } from "./errors.ts";
 import {
   getProfile,
   isHistoryExpiredError,
@@ -259,15 +259,14 @@ const fillMailbox = Effect.fnUntraced(function* (
     accountId,
     (pageToken) =>
       listMessageIdsPage(accountId, { pageToken, spamTrash: false }).pipe(
-        Effect.catchIf(
-          (err) =>
-            !!resume && pageToken === resume && err instanceof GmailApiError && err.status === 400,
-          () =>
-            Effect.gen(function* () {
-              yield* evaluate(ctx.assertActive);
-              yield* evaluate(() => store.setKv(cursorKey(accountId), ""));
-              return yield* listMessageIdsPage(accountId, { spamTrash: false });
-            }),
+        Effect.catchTag("GmailApiError", (err) =>
+          !resume || pageToken !== resume || err.status !== 400
+            ? Effect.fail(err)
+            : Effect.gen(function* () {
+                yield* evaluate(ctx.assertActive);
+                yield* evaluate(() => store.setKv(cursorKey(accountId), ""));
+                return yield* listMessageIdsPage(accountId, { spamTrash: false });
+              }),
         ),
       ),
     (page) =>

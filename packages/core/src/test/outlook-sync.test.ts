@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 
@@ -6,6 +7,25 @@ import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from 
 import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
+import { recordKey } from "@otter/contracts/formats";
+const readDelta = S.decodeUnknownSync(S.Record(recordKey, S.Record(recordKey, S.Unknown)));
+const readPatch = S.decodeUnknownSync(
+  S.Struct({
+    subject: S.optional(S.String),
+    isRead: S.optional(S.Boolean),
+    flag: S.optional(S.Struct({ flagStatus: S.String })),
+    categories: S.optional(S.mutable(S.Array(S.String))),
+  }),
+);
+const readTranslation = S.decodeUnknownSync(S.Struct({ inputIds: S.Array(S.String) }));
+const readMove = S.decodeUnknownSync(S.Struct({ destinationId: S.String }));
+const readBatch = S.decodeUnknownSync(
+  S.Struct({
+    requests: S.Array(
+      S.Struct({ id: S.String, method: S.String, url: S.String, body: S.optional(S.Unknown) }),
+    ),
+  }),
+);
 const account: MailAccount = {
   id: "me@contoso.test",
   email: "me@contoso.test",
@@ -162,7 +182,7 @@ function handle(method: string, url: URL, body: unknown): Response {
 
   if (path === "/me/messages" && method === "POST") {
     const m = deliver(`new${++created}`, "drafts", { fromMe: true, draft: true });
-    m.subject = (body as { subject?: string }).subject ?? "";
+    m.subject = readPatch(body).subject ?? "";
     return json(resource(m));
   }
   const action = /^\/me\/messages\/([^/]+)\/(createReply|send|attachments)$/.exec(path);
@@ -288,7 +308,7 @@ function handle(method: string, url: URL, body: unknown): Response {
     if (failedTranslations) {
       return json({ error: { code: "ErrorInternalServerError", message: "Test failure." } }, 500);
     }
-    const { inputIds } = body as { inputIds: string[] };
+    const { inputIds } = readTranslation(body);
     return json({
       value: inputIds.map((id) => {
         const m = isRest(id) ? byRestId(id) : undefined;
@@ -349,20 +369,16 @@ function handle(method: string, url: URL, body: unknown): Response {
     if (method === "GET" && failedReads)
       return json({ error: { code: "ErrorInternalServerError", message: "Test failure." } }, 500);
     if (one[2]) {
-      move(m.id, (body as { destinationId: string }).destinationId);
+      move(m.id, readMove(body).destinationId);
       return json(resource(m));
     }
     if (method === "PATCH") {
-      const patch = body as {
-        isRead?: boolean;
-        flag?: { flagStatus: string };
-        categories?: string[];
-      };
+      const patch = readPatch(body);
       if (patch.isRead !== undefined) m.isRead = patch.isRead;
       if (patch.flag) m.flagged = patch.flag.flagStatus === "flagged";
       if (patch.categories) m.categories = patch.categories;
-      if ((patch as { subject?: string }).subject !== undefined) {
-        m.subject = (patch as { subject: string }).subject;
+      if (patch.subject !== undefined) {
+        m.subject = patch.subject;
       }
       m.version = ++version;
     }
@@ -378,11 +394,9 @@ function handle(method: string, url: URL, body: unknown): Response {
 async function fakeFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
   if (url.host !== "graph.microsoft.com") return json({ error: "not in this test" }, 404);
-  const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+  const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
   if (url.pathname === "/v1.0/$batch") {
-    const requests = (
-      body as { requests: { id: string; method: string; url: string; body?: unknown }[] }
-    ).requests;
+    const requests = readBatch(body).requests;
     const responses = await Promise.all(
       requests.map(async (r) => {
         const answer = handle(
@@ -1386,7 +1400,9 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       { kind: "labelsRemoved", id: "old", labelIds: ["ARCHIVE"] },
     ]);
     const key = `outlookDelta:${account.id}`;
-    const delta = JSON.parse(mailStore.getKv(key)!) as Record<string, { label?: string | null }>;
+    const delta: Record<string, Record<string, unknown>> = readDelta(
+      JSON.parse(mailStore.getKv(key)!),
+    );
     for (const folder of Object.values(delta)) delete folder.label;
     mailStore.setKv(key, JSON.stringify(delta));
 

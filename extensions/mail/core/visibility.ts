@@ -1,9 +1,11 @@
+import * as S from "effect/Schema";
 import { isUserExtensionEnabled } from "@otter/runtime/modules";
 import { UserError } from "@otter/runtime/logger";
 import { manifest } from "../manifest.ts";
 import { backendCache } from "@otter/runtime/cache";
 import { grantsService, maillessAccounts } from "@otter/runtime/connections/account-store";
 
+const readVisibility = S.decodeUnknownSync(S.Struct({ off: S.optional(S.Unknown) }));
 const visibility = backendCache(() => ({ off: new Set<string>() }));
 
 /** The synchronized mailbox preference leaves calendar-only sign-ins out of Mail as well. */
@@ -13,7 +15,7 @@ export const turnedOffMailboxes = (): ReadonlySet<string> =>
 export function updateVisibility(value: string | undefined) {
   let off: string[] = [];
   try {
-    const parsed = (JSON.parse(value ?? "{}") as { off?: unknown }).off;
+    const parsed = readVisibility(JSON.parse(value ?? "{}")).off;
     if (Array.isArray(parsed))
       off = parsed.filter((entry): entry is string => typeof entry === "string");
   } catch {

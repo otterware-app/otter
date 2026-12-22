@@ -50,7 +50,7 @@ const deliver = Effect.fnUntraced(function* (
   });
   const inSent = Effect.suspend(() => {
     const q = encodeURIComponent(`rfc822msgid:${messageId} in:sent`);
-    return askGmail(answers.found, accountId, `/messages?q=${q}&maxResults=1`);
+    return askGmail(answers.readFound, accountId, `/messages?q=${q}&maxResults=1`);
   });
   return yield* submit.pipe(
     Effect.map((id) => ({ ok: true as const, messageId: id })),
@@ -87,7 +87,7 @@ export const saveDraft = Effect.fnUntraced(function* (accountId: string, params:
   const message = yield* evaluate(() => compose(accountId, account, params));
   const { draftId } = params;
   const saved = yield* askGmail(
-    answers.savedDraft,
+    answers.readSavedDraft,
     accountId,
     draftId ? `/drafts/${draftId}` : "/drafts",
     { method: draftId ? "PUT" : "POST", body: { id: draftId || undefined, message } },

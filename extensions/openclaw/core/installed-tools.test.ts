@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type { AgentTool, ToolCaller } from "@otter/core/extension-kit";
@@ -27,12 +28,18 @@ function tool(name: string): AgentTool {
 }
 
 const signal = new AbortController().signal;
+const decodeList = S.decodeUnknownSync(
+  S.Struct({
+    tools: S.Array(S.Struct({ name: S.String, handle: S.String })),
+    next: S.optional(S.Finite),
+  }),
+);
 const list = async (client: ToolCaller, offset = 0) => {
   const response = await Effect.runPromise(
     callGatewayTool(client, "ext_list_tools", { offset }, signal),
   );
   expect(response.isError).toBe(false);
-  return JSON.parse(response.text) as { tools: { name: string; handle: string }[]; next?: number };
+  return decodeList(JSON.parse(response.text));
 };
 const parameters = { connectionId: "work", title: "A task" };
 const use = (client: ToolCaller, handle: string) =>

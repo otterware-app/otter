@@ -1,21 +1,25 @@
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { z } from "zod";
 import { authClient } from "#/lib/auth-client";
 import { AuthMessage, AuthShell } from "#/main/auth/auth-shell";
 import { Button } from "@/ui/button";
 
-export const searchSchema = z.object({
-  callback: z.string().optional(),
-  error: z.string().optional(),
+const readConfig = S.decodeUnknownSync(S.Struct({ url: S.String }));
+const readSession = S.decodeUnknownSync(S.Struct({ signedIn: S.Boolean }));
+export const searchSchema = S.Struct({
+  callback: S.optional(S.String),
+  error: S.optional(S.String),
   // TanStack Router parses the query value in ?signed_out=1 as a number.
-  signed_out: z
-    .union([z.literal(1), z.literal("1")])
-    .optional()
-    .catch(undefined),
+  signed_out: S.optional(S.Literals([1, "1"])).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
 });
+
 export const Route = createFileRoute("/login")({
-  validateSearch: searchSchema,
+  validateSearch: S.decodeUnknownSync(searchSchema),
   component: LoginPage,
 });
 
@@ -70,16 +74,12 @@ function LoginPage() {
         signal: controller.signal,
       });
       if (!config.ok) return;
-      const { url } = (await config.json()) as { url: string };
+      const { url } = readConfig(await config.json());
       const response = await fetch(url, {
         credentials: "include",
         signal: controller.signal,
       });
-      if (
-        response.ok &&
-        ((await response.json()) as { signedIn: boolean }).signedIn &&
-        !controller.signal.aborted
-      )
+      if (response.ok && readSession(await response.json()).signedIn && !controller.signal.aborted)
         await signIn();
     })().catch(() => {
       /* Sign-in remains available when Accounts cannot be reached. */

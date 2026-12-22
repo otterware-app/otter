@@ -1,6 +1,12 @@
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import {
+  providerRefusal,
+  retryAt,
+  ProviderOffline,
+  ProviderTimedOut,
   attempt,
   activeAccountDataId,
   accountDataId,
@@ -18,13 +24,36 @@ import * as Semaphore from "effect/Semaphore";
 
 const AUTH = "todoist-oauth";
 const TOKEN = "todoist-token";
-const sessionSchema = z.looseObject({
-  clientId: z.string(),
-  accessToken: z.string(),
-  refreshToken: z.string().nullish(),
-  expiresAt: z.number(),
-});
-type Session = z.infer<typeof sessionSchema>;
+const sessionSchema = S.StructWithRest(
+  S.Struct({
+    clientId: S.String,
+    accessToken: S.String,
+    refreshToken: S.optional(S.NullOr(S.String)),
+    expiresAt: S.Finite,
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const readSession = S.decodeUnknownEffect(S.fromJsonString(sessionSchema));
+const readClient = S.decodeUnknownEffect(
+  S.fromJsonString(S.Struct({ clientId: S.String, redirectUri: S.String })),
+);
+const readRegistration = S.decodeUnknownEffect(
+  S.Struct({ client_id: S.optional(S.NullOr(S.String)) }),
+);
+const readTokens = S.decodeUnknownEffect(
+  S.Struct({
+    access_token: S.optional(S.String).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    refresh_token: S.optional(S.String).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    expires_in: S.optional(S.Finite).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
+type Session = typeof sessionSchema.Type;
 
 type Connection = {
   current(): boolean;
@@ -93,7 +122,7 @@ function readCredential(owner: Connection) {
   return withSecrets(owner, (secrets) =>
     Effect.gen(function* () {
       const saved = yield* attempt(() => secrets.get(AUTH));
-      if (saved) return yield* evaluate(() => sessionSchema.parse(JSON.parse(saved)));
+      if (saved) return yield* readSession(saved);
       return yield* attempt(() => secrets.get(TOKEN));
     }),
   );
@@ -157,7 +186,7 @@ export function replaceCredential(value: Session | string | null, owner?: Connec
 
 const oauth = Effect.fnUntraced(
   function* <T>(
-    schema: z.ZodType<T>,
+    decode: (value: unknown) => Effect.Effect<T, S.SchemaError>,
     path: string,
     body: URLSearchParams | Record<string, unknown>,
   ) {
@@ -179,26 +208,32 @@ const oauth = Effect.fnUntraced(
     ).pipe(
       Effect.mapError(
         () =>
-          new Error("Could not reach Todoist for sign-in. Check your connection and try again."),
+          new ProviderOffline({
+            message: "Could not reach Todoist for sign-in. Check your connection and try again.",
+          }),
       ),
     );
     if (!response.ok)
       return yield* Effect.fail(
-        new Error(
+        providerRefusal(
+          response.status,
           response.status === 429
             ? "Too many Todoist sign-in attempts. Try again later."
             : "Todoist sign-in expired or was rejected. Please connect again.",
+          retryAt(response.headers.get("retry-after")),
         ),
       );
     const value: unknown = yield* attempt(() => response.json());
-    return yield* evaluate(() => schema.parse(value));
+    return yield* decode(value);
   },
   Effect.scoped,
   Effect.timeoutOrElse({
     duration: 20_000,
     orElse: () =>
       Effect.fail(
-        new Error("Could not reach Todoist for sign-in. Check your connection and try again."),
+        new ProviderTimedOut({
+          message: "Could not reach Todoist for sign-in. Check your connection and try again.",
+        }),
       ),
   }),
 );
@@ -216,11 +251,7 @@ const exchange = Effect.fnUntraced(function* (
 ) {
   yield* assertConnection(owner);
   const result = yield* oauth(
-    z.object({
-      access_token: z.string().optional().catch(undefined),
-      refresh_token: z.string().optional().catch(undefined),
-      expires_in: z.number().optional().catch(undefined),
-    }),
+    readTokens,
     "access_token",
     new URLSearchParams({ client_id: clientId, ...params }),
   );
@@ -300,14 +331,10 @@ export const signInTodoist = Effect.fnUntraced(function* (origin?: number) {
       const saved = yield* withSecrets(owner, (secrets) =>
         attempt(() => secrets.get("todoist-client")),
       );
-      const client = saved
-        ? yield* evaluate(() =>
-            z.object({ clientId: z.string(), redirectUri: z.string() }).parse(JSON.parse(saved)),
-          )
-        : null;
+      const client = saved ? yield* readClient(saved) : null;
       if (client?.redirectUri === uri) clientId = client.clientId;
       else {
-        const registered = yield* oauth(z.object({ client_id: z.string().nullish() }), "register", {
+        const registered = yield* oauth(readRegistration, "register", {
           client_name: "Otter",
           client_uri: "https://otter.otterware.app",
           redirect_uris: [uri],

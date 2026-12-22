@@ -1,4 +1,6 @@
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import {
@@ -37,16 +39,27 @@ import type {
  * agent's id, never sent to the renderer, never logged.
  */
 
-const fields = z.record(z.string(), z.unknown());
-const storedAgent = z.object({
-  id: z.string(),
-  kind: z.string(),
-  name: z.string(),
-  avatar: z.string().optional().catch(undefined),
+const fields = S.Record(recordKey, S.Unknown);
+const storedAgent = S.Struct({
+  id: S.String,
+  kind: S.String,
+  name: S.String,
+  avatar: S.optional(
+    S.UndefinedOr(S.String).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  ),
   settings: fields,
-  addedAt: z.number().catch(0),
+  addedAt: S.Finite.pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(0))),
+    S.withDecodingDefault(Effect.succeed(0)),
+  ),
 });
-const selectedAgent = z.string().nullable().catch(null);
+const selectedAgent = S.NullOr(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(null))),
+);
+const readFields = S.decodeUnknownSync(S.NullishOr(fields));
+const readAgent = S.decodeUnknownSync(S.NullishOr(storedAgent));
+const findAgent = S.decodeUnknownOption(storedAgent);
+const readSelected = S.decodeUnknownSync(selectedAgent);
 
 const deviceFields = (kind: string) =>
   (registeredAgents("all").get(kind)?.deviceFields ?? []) as readonly string[];
@@ -68,14 +81,14 @@ function onDevice({ id, kind, name, avatar, settings }: AgentRecord, device: str
     ...(avatar && { avatar }),
     settings: {
       ...settings,
-      ...fields.nullish().parse(entry<unknown>(agentDeviceKey(id, device))),
+      ...readFields(entry<unknown>(agentDeviceKey(id, device))),
     } as AgentSettings,
   };
 }
 
 export function getAgentEntry(id: AgentId): AgentEntry | undefined {
   if (!getOtterUser()) return;
-  const record = storedAgent.nullish().parse(entry<unknown>(agentKey(id)));
+  const record = readAgent(entry<unknown>(agentKey(id)));
   return record ? onDevice(record, deviceId()) : undefined;
 }
 
@@ -84,10 +97,10 @@ export function getProviderSettings(): ProviderSettings {
   if (!getOtterUser()) return { selected: null, agents: [] };
   const device = deviceId();
   const agents = entries<unknown>("agent/")
-    .flatMap(({ value }) => storedAgent.safeParse(value).data ?? [])
+    .flatMap(({ value }) => Option.getOrUndefined(findAgent(value)) ?? [])
     .sort((a, b) => a.addedAt - b.addedAt)
     .map((record) => onDevice(record, device));
-  return { selected: selectedAgent.parse(entry<unknown>(SELECTED_KEY)), agents };
+  return { selected: readSelected(entry<unknown>(SELECTED_KEY)), agents };
 }
 
 export const changedSettings = (before: Record<string, unknown>, after: Record<string, unknown>) =>
@@ -106,7 +119,7 @@ export const saveProviderSettings = (next: ProviderSettings) =>
     let addedAt = Math.max(
       0,
       ...entries<unknown>("agent/").map(
-        ({ value }) => storedAgent.safeParse(value).data?.addedAt ?? 0,
+        ({ value }) => Option.getOrUndefined(findAgent(value))?.addedAt ?? 0,
       ),
     );
     for (const agent of next.agents) {

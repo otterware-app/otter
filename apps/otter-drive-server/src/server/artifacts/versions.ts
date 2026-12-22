@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Cause from "effect/Cause";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
@@ -9,7 +10,7 @@ import {
 } from "@otter/contracts/drive";
 import { Zip, ZipPassThrough } from "fflate";
 import { requestedRange, unsatisfiable } from "../content";
-import { HttpError, json, parse } from "../http";
+import { HttpError, json } from "../http";
 import { storageFor, storageResolver } from "../storage";
 import { generateThumbnail } from "../thumbnails";
 import { type AuthenticatedActor, type Env } from "../types";
@@ -27,6 +28,19 @@ import {
   editableArtifact,
 } from "./records";
 
+const readArtifactFilesResponse = S.decodeUnknownSync(artifactFilesResponseSchema, {
+  errors: "all",
+});
+const readArtifactVersionsResponse = S.decodeUnknownSync(artifactVersionsResponseSchema, {
+  errors: "all",
+});
+const readArtifactBootstrapResponse = S.decodeUnknownEffect(artifactBootstrapResponseSchema, {
+  errors: "all",
+});
+const readArtifactPreviewResponse = S.decodeUnknownEffect(artifactPreviewResponseSchema, {
+  errors: "all",
+});
+
 export const listVersions = Effect.fnUntraced(function* (
   env: Env,
   actor: AuthenticatedActor,
@@ -40,7 +54,7 @@ export const listVersions = Effect.fnUntraced(function* (
   );
   return json(
     yield* evaluate(() =>
-      artifactVersionsResponseSchema.parse({
+      readArtifactVersionsResponse({
         data: result.results.map(mapVersion),
         pagination: { nextCursor: null },
       }),
@@ -86,7 +100,7 @@ export const listFiles = Effect.fnUntraced(function* (
       .all<FileRow>(),
   );
   return json(
-    yield* evaluate(() => artifactFilesResponseSchema.parse({ data: result.results.map(mapFile) })),
+    yield* evaluate(() => readArtifactFilesResponse({ data: result.results.map(mapFile) })),
   );
 });
 
@@ -272,7 +286,7 @@ export const previewArtifact = Effect.fnUntraced(function* (
     );
   }
   return json(
-    yield* parse(artifactPreviewResponseSchema, {
+    yield* readArtifactPreviewResponse({
       data: {
         ...(yield* previewLink(env, actor, artifact.id, version)),
         version: mapVersion(version),
@@ -317,7 +331,7 @@ export const bootstrapArtifact = Effect.fnUntraced(function* (
   const currentVersion =
     versions.find((version) => version.id === artifact.current_version_id) ?? null;
   return json(
-    yield* parse(artifactBootstrapResponseSchema, {
+    yield* readArtifactBootstrapResponse({
       data: {
         artifact: mapArtifactRecord(
           env,

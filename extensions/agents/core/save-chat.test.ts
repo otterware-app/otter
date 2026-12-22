@@ -6,6 +6,7 @@ import type { ChatSave, ChatTurn } from "@otter/contracts/chats";
 
 const kept = vi.hoisted(() => ({
   entries: new Map<string, unknown>(),
+  listings: [] as string[],
   turns: [] as unknown[],
   mutate: vi.fn(async (_ops: unknown[], _delay: number) => {}),
 }));
@@ -20,7 +21,12 @@ vi.mock("@otter/runtime/identity/otter-account", () => ({ getOtterUser: () => ({
 vi.mock("@otter/runtime/identity/account-sync", () => ({
   CHATS_CHANGED: "chats:changed",
   accountDb: () => ({
-    prepare: () => ({ all: () => kept.turns.map((turn) => ({ value: JSON.stringify({ turn }) })) }),
+    prepare: (sql: string) => ({
+      all: () =>
+        sql.includes("AS last")
+          ? kept.listings.map((value) => ({ value }))
+          : kept.turns.map((turn) => ({ value: JSON.stringify({ turn }) })),
+    }),
   }),
   deviceId: () => "mac",
   entry: (key: string) => kept.entries.get(key),
@@ -32,7 +38,7 @@ vi.mock("./settings.ts", () => ({
   getProviderSettings: () => ({ agents: [{ id: "cc", kind: "claude" }] }),
 }));
 
-const { getChat, saveChat } = await import("./chats.ts");
+const { getChat, saveChat, listChats } = await import("./chats.ts");
 
 const record = (over: Partial<ChatRecord> = {}): ChatRecord => ({
   id: "c1",
@@ -173,4 +179,16 @@ it("keeps what a newer Otter wrote in a message, unknown to this one", async () 
   const newer = { ...turn("a-9", { text: "Hi" }), items: [{ kind: "chart", bars: [1, 2] }] };
   kept.turns = [newer];
   expect((await Effect.runPromise(getChat("c1")))?.turns).toEqual([newer]);
+});
+
+it("keeps older and newer chats whole when other rows are unreadable", async () => {
+  const older = { id: "old", provider: "gone", title: "Old" };
+  const newer = { ...record(), future: { tools: ["new"] } };
+  kept.listings = [
+    JSON.stringify(older),
+    "{",
+    JSON.stringify({ id: "broken" }),
+    JSON.stringify(newer),
+  ];
+  expect((await Effect.runPromise(listChats("copy"))).chats).toStrictEqual([older, newer]);
 });

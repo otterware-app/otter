@@ -30,7 +30,8 @@
     "./operations": "./src/operations.ts",
     "./shell": "./src/shell.ts",
     "./events": "./src/events.ts",
-    "./agent-provider": "./src/agent-provider.ts"
+    "./agent-provider": "./src/agent-provider.ts",
+    "./formats": "./src/formats.ts"
   },
   "scripts": {
     "test": "vp test run",
@@ -38,8 +39,7 @@
   },
   "dependencies": {
     "@otterware/sdk": "workspace:*",
-    "effect": "catalog:",
-    "zod": "^4.6.7"
+    "effect": "catalog:"
   },
   "devDependencies": {
     "typescript": "catalog:",

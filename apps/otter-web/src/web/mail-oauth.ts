@@ -1,7 +1,11 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Data from "effect/Data";
+import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import type { ResourceKind, SharedMailAccess } from "@otter/contracts";
 import type { DemoGmailMailbox, DemoOutlookMailbox } from "@otter/contracts/demo";
-import type { MeResponse, OutlookSignInResult, OutlookTokenResponse } from "@otter/contracts/relay";
+import type { OutlookSignInResult } from "@otter/contracts/relay";
 import {
   captureAuthorization,
   backendCache,
@@ -15,47 +19,95 @@ import {
 import type { Page } from "./platform";
 import { SIGN_IN_CANCELLED, type GoogleSignInResult } from "./protocol";
 
-type Stored = { sealed: string; accessToken: string; expiresAt: number };
+class GrantExpired extends Data.TaggedError("GrantExpired") {}
+const cancelled = S.is(S.Struct({ message: S.Literal(SIGN_IN_CANCELLED) }));
+
+const storedToken = S.StructWithRest(
+  S.Struct({ sealed: S.String, accessToken: S.String, expiresAt: S.Finite }),
+  [S.Record(recordKey, S.Unknown)],
+);
+type Stored = typeof storedToken.Type;
+const readTokens = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
+const isStored = S.is(storedToken);
+const tokenFields = { accessToken: S.String, expiresIn: S.Finite };
+const readRefresh = S.decodeUnknownEffect(
+  S.Struct({
+    ...tokenFields,
+    idToken: S.optional(S.NullOr(S.String)),
+    sealed: S.optional(S.NullOr(S.String)),
+  }),
+);
+const readSignIn = S.decodeUnknownSync(
+  S.Struct({
+    ...tokenFields,
+    email: S.String,
+    name: S.String,
+    sealed: S.String,
+    picture: S.optional(S.NullOr(S.String)),
+    sharedMail: S.optional(S.Literals(["address", "directory"])),
+    granted: S.optional(S.mutable(S.Array(S.Literals(["mail", "calendar"])))),
+  }),
+);
+const readAvailability = S.decodeUnknownSync(S.Struct({ outlook: S.optional(S.Unknown) }));
 type SignIn = GoogleSignInResult | OutlookSignInResult;
 type MailOAuthHost = { relayUrl: string; page: Page; files: Platform["files"] };
 
 function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: MailOAuthHost) {
   const issuer = provider === "gmail" ? "Google" : "Microsoft";
   const file = issuer.toLowerCase() + "-tokens.json";
-  const store = oauthTokens<Stored>(provider, {
-    async read() {
-      const bytes = await files.read(file);
-      return new Map<string, Stored>(
-        bytes ? Object.entries(JSON.parse(new TextDecoder().decode(bytes))) : [],
-      );
-    },
-    write: (entries) => files.write(file, JSON.stringify(Object.fromEntries(entries))),
-    async refresh(stored) {
-      const response = await fetch(`${relayUrl}/v1/${provider}/token`, {
+  const refresh = Effect.fnUntraced(function* (
+    stored: Stored,
+  ): Effect.fn.Return<{ tokens: Stored; idToken?: string | null }, Error | GrantExpired> {
+    const response = yield* attempt((signal) =>
+      fetch(`${relayUrl}/v1/${provider}/token`, {
+        signal,
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sealed: stored.sealed }),
-      });
-      if (response.status === 410) return null;
-      if (!response.ok)
-        throw new Error(`Couldn't refresh the ${issuer} sign-in (${response.status}).`);
-      const body = (await response.json()) as
-        | OutlookTokenResponse
-        | Omit<OutlookTokenResponse, "sealed">;
-      const sealed =
-        provider === "gmail" ? stored.sealed : "sealed" in body ? body.sealed : undefined;
-      if (!sealed) throw new Error("Microsoft did not return a refresh token.");
-      return {
-        tokens: {
-          // Microsoft rotates the refresh token. Google keeps the original seal.
-          sealed,
-          accessToken: body.accessToken,
-          expiresAt: Date.now() + body.expiresIn * 1000,
-        },
-        idToken: body.idToken,
-      };
+      }),
+    );
+    if (response.status === 410) return yield* Effect.fail(new GrantExpired());
+    if (!response.ok)
+      return yield* Effect.fail(
+        new Error(`Couldn't refresh the ${issuer} sign-in (${response.status}).`),
+      );
+    const body = yield* readRefresh(yield* attempt(() => response.json()));
+    // Microsoft rotates the refresh token. Google keeps the original seal.
+    const sealed = provider === "gmail" ? stored.sealed : body.sealed;
+    if (!sealed) return yield* Effect.fail(new Error("Microsoft did not return a refresh token."));
+    return {
+      tokens: {
+        ...stored,
+        sealed,
+        accessToken: body.accessToken,
+        expiresAt: Date.now() + body.expiresIn * 1000,
+      },
+      idToken: body.idToken,
+    };
+  });
+  const extras = backendCache(() => new Map<string, unknown>());
+  const store = oauthTokens<Stored>(provider, {
+    async read() {
+      const unreadable = extras();
+      const bytes = await files.read(file);
+      const tokens = new Map<string, Stored>();
+      if (bytes)
+        for (const [id, value] of Object.entries(readTokens(new TextDecoder().decode(bytes)))) {
+          if (isStored(value)) tokens.set(id, value);
+          else unreadable.set(id, value);
+        }
+      return tokens;
     },
+    async write(entries) {
+      const unreadable = extras();
+      await files.write(file, JSON.stringify(Object.fromEntries([...unreadable, ...entries])));
+      for (const id of entries.keys()) unreadable.delete(id);
+    },
+    refresh: (stored) =>
+      Effect.runPromise(
+        refresh(stored).pipe(Effect.catchTag("GrantExpired", () => Effect.succeed(null))),
+      ),
   });
 
   async function keep(result: SignIn, check: (id: string) => void) {
@@ -97,9 +149,7 @@ function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: 
           origin,
         )
         .catch((err: unknown) => {
-          throw err instanceof Error && err.message === SIGN_IN_CANCELLED
-            ? new SignInCancelledError()
-            : err;
+          throw cancelled(err) ? new SignInCancelledError() : err;
         });
       if (sharedMail && loginHint && result.email !== loginHint.toLowerCase())
         throw new Error(`Choose ${loginHint} when signing in.`);
@@ -120,7 +170,7 @@ function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: 
         body: JSON.stringify({ refreshToken }),
       });
       if (!response.ok) throw new Error(`The relay couldn't sign it in (${response.status}).`);
-      return keep((await response.json()) as SignIn, check);
+      return keep(readSignIn(await response.json()), check);
     },
     // The page closes the popup on cancellation, which rejects addAccount.
     cancelSignIn() {},
@@ -140,7 +190,7 @@ export function webMicrosoftAuth(host: MailOAuthHost): MicrosoftAuth {
       cache.available ??= fetch(`${host.relayUrl}/v1/me`, { credentials: "include" })
         .then(async (response) => {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          return ((await response.json()) as MeResponse).outlook === true;
+          return readAvailability(await response.json()).outlook === true;
         })
         .catch(() => {
           cache.available = undefined;

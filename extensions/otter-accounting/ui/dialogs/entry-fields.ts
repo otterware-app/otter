@@ -1,7 +1,10 @@
+import * as S from "effect/Schema";
 import { minorSchema, daySchema } from "@otter/contracts/accounting";
 import type { Account } from "../../shared/api";
 import { editableMoney, parseMoney } from "../../shared/money";
 
+const isMinor = S.is(minorSchema);
+const isDay = S.is(daySchema);
 export function entryAccount<T extends Pick<Account, "id" | "kind">>(
   accounts: T[],
   selected: string | null,
@@ -16,13 +19,7 @@ export function entryFacts(
 ) {
   const minor = parseMoney(fields.amount, account.currency);
   const description = fields.description.trim();
-  if (
-    !description ||
-    !minor ||
-    !minorSchema.safeParse(minor).success ||
-    !daySchema.safeParse(fields.day).success
-  )
-    return null;
+  if (!description || !minor || !isMinor(minor) || !isDay(fields.day)) return null;
   return {
     accountId: account.id,
     amountMinor: (fields.out ? -1 : 1) * Math.abs(minor),

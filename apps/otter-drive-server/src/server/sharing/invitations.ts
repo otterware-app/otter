@@ -8,17 +8,19 @@ import {
 import { waitUntil } from "cloudflare:workers";
 import { folderSlug } from "../artifacts/records";
 import { sendShareEmail } from "../email";
-import { HttpError, parseJson, parse } from "../http";
+import { HttpError, requestBody } from "../http";
 import type { Env } from "../types";
 import { assertCanShare, audit, type SharingChange } from "./permissions";
 import { placeholders, resourceColumn, type Target } from "./target";
+
+const readCreateSharesInput = requestBody(createSharesInputSchema);
 
 const DAILY_SHARE_EMAILS = 50;
 
 export const addPeople = Effect.fnUntraced(function* (request: Request, change: SharingChange) {
   const { env, actor, drive } = change;
   yield* evaluate(() => assertCanShare(change));
-  const input = yield* parse(createSharesInputSchema, yield* parseJson(request));
+  const input = yield* readCreateSharesInput(request);
   const emails = [...new Set(input.emails.map((email) => email.toLowerCase()))];
   const owner = yield* attempt(() =>
     env.DB.prepare("SELECT email FROM user WHERE id = ?")

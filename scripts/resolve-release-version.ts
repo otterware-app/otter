@@ -35,11 +35,12 @@ export function bumpVersion(version: string, bump: Bump): string {
 type App = "mac" | "ios" | "agents";
 
 function packageVersion(dir: string): string {
-  return (
-    JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, dir, "package.json"), "utf8")) as {
-      version: string;
-    }
-  ).version;
+  const pkg: unknown = JSON.parse(
+    NodeFS.readFileSync(NodePath.join(repoRoot, dir, "package.json"), "utf8"),
+  );
+  if (!pkg || typeof pkg !== "object" || !("version" in pkg) || typeof pkg.version !== "string")
+    throw new Error("Missing package version in " + dir);
+  return pkg.version;
 }
 
 const APPS: Record<App, { prefix: string; name: string; sourceVersion: () => string }> = {

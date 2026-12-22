@@ -4,17 +4,17 @@ import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import * as answers from "./answers.ts";
-import { GmailApiError } from "./errors.ts";
+
 import { askGmail, tellGmail } from "./request.ts";
 
 export const listLabelNames = (accountId: string) =>
-  askGmail(answers.labels, accountId, "/labels").pipe(Effect.map(({ labels = [] }) => labels));
+  askGmail(answers.readLabels, accountId, "/labels").pipe(Effect.map(({ labels = [] }) => labels));
 
 /** Gmail can refuse detail for an otherwise valid label, or it can disappear after listing. */
 const labelDetail = (accountId: string, id: string) =>
-  askGmail(answers.labelDetail, accountId, `/labels/${id}`).pipe(
-    Effect.catch((error) => {
-      if (!(error instanceof GmailApiError && (error.status === 400 || error.status === 404)))
+  askGmail(answers.readLabelDetail, accountId, `/labels/${id}`).pipe(
+    Effect.catchTag("GmailApiError", (error) => {
+      if (error.status !== 400 && error.reason._tag !== "ProviderNotFound")
         return Effect.fail(error);
       logger.info("gmail", `label detail unavailable (${error.status}): ${error.message}`);
       return Effect.succeed(undefined);
@@ -49,7 +49,7 @@ export const listLabels = Effect.fnUntraced(function* (accountId: string) {
 });
 
 export const createLabel = (accountId: string, name: string) =>
-  askGmail(answers.label, accountId, "/labels", {
+  askGmail(answers.readLabel, accountId, "/labels", {
     method: "POST",
     body: { name, labelListVisibility: "labelShow", messageListVisibility: "show" },
   }).pipe(Effect.map(({ id, name }): MailLabel => ({ id, name, type: "user" })));

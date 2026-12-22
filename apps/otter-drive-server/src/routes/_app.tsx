@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import {
   Outlet,
   createFileRoute,
@@ -17,7 +18,7 @@ import { ShellSkeleton } from "#/main/shell-skeleton";
  * opening documents and going back.
  */
 export const Route = createFileRoute("/_app")({
-  validateSearch: driveSearchSchema,
+  validateSearch: S.decodeUnknownSync(driveSearchSchema),
   component: AppLayout,
 });
 

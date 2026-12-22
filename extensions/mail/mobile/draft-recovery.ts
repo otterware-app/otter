@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { host } from "@otter/client/host";
 import { mailApi } from "../client/api.ts";
 import type { ComposeAttachment } from "../client/types.ts";
@@ -24,22 +25,72 @@ export type RecoveryDraft = {
   mode?: "reply" | "replyAll" | "forward";
   updated: number;
 };
-type LegacyFile = {
-  id: string;
-  filename: string;
-  mimeType: string;
-  size: number;
-  file?: string;
-  original?: { id?: string };
-  messageID?: string;
-  sourceMailbox?: string;
-};
+const fields = S.Struct({
+  to: S.String,
+  cc: S.String,
+  bcc: S.String,
+  subject: S.String,
+  body: S.String,
+});
+const legacyFile = S.Struct({
+  id: S.String,
+  filename: S.String,
+  mimeType: S.String,
+  size: S.Finite,
+  file: S.optional(S.String),
+  original: S.optional(S.Struct({ id: S.optional(S.String) })),
+  messageID: S.optional(S.String),
+  sourceMailbox: S.optional(S.String),
+});
+type LegacyFile = typeof legacyFile.Type;
+const swiftDraft = S.Struct({
+  draft: S.Struct({
+    ...fields.fields,
+    id: S.String,
+    from: S.String,
+    address: S.optional(S.String),
+    threadID: S.optional(S.String),
+    messageID: S.optional(S.String),
+    files: S.optional(S.mutable(S.Array(legacyFile))),
+  }),
+  updated: S.Finite,
+});
+const isSwiftDraft = S.is(swiftDraft);
+const readSwiftDraft = S.decodeUnknownSync(
+  S.declare((v): v is typeof swiftDraft.Type => isSwiftDraft(v)),
+);
 
 type Record = RecoveryDraft & {
   attachments?: string;
   fingerprint?: string;
   legacyFiles?: LegacyFile[];
 };
+
+const isRecord = S.is(
+  S.Struct({
+    id: S.String,
+    account: S.String,
+    sender: S.Struct({ id: S.String, address: S.String }),
+    fields,
+    bodyHtml: S.String,
+    anchor: S.Struct({
+      sessionKey: S.String,
+      draftId: S.NullOr(S.String),
+      messageId: S.NullOr(S.String),
+      revision: S.NullOr(S.String),
+    }),
+    updated: S.Finite,
+    attachments: S.optional(S.String),
+    legacyFiles: S.optional(S.Array(legacyFile)),
+  }),
+);
+const readRecord = S.decodeUnknownSync(S.declare((v): v is Record => isRecord(v)));
+const isFile = S.is(
+  S.Struct({ name: S.String, mimeType: S.String, size: S.Finite, base64: S.String }),
+);
+const readFiles = S.decodeUnknownSync(
+  S.mutable(S.Array(S.declare((v): v is ComposeAttachment => isFile(v)))),
+);
 
 const filesFor = (owner: string) =>
   appFiles(`mail-draft-recovery/${fake ? "fake" : "live"}/user-${encodeURIComponent(owner)}`);
@@ -54,15 +105,19 @@ function serialize(work: () => Promise<void>) {
   return next;
 }
 
-async function read<T>(owner: string, path: string): Promise<T | null> {
+async function read<T>(
+  decode: (value: unknown) => T,
+  owner: string,
+  path: string,
+): Promise<T | null> {
   const bytes = await filesFor(owner).read(path);
-  return bytes ? (JSON.parse(decoder.decode(bytes)) as T) : null;
+  return bytes ? decode(JSON.parse(decoder.decode(bytes))) : null;
 }
 
 export function retainDraft(owner: string, draft: RecoveryDraft, files: ComposeAttachment[]) {
   return serialize(async () => {
     const store = filesFor(owner);
-    const before = await read<Record>(owner, recordFile(draft.id));
+    const before = await read(readRecord, owner, recordFile(draft.id));
     const fingerprint = JSON.stringify(files.map(({ key, name, size }) => [key, name, size]));
     let attachments = fingerprint === before?.fingerprint ? before.attachments : undefined;
     if (!attachments && files.length) {
@@ -78,7 +133,7 @@ export function retainDraft(owner: string, draft: RecoveryDraft, files: ComposeA
 export function forgetDraft(owner: string, id: string) {
   return serialize(async () => {
     const store = filesFor(owner);
-    const before = await read<Record>(owner, recordFile(id));
+    const before = await read(readRecord, owner, recordFile(id));
     await store.remove(recordFile(id));
     if (before?.attachments) await store.remove(before.attachments).catch(() => {});
   });
@@ -87,10 +142,10 @@ export function forgetDraft(owner: string, id: string) {
 export async function loadRecovery(owner: string, id: string, mailboxes: Mailbox[]) {
   if (!allowedId(id)) return null;
   await writing;
-  const record = await read<Record>(owner, recordFile(id));
+  const record = await read(readRecord, owner, recordFile(id));
   if (!record || !composeMailbox(mailboxes, undefined, record)) return null;
   const files = record.attachments
-    ? await read<ComposeAttachment[]>(owner, record.attachments)
+    ? await read(readFiles, owner, record.attachments)
     : await Promise.all(
         (record.legacyFiles ?? []).map(async (legacy): Promise<ComposeAttachment> => {
           const {
@@ -142,24 +197,14 @@ async function importSwiftDrafts(owner: string) {
     if (host().storage.get(imported)) return;
     const store = filesFor(owner);
     for (const entry of await native.existingMailDrafts(owner)) {
-      let saved: {
-        draft: DraftFields & {
-          id: string;
-          from: string;
-          address?: string;
-          threadID?: string;
-          messageID?: string;
-          files?: LegacyFile[];
-        };
-        updated: number;
-      };
+      let saved: typeof swiftDraft.Type;
       try {
-        saved = JSON.parse(entry) as typeof saved;
+        saved = readSwiftDraft(JSON.parse(entry));
       } catch {
         continue;
       }
       const { draft, updated } = saved;
-      if (!draft || !allowedId(draft.id) || typeof draft.from !== "string") continue;
+      if (!allowedId(draft.id)) continue;
       const path = recordFile(draft.id);
       if (await store.read(path)) continue;
       await store.write(
@@ -209,7 +254,7 @@ export function useRecoveries(owner: string | null, enabled: boolean) {
       const entries = await Promise.all(
         paths.map(({ name }) => {
           const id = name.replace(/\.json$/, "");
-          return allowedId(id) ? read<Record>(owner!, recordFile(id)).catch(() => null) : null;
+          return allowedId(id) ? read(readRecord, owner!, recordFile(id)).catch(() => null) : null;
         }),
       );
       return entries

@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import type { RunCommand } from "./index";
 import { attempt, evaluate } from "@otter/shared/effects";
 import { resolve } from "node:path";
@@ -15,12 +16,19 @@ import {
 import type { Command } from "commander";
 import open from "open";
 import pc from "picocolors";
-import { ApiClient, parse } from "./client";
+import { ApiClient } from "./client";
 import { getProfile } from "./config";
-import { resolveFolderReference, folderList } from "./folders";
+import { resolveFolderReference, readFolderList } from "./folders";
 import { discoverFiles, resolveEntryPath } from "./files";
 import type { GlobalOptions } from "./output";
 import { note, printJson, success, table } from "./output";
+
+const readCreateArtifactInput = S.decodeUnknownSync(createArtifactInputSchema);
+const readArtifactFilesResponse = S.decodeUnknownEffect(artifactFilesResponseSchema);
+const readArtifactVersionsResponse = S.decodeUnknownEffect(artifactVersionsResponseSchema);
+
+const readArtifactResponse = S.decodeUnknownEffect(artifactResponseSchema);
+const readArtifactListResponse = S.decodeUnknownEffect(artifactListResponseSchema);
 
 interface ArtifactListOptions {
   archived?: boolean;
@@ -97,8 +105,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
         Effect.fnUntraced(function* (options: ArtifactListOptions, command: Command) {
           const query = new URLSearchParams({ limit: options.limit ?? "50" });
           if (options.archived) query.set("archived", "true");
-          const result = yield* parse(
-            artifactListResponseSchema,
+          const result = yield* readArtifactListResponse(
             yield* (yield* clientFor(command)).get(`/api/v1/artifacts?${query}`),
           );
           if (globals(command).json) printJson(result);
@@ -125,8 +132,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
     .action(
       run(
         Effect.fnUntraced(function* (id: string, _options: unknown, command: Command) {
-          const result = yield* parse(
-            artifactResponseSchema,
+          const result = yield* readArtifactResponse(
             yield* (yield* clientFor(command)).get(`/api/v1/artifacts/${id}`),
           );
           if (globals(command).json) printJson(result);
@@ -150,7 +156,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
           const files = yield* discoverFiles(path);
           const entryPath = yield* evaluate(() => resolveEntryPath(files, options.entry));
           const metadata = yield* evaluate(() =>
-            createArtifactInputSchema.parse({
+            readCreateArtifactInput({
               slug: options.slug,
               title: options.title,
               description: options.description,
@@ -161,7 +167,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
           const { json } = globals(command);
           const result = yield* Effect.acquireUseRelease(
             client.post("/api/v1/artifacts", metadata).pipe(
-              Effect.flatMap((value) => parse(artifactResponseSchema, value)),
+              Effect.flatMap(readArtifactResponse),
               Effect.map((result) => result.data),
             ),
             ({ id }) =>
@@ -201,8 +207,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
           command: Command,
         ) {
           const client = yield* clientFor(command);
-          const artifact = (yield* parse(
-            artifactResponseSchema,
+          const artifact = (yield* readArtifactResponse(
             yield* client.get(`/api/v1/artifacts/${id}`),
           )).data;
           const files = yield* discoverFiles(path);
@@ -240,8 +245,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
           const update = Object.fromEntries(
             Object.entries(options).filter(([, value]) => value !== undefined),
           );
-          const result = yield* parse(
-            artifactResponseSchema,
+          const result = yield* readArtifactResponse(
             yield* (yield* clientFor(command)).patch(`/api/v1/artifacts/${id}`, update),
           );
           if (globals(command).json) printJson(result);
@@ -270,10 +274,9 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
             );
           }
           const client = new ApiClient(profile);
-          const { data: folders } = yield* parse(folderList, yield* client.get("/api/v1/folders"));
+          const { data: folders } = yield* readFolderList(yield* client.get("/api/v1/folders"));
           const destination = yield* evaluate(() => resolveFolderReference(folders, folderRef));
-          const result = yield* parse(
-            artifactResponseSchema,
+          const result = yield* readArtifactResponse(
             yield* client.post(`/api/v1/artifacts/${id}/move`, {
               folderId: destination.id,
             }),
@@ -294,8 +297,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
     .action(
       run(
         Effect.fnUntraced(function* (id: string, _options: unknown, command: Command) {
-          const result = yield* parse(
-            artifactVersionsResponseSchema,
+          const result = yield* readArtifactVersionsResponse(
             yield* (yield* clientFor(command)).get(`/api/v1/artifacts/${id}/versions`),
           );
           if (globals(command).json) printJson(result);
@@ -322,8 +324,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
     .action(
       run(
         Effect.fnUntraced(function* (id: string, options: VersionOptions, command: Command) {
-          const result = yield* parse(
-            artifactFilesResponseSchema,
+          const result = yield* readArtifactFilesResponse(
             yield* (yield* clientFor(command)).get(
               `/api/v1/artifacts/${id}/files${versionQuery(options.version)}`,
             ),
@@ -382,8 +383,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
           command: Command,
         ) {
           const client = yield* clientFor(command);
-          const files = (yield* parse(
-            artifactFilesResponseSchema,
+          const files = (yield* readArtifactFilesResponse(
             yield* client.get(`/api/v1/artifacts/${id}/files${versionQuery(options.version)}`),
           )).data;
           const root = resolve(destination);
@@ -408,8 +408,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
     .action(
       run(
         Effect.fnUntraced(function* (id: string, _options: unknown, command: Command) {
-          const artifact = (yield* parse(
-            artifactResponseSchema,
+          const artifact = (yield* readArtifactResponse(
             yield* (yield* clientFor(command)).get(`/api/v1/artifacts/${id}`),
           )).data;
           yield* attempt(() => open(artifact.url));
@@ -427,8 +426,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
     .action(
       run(
         Effect.fnUntraced(function* (id: string, options: VersionOptions, command: Command) {
-          const result = yield* parse(
-            artifactResponseSchema,
+          const result = yield* readArtifactResponse(
             yield* (yield* clientFor(command)).post(`/api/v1/artifacts/${id}/promote`, {
               version: Number(options.version),
             }),
@@ -448,8 +446,7 @@ export function registerArtifactCommands(program: Command, run: RunCommand): voi
         run(
           Effect.fnUntraced(function* (id: string, _options: unknown, command: Command) {
             const client = yield* clientFor(command);
-            const result = yield* parse(
-              artifactResponseSchema,
+            const result = yield* readArtifactResponse(
               action === "archive"
                 ? yield* client.delete(`/api/v1/artifacts/${id}`)
                 : yield* client.post(`/api/v1/artifacts/${id}/restore`),

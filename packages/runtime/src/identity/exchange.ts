@@ -1,3 +1,5 @@
+import { readableItems } from "@otter/shared/schema";
+import * as S from "effect/Schema";
 import {
   agentKey,
   secretKey,
@@ -6,7 +8,6 @@ import {
   type AgentRecord,
   type AgentSyncResponse,
 } from "@otter/contracts/agent-sync";
-import { z } from "zod";
 import * as Effect from "effect/Effect";
 import { evaluate } from "../effects.ts";
 import { registeredAgents } from "../extensions.ts";
@@ -19,13 +20,11 @@ import { relayRequest, RelayError } from "./otter-account.ts";
 import { acknowledge, nextBatch, openBatch } from "./outbox.ts";
 import { clearUnusedSecrets } from "./outbox-secrets.ts";
 
-const syncResponse = z.object({
-  version: z.number(),
-  lastMutationId: z.number(),
-  more: z.boolean(),
-  changes: z
-    .array(z.object({ key: z.string(), value: z.unknown() }).nullable().catch(null))
-    .transform((items) => items.filter((item) => item !== null)),
+const syncResponse = S.Struct({
+  version: S.Finite,
+  lastMutationId: S.Finite,
+  more: S.Boolean,
+  changes: readableItems(S.Struct({ key: S.String, value: S.Unknown })),
 });
 // The relay pages keys independently, including an agent's address and credentials.
 // Keep only those entries in memory until a complete set has arrived. If connectivity
@@ -57,6 +56,7 @@ function refusedSecrets(db: SqlDatabase, changes: AgentMutation[]) {
   }
   return keys;
 }
+const readSyncResponse = S.decodeUnknownEffect(syncResponse);
 
 export const exchange = Effect.fn("Identity.exchange")(function* (
   current: () => boolean,
@@ -113,7 +113,7 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
       continue;
     }
     oneByOne = false;
-    const response = yield* evaluate(() => syncResponse.parse(reply.success));
+    const response = yield* readSyncResponse(reply.success);
     since = response.version;
     const changes = pageChanges(pending, response);
     yield* withSecretWrite(

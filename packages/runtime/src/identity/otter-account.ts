@@ -1,4 +1,8 @@
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import { readableItems } from "@otter/shared/schema";
+import * as Option from "effect/Option";
+import * as G from "effect/SchemaGetter";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
@@ -23,40 +27,68 @@ export const SESSION_SECRET = "otter-session";
 
 export { OTTER_SIGNED_OUT_MESSAGE, RelayError } from "./errors.ts";
 
-const profile = z.looseObject({
-  user: z.looseObject({
-    id: z.string().min(1),
-    email: z.string(),
-    name: z.string().nullable().catch(null),
-    picture: z.string().nullable().catch(null),
-  }),
-  flags: z
-    .record(z.string(), z.union([z.boolean(), z.string()]).nullable().catch(null))
-    .transform((values) =>
-      Object.fromEntries(
-        Object.entries(values).filter(
-          (entry): entry is [string, string | boolean] => entry[1] !== null,
+const profileText = S.NullOr(S.String).pipe(
+  S.withDecodingDefault(Effect.succeed(null)),
+  S.catchDecoding(() => Effect.succeed(Option.some(null))),
+);
+const profile = S.StructWithRest(
+  S.Struct({
+    user: S.StructWithRest(
+      S.Struct({
+        id: S.NonEmptyString,
+        email: S.String,
+        name: profileText,
+        picture: profileText,
+      }),
+      [S.Record(recordKey, S.Unknown)],
+    ),
+    flags: S.optional(
+      S.Record(
+        recordKey,
+        S.NullOr(S.Union([S.Boolean, S.String])).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(null))),
         ),
+      ).pipe(
+        S.decodeTo(S.Record(recordKey, S.Union([S.Boolean, S.String])), {
+          decode: G.transform((values) =>
+            Object.fromEntries(
+              Object.entries(values).filter(
+                (entry): entry is [string, string | boolean] => entry[1] !== null,
+              ),
+            ),
+          ),
+          encode: G.passthroughSubtype(),
+        }),
       ),
-    )
-    .optional()
-    .catch(undefined),
-  entitlements: z
-    .array(z.string().nullable().catch(null))
-    .transform((items) => items.filter((item) => item !== null))
-    .optional()
-    .catch(undefined),
-});
-const sessionSchema = z.looseObject({ token: z.string().nullable(), ...profile.shape });
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+    entitlements: S.optional(readableItems(S.String)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const sessionSchema = S.StructWithRest(
+  S.Struct({ token: S.NullOr(S.String), ...profile.schema.fields }),
+  profile.records,
+);
 type Session = Pick<MeResponse, "user" | "flags" | "entitlements"> & { token: string | null };
-const meResponse = profile.extend({
-  pushTopic: z.string().catch(""),
-  outlook: z.boolean().optional().catch(undefined),
-});
+const meResponse = S.StructWithRest(
+  S.Struct({
+    ...profile.schema.fields,
+    pushTopic: S.String.pipe(
+      S.withDecodingDefault(Effect.succeed("")),
+      S.catchDecoding(() => Effect.succeed(Option.some(""))),
+    ),
+    outlook: S.optional(S.Boolean).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+  profile.records,
+);
+const readMeResponse = S.decodeUnknownEffect(meResponse);
+
 const readMe = (token?: string) =>
-  request("GET", "/v1/me", { token }).pipe(
-    Effect.flatMap((raw) => evaluate(() => meResponse.parse(raw))),
-  );
+  request("GET", "/v1/me", { token }).pipe(Effect.flatMap(readMeResponse));
 
 type PrepareAccount = (user: string | null, discard?: boolean) => Effect.Effect<void, Error>;
 const sessions = backendCache(() => ({
@@ -126,7 +158,7 @@ export const refreshOtterAccount = Effect.fnUntraced(function* (): Effect.fn.Ret
   Error
 > {
   const raw = yield* relayRequest<unknown>("GET", "/v1/me");
-  const me = yield* evaluate(() => meResponse.parse(raw));
+  const me = yield* readMeResponse(raw);
   yield* followMe(me);
   return me;
 });
@@ -199,6 +231,7 @@ export function forgetSession() {
   identity.prepare = undefined;
   identity.entitlements = { from: undefined, set: new Set() };
 }
+const readSessionData = S.decodeUnknownEffect(sessionSchema);
 
 const savedSession = Effect.fnUntraced(function* (): Effect.fn.Return<Session | null, Error> {
   if (usesCookie()) return { token: null, ...fromMe(yield* readMe()) };
@@ -209,7 +242,7 @@ const savedSession = Effect.fnUntraced(function* (): Effect.fn.Return<Session | 
   const saved = yield* attempt(() => platform().secrets.get(SESSION_SECRET));
   if (!saved) return null;
   if (platform().kind !== "mobile" || saved.startsWith("{"))
-    return yield* evaluate(() => sessionSchema.parse(JSON.parse(saved)));
+    return yield* readSessionData(yield* evaluate(() => JSON.parse(saved)));
   // Swift Otter Agents stored only the bearer token. Look up its account before rewriting it.
   const outcome = yield* Effect.result(
     Effect.gen(function* () {

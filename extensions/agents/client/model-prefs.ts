@@ -1,3 +1,6 @@
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
+import { readableItems } from "@otter/shared/schema";
 import { useSyncExternalStore } from "react";
 import {
   getSyncedPreference,
@@ -17,13 +20,9 @@ const KEYS = {
 
 const listeners = new Set<() => void>();
 
+const readModels = S.decodeUnknownOption(S.fromJsonString(readableItems(S.String)));
 function read(key: SyncedKey): string[] {
-  try {
-    const parsed = JSON.parse(getSyncedPreference(key) ?? "[]") as unknown;
-    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string") : [];
-  } catch {
-    return [];
-  }
+  return Option.getOrElse(readModels(getSyncedPreference(key) ?? "[]"), () => []);
 }
 
 let snapshot: Prefs | null = null;

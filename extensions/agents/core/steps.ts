@@ -1,7 +1,21 @@
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
 import { OTTER_TOOLS_SERVER, toolTitle } from "./tools/index.ts";
 import type { ToolStep } from "@otter/contracts/agent-provider";
 
+const jsonValue: S.Codec<S.Json> = S.suspend(() =>
+  S.Union([
+    S.Null,
+    S.Boolean,
+    S.Finite,
+    S.String,
+    S.Array(jsonValue),
+    S.Record(recordKey, jsonValue),
+  ]),
+);
+const readJson = S.decodeUnknownSync(jsonValue);
 const DETAIL_CHARS = 2_000;
 
 export const TOOL_OUTPUT_CHARS = 4_000;
@@ -31,7 +45,7 @@ function argsDetail(args: unknown): string | undefined {
   let value: unknown = args;
   if (typeof args === "string") {
     try {
-      value = z.json().parse(JSON.parse(args));
+      value = readJson(JSON.parse(args));
     } catch {
       return args.slice(0, DETAIL_CHARS);
     }
@@ -136,21 +150,32 @@ export function claudeStep(name: string, input: Record<string, unknown>): ToolSt
   return mcp ? mcpStep(mcp[1], mcp[2], input) : genericStep(name, input);
 }
 
-const actionField = z.string().optional().catch(undefined);
-const commandActions = z
-  .array(
-    z
-      .object({ type: actionField, command: actionField, path: actionField, query: actionField })
-      .catch({}),
-  )
-  .catch([]);
-const fileChanges = z.array(z.object({ path: actionField }).catch({})).catch([]);
+const actionField = S.UndefinedOr(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const field = S.optional(actionField);
+const commandActions = S.Array(
+  S.Struct({ type: field, command: field, path: field, query: field }).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some({}))),
+  ),
+).pipe(S.catchDecoding(() => Effect.succeed(Option.some([]))));
+const fileChanges = S.Array(
+  S.Struct({ path: field }).pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))),
+).pipe(S.catchDecoding(() => Effect.succeed(Option.some([]))));
+const readActions = S.decodeUnknownSync(commandActions);
+const readChanges = S.decodeUnknownSync(fileChanges);
+const readPath = S.decodeUnknownSync(actionField);
+const argsRecord = S.Record(recordKey, S.Unknown);
+const readArgs = S.decodeUnknownSync(argsRecord);
+const wrappedCall = S.Struct({ id: S.String, args: S.optional(S.Unknown) });
+const readCall = S.decodeUnknownOption(wrappedCall);
+
 type CodexItem = { type?: string } & Record<string, unknown>;
 
 export function codexStep(item: CodexItem): ToolStep | null {
   switch (item.type) {
     case "commandExecution": {
-      const actions = commandActions.parse(item.commandActions);
+      const actions = readActions(item.commandActions);
       const [action] = actions;
       if (actions.length === 1 && action.type === "read" && action.path)
         return readStep(action.path);
@@ -167,8 +192,7 @@ export function codexStep(item: CodexItem): ToolStep | null {
       return webSearchStep(String(item.query ?? ""));
     case "fileChange":
       return editStep(
-        fileChanges
-          .parse(item.changes)
+        readChanges(item.changes)
           .map((c) => c.path ?? "")
           .filter(Boolean),
       );
@@ -176,7 +200,7 @@ export function codexStep(item: CodexItem): ToolStep | null {
       return {
         kind: "read",
         title: "Viewed an image",
-        ...withDetail(actionField.parse(item.path)),
+        ...withDetail(readPath(item.path)),
       };
     default:
       return null;
@@ -206,7 +230,7 @@ function hermesInput(args: unknown): HermesInput {
 
 function parsedOrEmpty(json: string): object {
   try {
-    return z.record(z.string(), z.unknown()).parse(JSON.parse(json));
+    return readArgs(JSON.parse(json));
   } catch {
     return {};
   }
@@ -241,9 +265,9 @@ function unwrapOpenClawCall({ name, args }: ToolCall): ToolCall {
   const prefix = OPENCLAW_MCP_PREFIXES.find((pattern) => pattern.test(name));
   if (prefix) return unwrapOpenClawCall({ name: name.replace(prefix, ""), args });
   if (name === "tool_call") {
-    const wrapped = z.object({ id: z.string(), args: z.unknown().optional() }).safeParse(args);
-    if (wrapped.success)
-      return unwrapOpenClawCall({ name: wrapped.data.id, args: wrapped.data.args });
+    const wrapped = readCall(args);
+    if (Option.isSome(wrapped))
+      return unwrapOpenClawCall({ name: wrapped.value.id, args: wrapped.value.args });
   }
   return { name: /^openclaw[._:-]browser$/i.test(name) ? "browser" : name, args };
 }

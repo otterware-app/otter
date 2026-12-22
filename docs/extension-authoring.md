@@ -13,7 +13,7 @@ go through code review alongside the [bundled extensions](architecture.md).
 
 Use Node 24, npm and a reviewed `@otterware/sdk` tarball for the Otter build you target.
 Verify its digest against the one you received from the maintainer and set `SDK_ARCHIVE`
-to its absolute path. The only registry dependency is Zod. This preview uses local SDK
+to its absolute path. The only registry dependency is Effect. This preview uses local SDK
 archives. There is no public publishing command or public package registry for Otter extensions.
 
 ```sh
@@ -198,7 +198,7 @@ node scripts/extension-catalog.ts --check
 node --test scripts/extension-catalog.test.ts
 ```
 
-The offline smoke test packs the SDK and the locally installed copy of Zod, starts with
+The offline smoke test packs the SDK and the locally installed copy of Effect, starts with
 an empty npm cache and installs both in disposable projects. It runs the starter, checks the
 generated reference, rejects an altered release and exercises the independent example.
 For a manual private-feed exercise, copy [the example](../examples/linear-extension/) to a

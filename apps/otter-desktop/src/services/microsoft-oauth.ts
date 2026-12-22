@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/shared/effects";
 import {
@@ -13,22 +15,20 @@ import type { DemoOutlookMailbox } from "@otter/contracts/demo";
 import {
   captureAuthorization,
   GRAPH_ME_URL,
-  SignInCancelledError,
-  SignInTimedOutError,
   signInFromMe,
   type MicrosoftAuth,
   type MicrosoftSignIn,
 } from "@otter/core";
 
-import { z } from "zod";
 import {
   oauthFile,
   storedTokens,
   tokenResponse,
-  tokenFailure,
+  readTokenFailure,
+  readTokenResponse,
   SignInExpired,
 } from "./oauth-file.ts";
-import { loopbackSignIn } from "./loopback-sign-in.ts";
+import { authorizationFailure, loopbackSignIn } from "./loopback-sign-in.ts";
 
 declare const __MICROSOFT_CLIENT_ID__: string;
 
@@ -49,9 +49,18 @@ function requireClientId(): string {
   return id;
 }
 
+const optionalText = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const userProfile = S.Struct({
+  mail: optionalText,
+  userPrincipalName: optionalText,
+  displayName: optionalText,
+});
+const readProfile = S.decodeUnknownEffect(userProfile);
 const schema = storedTokens;
-type StoredTokens = z.infer<typeof schema>;
-type TokenResponse = z.infer<typeof tokenResponse>;
+type StoredTokens = typeof schema.Type;
+type TokenResponse = typeof tokenResponse.Type;
 
 const tokenRequest = Effect.fnUntraced(function* (
   params: Record<string, string>,
@@ -68,7 +77,7 @@ const tokenRequest = Effect.fnUntraced(function* (
   const body: unknown = yield* attempt(() => response.json()).pipe(
     Effect.orElseSucceed(() => ({})),
   );
-  const json = tokenFailure.parse(body);
+  const json = yield* readTokenFailure(body);
   if (!response.ok || json.error) {
     const detail = json.error_description || json.error || `HTTP ${response.status}`;
     if (json.error === "invalid_grant" || json.error === "interaction_required") {
@@ -76,7 +85,7 @@ const tokenRequest = Effect.fnUntraced(function* (
     }
     return yield* Effect.fail(new Error(`Microsoft token request failed: ${detail}`));
   }
-  return yield* evaluate(() => tokenResponse.parse(body));
+  return yield* readTokenResponse(body);
 });
 
 function toStored(
@@ -129,13 +138,7 @@ const addAccount = Effect.fnUntraced(function* (
     const granted = grantedServices(response.scope);
     yield* evaluate(() => assertSharedMailGranted(sharedMail, response.scope));
     return { tokens: yield* evaluate(() => toStored(response, undefined, scope)), granted };
-  }).pipe(
-    Effect.mapError((err) =>
-      err instanceof SignInCancelledError || err instanceof SignInTimedOutError
-        ? err
-        : new Error(`Microsoft sign-in failed: ${String(err)}`, { cause: err }),
-    ),
-  );
+  }).pipe(authorizationFailure("Microsoft sign-in failed: "));
   return {
     ...(yield* keepSignIn(tokens, check, sharedMail ? loginHint : undefined)),
     granted,
@@ -177,18 +180,8 @@ const keepSignIn = Effect.fnUntraced(function* (
     );
   }
   const body: unknown = yield* attempt(() => response.json());
-  const signIn = yield* evaluate(() =>
-    signInFromMe(
-      z
-        .object({
-          mail: z.string().optional().catch(undefined),
-          userPrincipalName: z.string().optional().catch(undefined),
-          displayName: z.string().optional().catch(undefined),
-        })
-        .parse(body),
-    ),
-  );
-
+  const profile = yield* readProfile(body);
+  const signIn = yield* evaluate(() => signInFromMe(profile));
   if (expectedEmail && signIn.email !== expectedEmail.toLowerCase())
     return yield* Effect.fail(new Error(`Choose ${expectedEmail} when signing in.`));
   yield* store.save(signIn, tokens, check);

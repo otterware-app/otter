@@ -1,20 +1,21 @@
+import * as S from "effect/Schema";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
 import { attempt } from "./effects.ts";
 
-const nonempty = z.string().min(1);
-const Session = z.object({
-  user: z.object({
+const nonempty = S.NonEmptyString;
+const Session = S.Struct({
+  user: S.Struct({
     id: nonempty,
     email: nonempty,
-    emailVerified: z.literal(true),
-    name: z.string().nullish(),
-    image: z.string().nullish(),
+    emailVerified: S.Literal(true),
+    name: S.optional(S.NullOr(S.String)),
+    image: S.optional(S.NullOr(S.String)),
   }),
-  session: z.object({ id: nonempty.optional(), expiresAt: nonempty }),
+  session: S.Struct({ id: S.optional(nonempty), expiresAt: nonempty }),
 });
 export class AccountsUnavailable extends Data.TaggedError("AccountsUnavailable")<{}> {}
+const readSession = S.decodeUnknownResult(Session);
 
 // A verified session, a signed-out user, and an unavailable Accounts service have distinct outcomes.
 export const accountsSession = Effect.fn("Accounts.session")(function* (
@@ -39,9 +40,9 @@ export const accountsSession = Effect.fn("Accounts.session")(function* (
     Effect.timeout(10_000),
     Effect.mapError(() => new AccountsUnavailable()),
   );
-  const parsed = Session.safeParse(raw);
-  if (!parsed.success) return null;
-  const { user, session } = parsed.data;
+  const parsed = readSession(raw);
+  if (parsed._tag === "Failure") return null;
+  const { user, session } = parsed.success;
   const expiresAt = new Date(session.expiresAt);
   if (!(expiresAt.getTime() > Date.now())) return null;
   return { user, session: { id: session.id, expiresAt } };

@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Deferred from "effect/Deferred";
 import * as Stream from "effect/Stream";
 import * as Schedule from "effect/Schedule";
@@ -36,9 +37,13 @@ import {
   field,
   request,
   readError,
+  refusal,
   readSse,
   type Ready,
 } from "./http.ts";
+
+const startedRun = S.Struct({ run_id: field });
+const readStartedRun = S.decodeUnknownEffect(startedRun);
 
 /** The gateway sends a keepalive every 10s: silence this long is a dead connection. */
 const SILENT_MS = 45_000;
@@ -100,29 +105,35 @@ const RESTARTED = "agent_error: Hermes restarted before it finished this reply."
 
 const APPROVAL_CHOICES: ApprovalDecision[] = ["once", "session", "always", "deny"];
 
-const runEvent = z.object({
+const runEvent = S.Struct({
   event: field,
-  seq: z.number().optional().catch(undefined),
+  seq: S.optional(S.Finite).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   status: field,
-  tool_call_id: z.unknown().optional(),
-  preview: z.unknown().optional(),
-  request_id: z.union([z.string(), z.number()]).optional().catch(undefined),
+  tool_call_id: S.optional(S.Unknown),
+  preview: S.optional(S.Unknown),
+  request_id: S.optional(S.Union([S.String, S.Number])).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
   prompt_id: field,
-  execution_generation: z.number().int().optional(),
+  execution_generation: S.optional(S.Int),
   command: field,
   description: field,
-  choices: z.unknown().optional(),
+  choices: S.optional(S.Unknown),
   delta: field,
-  already_streamed: z.boolean().optional().catch(undefined),
+  already_streamed: S.optional(S.Boolean).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
   text: field,
   tool: field,
   tool_name: field,
-  error: z.unknown().optional(),
+  error: S.optional(S.Unknown),
   output: field,
   pending_steer: field,
   turn_exit_reason: field,
 });
-type RunEvent = z.infer<typeof runEvent>;
+const readRunEvent = S.decodeUnknownEffect(runEvent);
+const readEvent = S.decodeUnknownOption(runEvent);
+type RunEvent = typeof runEvent.Type;
 
 type EventHandler = (runs: Runs, run: Run, event: RunEvent) => End | void;
 
@@ -239,8 +250,8 @@ export const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
       headers: authHeaders(ready.key),
     });
     if (response.status === 404) return null;
-    if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
-    return yield* answer(response, runEvent);
+    if (!response.ok) return yield* refusal(response, yield* readError(response));
+    return yield* answer(response, readRunEvent);
   }).pipe(Effect.timeout(10_000));
   const state = String(status?.status ?? "");
   if (state === "queued" || state === "running" || state.startsWith("waiting")) return undefined;
@@ -261,7 +272,7 @@ const stream = Effect.fnUntraced(function* (runs: Runs, run: Run, received: () =
     { headers: { ...authHeaders(run.ready.key), Accept: "text/event-stream" } },
   );
   let end: End | undefined;
-  yield* readSse(open, SILENT_MS, runEvent).pipe(
+  yield* readSse(open, SILENT_MS, readEvent).pipe(
     Stream.runForEachWhile((frame) =>
       evaluate(() => {
         received();
@@ -368,7 +379,7 @@ export const startRun = Effect.fnUntraced(function* (
       error: response.status === 429 ? `agent_error: ${message}` : `http_${response.status}`,
     };
   }
-  const body = yield* answer(response, z.object({ run_id: field }));
+  const body = yield* answer(response, readStartedRun);
   if (!body.run_id) return { error: "agent_error: Hermes started no run." };
   return { runId: body.run_id };
 });

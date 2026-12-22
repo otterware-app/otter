@@ -59,8 +59,7 @@
     "pdfjs-dist": "^6.5.438",
     "postal-mime": "^4.2.2",
     "react": "catalog:",
-    "react-dom": "catalog:",
-    "zod": "^4.6.7"
+    "react-dom": "catalog:"
   },
   "devDependencies": {
     "@otter/mobile": "workspace:*",

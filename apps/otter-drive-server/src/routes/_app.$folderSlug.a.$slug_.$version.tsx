@@ -1,11 +1,17 @@
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { createFileRoute } from "@tanstack/react-router";
-import { z } from "zod";
 import { DocumentRoute } from "#/main/drive/document-route";
 
 export const Route = createFileRoute("/_app/$folderSlug/a/$slug_/$version")({
-  validateSearch: z.object({
-    sheet: z.string().trim().min(1).max(100).optional().catch(undefined),
-  }),
+  validateSearch: S.decodeUnknownSync(
+    S.Struct({
+      sheet: S.optional(S.Trim.check(S.isBetweenLength(1, 100))).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+      ),
+    }),
+  ),
   component: VersionRoute,
 });
 

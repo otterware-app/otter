@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import {
   EXTENSION_API_VERSION,
@@ -21,6 +22,9 @@ import {
   type CatalogSnapshot,
 } from "../src/host.ts";
 
+const readInstallation = S.decodeUnknownSync(storedInstallation, {
+  onExcessProperty: "error",
+});
 const manifest = defineExtension({
   apiVersion: EXTENSION_API_VERSION,
   id: "acme.issues",
@@ -44,6 +48,14 @@ const manifest = defineExtension({
 const pack = (version = "1.0.0") => packExtension({ version, otter: manifest });
 
 describe("declarative releases", () => {
+  it("points authors to invalid manifest fields", () => {
+    expect(() => defineExtension({ ...manifest, name: " Leading space" })).toThrow(
+      /visible text[\s\S]*name/,
+    );
+    expect(() => defineExtension({ ...manifest, permissions: ["storage.local"] })).toThrow(
+      /exactly the permissions[\s\S]*permissions/,
+    );
+  });
   it("allows explicit undefined on optional contribution lists", async () => {
     const otter = defineExtension({
       ...manifest,
@@ -84,8 +96,8 @@ describe("declarative releases", () => {
         source: "directory",
         activation: crypto.randomUUID(),
       };
-      expect(() => storedInstallation.parse({ ...installed, release })).toThrow(expected);
-      expect(() => storedInstallation.parse({ ...installed, previous: release })).toThrow(expected);
+      expect(() => readInstallation({ ...installed, release })).toThrow(expected);
+      expect(() => readInstallation({ ...installed, previous: release })).toThrow(expected);
       expect(
         canUpdate({
           id: manifest.id,
@@ -100,7 +112,7 @@ describe("declarative releases", () => {
   it("accepts a trusted rollback candidate on the same API with its own immutable digest", async () => {
     const release = await pack("2.0.0");
     const previous = await pack("1.0.0");
-    const state = storedInstallation.parse({
+    const state = readInstallation({
       release,
       previous,
       enabled: true,

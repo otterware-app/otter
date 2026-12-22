@@ -1,6 +1,8 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Fiber from "effect/Fiber";
 import { attempt } from "@otter/shared/effects";
-import { z } from "zod";
 import * as Effect from "effect/Effect";
 import {
   agentTokenHash,
@@ -12,15 +14,23 @@ import { backendCache, localState, type ToolCaller } from "@otter/core";
 
 import { deviceFiles } from "./local.ts";
 
-const storedAgent = z.looseObject({
-  id: z.string(),
-  name: z.string(),
-  hash: z.string(),
-  access: z.enum(["read-only", "safe", "full-access"]),
-  createdAt: z.number(),
-  lastUsedAt: z.number().nullable().catch(null),
-});
-type StoredAgent = z.infer<typeof storedAgent>;
+const storedAgent = S.StructWithRest(
+  S.Struct({
+    id: S.String,
+    name: S.String,
+    hash: S.String,
+    access: S.Literals(["read-only", "safe", "full-access"]),
+    createdAt: S.Finite,
+    lastUsedAt: S.NullOr(S.Finite).pipe(
+      S.withDecodingDefault(Effect.succeed(null)),
+      S.catchDecoding(() => Effect.succeed(Option.some(null))),
+    ),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const readAgent = S.decodeUnknownResult(storedAgent);
+const readList = S.decodeUnknownSync(S.mutable(S.Array(S.Unknown)));
+type StoredAgent = typeof storedAgent.Type;
 type Caller = ToolCaller & { readonly signal: AbortSignal };
 type Grant = { caller: Caller; access: AgentAccess; controller: AbortController };
 
@@ -35,8 +45,8 @@ function readAgents(records: unknown[]) {
   const known: StoredAgent[] = [];
   const unknown: unknown[] = [];
   for (const record of records) {
-    const parsed = storedAgent.safeParse(record);
-    if (parsed.success) known.push(parsed.data);
+    const parsed = readAgent(record);
+    if (parsed._tag === "Success") known.push(parsed.success);
     else unknown.push(record);
   }
   return { known, unknown };
@@ -44,7 +54,7 @@ function readAgents(records: unknown[]) {
 
 const stored = localState<unknown[]>(
   "connected-agents.json",
-  (agents) => z.array(z.unknown()).parse(agents ?? []),
+  (agents) => readList(agents ?? []),
   (agents) => {
     const state = connections();
     state.byHash = new Map(readAgents(agents).known.map((agent) => [agent.hash, agent]));

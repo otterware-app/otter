@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import * as S from "effect/Schema";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
@@ -15,6 +16,7 @@ import { parseAgents, stopAgents } from "./agents-server.ts";
 import { imapServerCa } from "./imap-server.ts";
 import { BASE_RELAY_PORT, BASE_WEB_PORT, resolvePortOffset } from "./port-offset.ts";
 
+const readPids = S.decodeUnknownSync(S.fromJsonString(S.mutable(S.Array(S.Int))));
 const SHUTDOWN_GRACE_MS = 3_000;
 
 /** Each command is an app and what it opens on (scripts/dev-data.ts). */
@@ -463,7 +465,7 @@ function stopLeftoverGroups(): void {
     const path = NodePath.join(groupsDir, file);
     let pids: number[] = [];
     try {
-      pids = JSON.parse(NodeFS.readFileSync(path, "utf8")) as number[];
+      pids = readPids(NodeFS.readFileSync(path, "utf8"));
     } catch {
       // Unreadable: drop it below.
     }

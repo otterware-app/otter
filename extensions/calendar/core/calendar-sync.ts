@@ -1,8 +1,8 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { AccountCalendars, CalendarInfo } from "@otter/contracts/calendar";
 import type { MailAccount } from "@otter/contracts/mail-model";
-import { z } from "zod";
 import * as Result from "effect/Result";
 import { CurrentLane } from "@otter/runtime/connections/requests";
 
@@ -54,14 +54,12 @@ export function onCalendarChanged(listener: (accountId: string) => void): () => 
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
+const readDisabled = S.decodeUnknownSync(S.mutable(S.Array(S.Unknown)));
 
 export function followCalendarsOff(value: string | undefined): void {
   let off: string[] = [];
   try {
-    off = z
-      .array(z.unknown())
-      .parse(JSON.parse(value ?? "[]"))
-      .filter((e): e is string => typeof e === "string");
+    off = readDisabled(JSON.parse(value ?? "[]")).filter((e): e is string => typeof e === "string");
   } catch {
     // Unreadable: treat every calendar as on.
   }
@@ -201,6 +199,9 @@ const runSync = Effect.fnUntraced(function* (
     ),
   );
 });
+const readPushTarget = S.decodeUnknownEffect(
+  S.Struct({ notificationUrl: S.String, token: S.String }),
+);
 
 const watch = Effect.fnUntraced(function* (
   session: CalendarSession,
@@ -218,11 +219,7 @@ const watch = Effect.fnUntraced(function* (
   if (!session.target) {
     const target = yield* Effect.uninterruptible(
       relayRequest<unknown>("POST", "/v1/calendar/watch", { email }),
-    ).pipe(
-      Effect.flatMap((value) =>
-        evaluate(() => z.object({ notificationUrl: z.string(), token: z.string() }).parse(value)),
-      ),
-    );
+    ).pipe(Effect.flatMap(readPushTarget));
     yield* evaluate(check);
     session.target = target;
   }

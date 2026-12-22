@@ -1,4 +1,5 @@
 import * as Deferred from "effect/Deferred";
+import * as Predicate from "effect/Predicate";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import {
@@ -59,7 +60,7 @@ export function turnMethods(
   const asks = createAsks(turns, activity);
 
   const transient = (error: Error) =>
-    !(error instanceof GatewayRefused || error instanceof NotConfigured);
+    !Predicate.isTagged(error, "GatewayRefused") && !Predicate.isTagged(error, "NotConfigured");
 
   const follow = Effect.fnUntraced(function* (
     turn: Turn,
@@ -396,16 +397,17 @@ export function turnMethods(
       const { url, client } = turn.gateway;
       const { version } = connection;
       activity.run(
-        Effect.gen(function* () {
-          const result = yield* Effect.result(abortRun(turn, client, waitingOnYield));
-          if (result._tag === "Success") {
-            if (waitingOnYield) stopped();
-            return;
-          }
-          stopped();
-          if (!(result.failure instanceof GatewayRefused))
-            yield* abortOnceBack(turn, waitingOnYield, url, version);
-        }),
+        abortRun(turn, client, waitingOnYield).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              if (waitingOnYield) stopped();
+            }),
+          ),
+          Effect.tapError(() => Effect.sync(stopped)),
+          Effect.catchTag("GatewayRefused", () => Effect.void),
+          Effect.catch(() => abortOnceBack(turn, waitingOnYield, url, version)),
+          Effect.asVoid,
+        ),
       );
     },
 

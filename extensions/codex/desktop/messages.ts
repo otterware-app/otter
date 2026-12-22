@@ -1,49 +1,60 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { type Notification } from "./codex-app-server.ts";
 import { TOOL_OUTPUT_CHARS, codexStep } from "@otter/core/extension-kit";
 import type { ActiveTurn, Session } from "./session.ts";
 
-const text = z.string().optional().catch(undefined);
-const failure = z.object({ message: text }).nullish().catch(null);
-const parts = z
-  .array(z.object({ type: text, text }))
-  .nullish()
-  .catch(null);
-export const itemSchema = z.object({
+const text = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const failure = S.optional(S.NullOr(S.Struct({ message: text }))).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(null))),
+);
+const parts = S.optional(S.NullOr(S.Array(S.Struct({ type: text, text })))).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(null))),
+);
+export const itemSchema = S.Struct({
   type: text,
   id: text,
   text,
   content: parts,
   contentItems: parts,
-  aggregatedOutput: z.string().nullish().catch(null),
+  aggregatedOutput: S.optional(S.NullOr(S.String)).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(null))),
+  ),
   error: failure,
-  result: z.object({ content: parts }).nullish().catch(null),
+  result: S.optional(S.NullOr(S.Struct({ content: parts }))).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(null))),
+  ),
   command: text,
-  commandActions: z
-    .array(z.object({ type: text, command: text, path: text, query: text }))
-    .optional()
-    .catch(undefined),
+  commandActions: S.optional(
+    S.Array(S.Struct({ type: text, command: text, path: text, query: text })),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   server: text,
   tool: text,
-  arguments: z.unknown().optional(),
+  arguments: S.optional(S.Unknown),
   path: text,
   query: text,
-  changes: z
-    .array(z.object({ path: text }))
-    .optional()
-    .catch(undefined),
+  changes: S.optional(S.Array(S.Struct({ path: text }))).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
 });
-type Item = z.infer<typeof itemSchema>;
-const endedTurn = z.object({ id: text, status: text, error: failure });
-const notification = z.object({
-  turn: endedTurn.optional().catch(undefined),
-  item: itemSchema.optional().catch(undefined),
+type Item = typeof itemSchema.Type;
+const endedTurn = S.Struct({ id: text, status: text, error: failure });
+const notification = S.Struct({
+  turn: S.optional(endedTurn).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  item: S.optional(itemSchema).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   threadId: text,
   delta: text,
   error: failure,
-  willRetry: z.boolean().catch(false),
+  willRetry: S.Boolean.pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(false))),
+    S.withDecodingDefault(Effect.succeed(false)),
+  ),
 });
-type Params = z.infer<typeof notification>;
+const readNotification = S.decodeUnknownSync(notification);
+type Params = typeof notification.Type;
 
 export function toolOutput(item: Item): string {
   return fullOutput(item).slice(0, TOOL_OUTPUT_CHARS) || "(done)";
@@ -67,7 +78,7 @@ function fullOutput(item: Item): string {
   }
 }
 
-const joinedText = (parts: { text?: string }[] | null | undefined) =>
+const joinedText = (parts: readonly { text?: string }[] | null | undefined) =>
   (parts ?? []).map((part) => part?.text ?? "").join("\n");
 
 export function userText(item: Item): string {
@@ -79,7 +90,7 @@ export function userText(item: Item): string {
 }
 
 export function handleNotification(session: Session, { method, params: raw }: Notification): void {
-  const params = notification.parse(raw);
+  const params = readNotification(raw);
   const { turn } = session;
   if (!turn || isForAnotherThread(session, params)) return;
   switch (method) {
@@ -126,7 +137,7 @@ function rememberError(turn: ActiveTurn, params: Params) {
   turn.error = params.error?.message ?? "agent_error";
 }
 
-type EndedTurn = z.infer<typeof endedTurn>;
+type EndedTurn = typeof endedTurn.Type;
 
 function endTurn(turn: ActiveTurn, ended: EndedTurn) {
   const isAnotherTurn = turn.turnId && ended.id && ended.id !== turn.turnId;

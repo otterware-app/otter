@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { todoistSignIn } from "./services/todoist-oauth.ts";
 
 import { randomUUID } from "node:crypto";
@@ -29,14 +32,15 @@ async function writeFileAtomic(file: string, data: Uint8Array | string): Promise
   await fs.rename(tmp, file);
 }
 
+const readSecretFile = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
 const SECRETS_FILE = "secrets.json";
 
-let secretsCache: Record<string, string> | null = null;
-let secretsLoad: Promise<Record<string, string>> | null = null;
+let secretsCache: Record<string, unknown> | null = null;
+let secretsLoad: Promise<Record<string, unknown>> | null = null;
 
 /** One change to secrets.json at a time, so two can't each write over the other's. */
 let secretsQueue: Promise<unknown> = Promise.resolve();
-function changeSecrets(change: (secrets: Record<string, string>) => Promise<boolean>) {
+function changeSecrets(change: (secrets: Record<string, unknown>) => Promise<boolean>) {
   const next = secretsQueue.then(async () => {
     const secrets = { ...(await readSecrets()) };
     if (await change(secrets)) {
@@ -48,11 +52,11 @@ function changeSecrets(change: (secrets: Record<string, string>) => Promise<bool
   return next;
 }
 
-async function readSecrets(): Promise<Record<string, string>> {
+async function readSecrets(): Promise<Record<string, unknown>> {
   if (secretsCache) return secretsCache;
   secretsLoad ??= fs
     .readFile(path.join(home(), SECRETS_FILE), "utf-8")
-    .then((raw) => JSON.parse(raw) as Record<string, string>)
+    .then(readSecretFile)
     .catch(() => ({}))
     .then((loaded) => {
       secretsCache = loaded;
@@ -137,7 +141,7 @@ export function desktopPlatform(): Platform {
     secrets: {
       async get(name) {
         const sealed = (await readSecrets())[name];
-        if (!sealed) return null;
+        if (typeof sealed !== "string" || !sealed) return null;
         try {
           return await requestMain("unseal", { sealed });
         } catch (error) {
@@ -148,7 +152,7 @@ export function desktopPlatform(): Platform {
         }
       },
       async set(name, value) {
-        const sealed = await sealSecret(value);
+        const sealed = await Effect.runPromise(sealSecret(value));
         await changeSecrets(async (secrets) => {
           secrets[name] = sealed;
           return true;

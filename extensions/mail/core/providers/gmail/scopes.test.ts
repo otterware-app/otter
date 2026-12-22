@@ -127,3 +127,12 @@ describe("Gmail unsubscribe headers", () => {
     ).rejects.toThrow(GMAIL_ACCESS_MISSING_MESSAGE);
   });
 });
+
+it("keeps Gmail quota and scope refusals distinct even when both use 403", () => {
+  const limit = new GmailApiError(403, "Forbidden", "userRateLimitExceeded", 1000, 1234);
+  expect(limit.reason).toMatchObject({ _tag: "ProviderRateLimited", retryAt: 1234, status: 403 });
+  expect(errorKind(limit)).toBe("rateLimit");
+  const scope = new GmailApiError(403, "Forbidden", "insufficientPermissions");
+  expect(scope.reason._tag).toBe("ProviderSignedOut");
+  expect(errorKind(scope)).toBe("auth");
+});

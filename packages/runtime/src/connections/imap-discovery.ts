@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Fiber from "effect/Fiber";
 import { attempt, evaluate } from "../effects.ts";
 import * as Effect from "effect/Effect";
@@ -280,6 +281,19 @@ const autoconfig = Effect.fnUntraced(function* (
   );
   return own ? parseAutoconfig(own, email) : null;
 });
+const readDns = S.decodeUnknownSync(
+  S.Struct({
+    Answer: S.optional(
+      S.mutable(
+        S.Array(
+          S.NullOr(S.Struct({ type: S.Finite, data: S.String })).pipe(
+            S.catchDecoding(() => Effect.succeed(Option.some(null))),
+          ),
+        ),
+      ),
+    ),
+  }),
+);
 
 /** The domain's MX hosts, most preferred first (Cloudflare's DNS-over-HTTPS, which allows CORS). */
 export const mxHosts = Effect.fnUntraced(function* (
@@ -291,13 +305,7 @@ export const mxHosts = Effect.fnUntraced(function* (
   );
   if (!json) return [];
   try {
-    const answers = z
-      .object({
-        Answer: z
-          .array(z.object({ type: z.number(), data: z.string() }).nullable().catch(null))
-          .optional(),
-      })
-      .parse(JSON.parse(json)).Answer;
+    const answers = readDns(JSON.parse(json)).Answer;
     return (answers ?? [])
       .filter((answer) => answer !== null)
       .filter((answer) => answer.type === 15)

@@ -1,9 +1,11 @@
+import * as S from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { importLineSchema } from "@otter/contracts/accounting";
 
 import { columnNames, guessMapping, mapRows, parseAmount, parseDate } from "./mapping.ts";
 import { readDelimited } from "./table.ts";
+const readImportLine = S.decodeUnknownSync(importLineSchema);
 
 function read(text: string) {
   const rows = readDelimited(text);
@@ -277,7 +279,7 @@ describe("mapRows", () => {
     expect(lines[0]!.description).toHaveLength(1000);
     expect(lines[0]!.counterpartyAccount).toHaveLength(64);
     expect(lines[0]!.raw!.Text).toHaveLength(2000);
-    expect(() => importLineSchema.parse(lines[0])).not.toThrow();
+    expect(() => readImportLine(lines[0])).not.toThrow();
   });
 
   it("uses the currency's own minor unit", () => {

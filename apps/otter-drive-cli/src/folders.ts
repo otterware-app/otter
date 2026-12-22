@@ -1,21 +1,28 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
 import type { RunCommand } from "./index";
 import { evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import type { Command } from "commander";
 import pc from "picocolors";
-import { z } from "zod";
-import { ApiClient, parse } from "./client";
+import { ApiClient } from "./client";
 import { getProfile, updateProfile } from "./config";
 import type { GlobalOptions } from "./output";
 import { printJson, success, table } from "./output";
 
-const folderSchema = z.looseObject({ id: z.string(), name: z.string(), slug: z.string() });
-export const folderList = z.object({
-  data: z
-    .array(folderSchema.optional().catch(undefined))
-    .transform((rows) => rows.filter((row) => row !== undefined)),
+const folderSchema = S.StructWithRest(S.Struct({ id: S.String, name: S.String, slug: S.String }), [
+  S.Record(recordKey, S.Unknown),
+]);
+const folderList = S.Struct({
+  data: readableItems(folderSchema),
 });
-const selected = z.object({ data: z.object({ folderId: z.string() }) });
+const createdFolder = S.Struct({ data: folderSchema });
+const selected = S.Struct({ data: S.Struct({ folderId: S.String }) });
+export const readFolderList = S.decodeUnknownEffect(folderList);
+const readSelected = S.decodeUnknownEffect(selected);
+const readCreatedFolder = S.decodeUnknownEffect(createdFolder);
+
 export interface Folder {
   id: string;
   name: string;
@@ -56,8 +63,7 @@ export function registerFolderCommands(program: Command, run: RunCommand): void 
       run(
         Effect.fnUntraced(function* (_options: unknown, command: Command) {
           const { profile } = yield* getProfile(globals(command).profile);
-          const { data: result } = yield* parse(
-            folderList,
+          const { data: result } = yield* readFolderList(
             yield* new ApiClient(profile).get("/api/v1/folders"),
           );
           if (globals(command).json) printJson({ data: result });
@@ -88,9 +94,8 @@ export function registerFolderCommands(program: Command, run: RunCommand): void 
         ) {
           const current = yield* getProfile(globals(command).profile);
           const client = new ApiClient(current.profile);
-          const me = yield* parse(selected, yield* client.get("/api/v1/me"));
-          const { data: folder } = yield* parse(
-            z.object({ data: folderSchema }),
+          const me = yield* readSelected(yield* client.get("/api/v1/me"));
+          const { data: folder } = yield* readCreatedFolder(
             yield* client.post("/api/v1/folders", {
               name,
               kind: options.shared ? "shared" : "folder",
@@ -113,14 +118,13 @@ export function registerFolderCommands(program: Command, run: RunCommand): void 
       run(
         Effect.fnUntraced(function* (reference: string, _options: unknown, command: Command) {
           const current = yield* getProfile(globals(command).profile);
-          const { data: folders } = yield* parse(
-            folderList,
+          const { data: folders } = yield* readFolderList(
             yield* new ApiClient(current.profile).get("/api/v1/folders"),
           );
           const folder = yield* evaluate(() => resolveFolderReference(folders, reference));
           const folderId = folder.id;
           const client = new ApiClient({ ...current.profile, folderId });
-          const me = yield* parse(selected, yield* client.get("/api/v1/me"));
+          const me = yield* readSelected(yield* client.get("/api/v1/me"));
           if (me.data.folderId !== folderId) {
             return yield* Effect.fail(
               new Error("The selected folder was not accepted by the server."),

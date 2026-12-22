@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "../effects.ts";
 import * as Effect from "effect/Effect";
 import { broadcast } from "../events.ts";
@@ -13,6 +14,11 @@ import type { MailAccount } from "@otter/contracts/mail-model";
 const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
 const FETCH_TIMEOUT_MS = 10_000;
 
+const field = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const readProfile = S.decodeUnknownOption(S.Struct({ name: field, picture: field }));
+
 const googleProfile = Effect.fnUntraced(function* (
   account: MailAccount,
   assertActive: () => void,
@@ -26,8 +32,7 @@ const googleProfile = Effect.fnUntraced(function* (
     );
     if (!response.ok) return {};
     const value: unknown = yield* attempt(() => response.json());
-    const field = z.string().optional().catch(undefined);
-    return z.object({ name: field, picture: field }).safeParse(value).data ?? {};
+    return Option.getOrUndefined(readProfile(value)) ?? {};
   }).pipe(Effect.scoped, Effect.timeout(FETCH_TIMEOUT_MS));
 });
 

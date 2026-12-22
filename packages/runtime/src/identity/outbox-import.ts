@@ -1,7 +1,8 @@
+import { readableItems } from "@otter/shared/schema";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "../effects.ts";
 import * as Effect from "effect/Effect";
 import { AGENT_SYNC_BATCH } from "@otter/contracts/agent-sync";
-import { z } from "zod";
 import { mutationSchema } from "./outbox.ts";
 import type { SqlDatabase } from "../platform.ts";
 import { accountDb, setState, state, transaction } from "./account-store.ts";
@@ -51,13 +52,11 @@ function restoreGroups(db: SqlDatabase) {
 
 export type ReadOutbox = (user: string) => Promise<string | null>;
 
-const installedQueue = z.object({
-  client: z.string(),
-  sent: z.number(),
-  nextId: z.number(),
-  outbox: z
-    .array(z.object({ id: z.number(), mutation: mutationSchema }).nullable().catch(null))
-    .transform((items) => items.filter((item) => item !== null)),
+const installedQueue = S.Struct({
+  client: S.String,
+  sent: S.Finite,
+  nextId: S.Finite,
+  outbox: readableItems(S.Struct({ id: S.Finite, mutation: mutationSchema })),
 });
 
 // The user can keep editing offline while the original queue is unavailable.
@@ -74,6 +73,7 @@ function reserveIds(db: SqlDatabase, through: number) {
   db.prepare(`UPDATE agent_sync_state SET value = json_set(value, '$.pending', json_extract(value, '$.pending') + ?)
     WHERE key GLOB 'secret/*' AND json_type(value, '$.pending') = 'integer'`).run(through);
 }
+const readInstalledQueue = S.decodeUnknownSync(installedQueue);
 
 export const restoreAgentOutbox = Effect.fnUntraced(function* (
   user: string,
@@ -93,7 +93,7 @@ export const restoreAgentOutbox = Effect.fnUntraced(function* (
   const raw = yield* attempt(() => read(user));
   if (!raw || !current()) return;
   const { client, sent, nextId, outbox } = yield* evaluate(() =>
-    installedQueue.parse(JSON.parse(raw)),
+    readInstalledQueue(JSON.parse(raw)),
   );
   if (!client || !Array.isArray(outbox) || !outbox.length) return;
   const newest = Math.max(outbox.at(-1)!.id, sent, nextId - 1);
@@ -124,6 +124,7 @@ export const restoreAgentOutbox = Effect.fnUntraced(function* (
     }),
   );
 });
+const readMutation = S.decodeUnknownSync(mutationSchema);
 
 // Older clients stored secret.set in the same form they sent it. Preserve the
 // mutation id and the relay's deduplication watermark on upgrade.
@@ -142,7 +143,7 @@ export const protectInstalledChanges = Effect.fnUntraced(function* (
   yield* Effect.gen(function* () {
     if (!rows.length) return;
     const queued = yield* evaluate(() =>
-      rows.map((row) => mutationSchema.parse(JSON.parse(String(row.mutation)))),
+      rows.map((row) => readMutation(JSON.parse(String(row.mutation)))),
     );
     const stored = yield* protectChanges(queued, current);
     if (!current()) return;

@@ -1,12 +1,18 @@
+import * as S from "effect/Schema";
 import { useCallback, useEffect, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { authClient } from "#/lib/auth-client";
 import { api } from "#/lib/api";
 import {
+  folderListResponseSchema,
   sharedWithMeResponseSchema,
   type Folder as FolderRecord,
   type SharedItem,
 } from "@otter/contracts/drive";
+
+const readFolders = S.decodeUnknownSync(folderListResponseSchema);
+const readSharedWithMeResponse = S.decodeUnknownSync(sharedWithMeResponseSchema);
+
 export type Folder = FolderRecord;
 export const FOLDERS_CHANGED_EVENT = "otterdrive:folders-changed";
 export function announceFoldersChanged() {
@@ -21,7 +27,7 @@ export function useFolders() {
   const query = useQuery({
     queryKey,
     enabled: Boolean(userId),
-    queryFn: async () => (await api<{ data: Folder[] }>("/api/v1/folders")).data,
+    queryFn: async () => readFolders(await api("/api/v1/folders")).data,
     staleTime: 30_000,
   });
   const selection = useQuery({
@@ -133,8 +139,7 @@ export function useSharedWithMe() {
   const query = useQuery({
     queryKey,
     enabled: Boolean(userId),
-    queryFn: async () =>
-      sharedWithMeResponseSchema.parse(await api<unknown>("/api/v1/shared")).data,
+    queryFn: async () => readSharedWithMeResponse(await api("/api/v1/shared")).data,
     staleTime: 30_000,
   });
   useEffect(() => {

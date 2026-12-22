@@ -423,6 +423,16 @@ it.each([
   expect(replies(events)).toEqual(["Whole."]);
 });
 
+it("reports a rejected Hermes key as signed out", async () => {
+  serve({ "GET /v1/models": () => new Response(null, { status: 401 }) });
+  expect(await Effect.runPromise(hermes.checkStatus(settings))).toMatchObject({
+    installed: true,
+    auth: { status: "unauthenticated" },
+    status: "error",
+    message: "The API key was rejected (401).",
+  });
+});
+
 it("keeps a rejected authorization header out of the connection error", async () => {
   serve({
     "GET /v1/models": (_url, init) => Response.json({}, { headers: init.headers }),

@@ -1,27 +1,26 @@
-import type { z } from "zod";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { mailActivity } from "../../activity.ts";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { DraftChanged } from "../provider.ts";
 import * as answers from "./answers.ts";
-import { GmailApiError } from "./errors.ts";
+
 import { askGmail, tellGmail } from "./request.ts";
 
 type DraftId = { draftId: string; messageId: string };
 
-const isGone = (error: Error) => error instanceof GmailApiError && error.status === 404;
-
 export const getDraftVersion = (accountId: string, draftId: string) =>
-  askGmail(answers.draftVersion, accountId, `/drafts/${draftId}?format=minimal`).pipe(
+  askGmail(answers.readDraftVersion, accountId, `/drafts/${draftId}?format=minimal`).pipe(
     Effect.map(({ message }) => message?.id ?? null),
-    Effect.catchIf(isGone, () => Effect.succeed(null)),
+    Effect.catchTag("GmailApiError", (error) =>
+      error.reason._tag === "ProviderNotFound" ? Effect.succeed(null) : Effect.fail(error),
+    ),
   );
 
 /** Reads the drafts a page at a time, until `read` has what it wants or there are no more. */
 const eachPage = Effect.fnUntraced(function* <A>(
   accountId: string,
-  read: (page: z.infer<typeof answers.drafts>) => A | undefined,
+  read: (page: answers.DraftPage) => A | undefined,
 ) {
   const owner = mailActivity(accountId);
   const seen = new Set<string>();
@@ -33,8 +32,8 @@ const eachPage = Effect.fnUntraced(function* <A>(
       seen.add(pageToken);
       query.set("pageToken", pageToken);
     }
-    const page: z.infer<typeof answers.drafts> = yield* askGmail(
-      answers.drafts,
+    const page: answers.DraftPage = yield* askGmail(
+      answers.readDrafts,
       accountId,
       `/drafts?${query}`,
     );

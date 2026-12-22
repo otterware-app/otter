@@ -1,5 +1,8 @@
-import { z } from "zod";
-import { type GatewayEvent, rowSchema, ownValue, stringOf } from "./rows.ts";
+import { decodeRow, optionalString, type GatewayEvent, ownValue, stringOf } from "./rows.ts";
+import * as Option from "effect/Option";
+import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
+
 import { ownsRun, type Turn } from "./run-state.ts";
 import { compactionId, isCompaction } from "./transcript.ts";
 import type { Asks } from "./turn-asks.ts";
@@ -13,21 +16,21 @@ interface RunLifecycle {
   ended(yielded: boolean): void;
 }
 
-const rowOrigin = z
-  .object({
-    runId: z.string().optional().catch(undefined),
-    mirrorOrigin: z.unknown().optional(),
-    toolOutput: z.object({ source: z.string().optional() }).optional().catch(undefined),
-    itemId: z.unknown().optional(),
-    id: z.unknown().optional(),
-  })
-  .catch({});
-type RowOrigin = z.infer<typeof rowOrigin>;
+const rowOrigin = S.Struct({
+  runId: optionalString,
+  mirrorOrigin: S.optional(S.Unknown),
+  toolOutput: S.optional(S.Struct({ source: S.optional(S.String) })).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  itemId: S.optional(S.Unknown),
+  id: S.optional(S.Unknown),
+}).pipe(S.catchDecoding(() => Effect.succeed(Option.some({}))));
+type RowOrigin = typeof rowOrigin.Type;
 
 const COMPACTION_STREAMS = new Set<unknown>(["compaction", "otter.compaction"]);
 const PROVIDER_NOT_SET_UP = /^Auth profile ".*" is not configured for \S+\.$/;
 
-const objectOf = (value: unknown): Payload => rowSchema.safeParse(value).data ?? {};
+const objectOf = (value: unknown): Payload => Option.getOrUndefined(decodeRow(value)) ?? {};
 
 const startsRun = (event: string, payload: Payload): boolean =>
   event === "agent" && payload.stream === "lifecycle" && objectOf(payload.data).phase === "start";
@@ -44,6 +47,8 @@ function runError(errorMessage: unknown): string {
   const reason = String(errorMessage ?? "The run failed.");
   return `${PROVIDER_NOT_SET_UP.test(reason) ? "refused" : "agent_error"}: ${reason}`;
 }
+
+const decodeRowOrigin = S.decodeUnknownSync(rowOrigin);
 
 export function createTurnListener(
   turn: Turn,
@@ -71,7 +76,7 @@ export function createTurnListener(
   }
 
   function onRow(row: Payload): void {
-    const origin = rowOrigin.parse(row.__openclaw);
+    const origin = decodeRowOrigin(row.__openclaw);
     if (isCompaction(row)) return steps.endCompaction(compactionId(origin.itemId ?? origin.id));
     if (!turn.resynced || !isTurnRow(turn, origin)) return;
     run.showedActivity();

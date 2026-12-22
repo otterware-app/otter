@@ -1,5 +1,8 @@
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
 import * as Deferred from "effect/Deferred";
 import * as Schedule from "effect/Schedule";
 import type { CheckedStatus } from "@otter/contracts/agent-provider";
@@ -21,6 +24,7 @@ import {
   type AgentType,
   type ChatAttachment,
   type ChatProvider,
+  type ProviderFailure,
   type ProviderModel,
   type ProviderModelOption,
   type Skill,
@@ -35,6 +39,7 @@ import {
   contentText,
   listSessions as rawSessions,
   readError,
+  refusal,
   requireReady,
   sessionMessages,
   sessionOf,
@@ -42,7 +47,7 @@ import {
   field,
   request,
   answer,
-  sessionAnswer,
+  readSessionAnswer,
   type Ready,
 } from "./http.ts";
 import { follow, newRun, newRuns, settle, startRun, type Run } from "./runs.ts";
@@ -119,30 +124,53 @@ const REASONING_EFFORTS: [string, string][] = [
   ["xhigh", "Extra High"],
 ];
 
-const flag = z.boolean().optional().catch(undefined);
-const capabilities = z.object({ fast: flag, reasoning: flag, can_disable_reasoning: flag });
-type Capabilities = z.infer<typeof capabilities>;
-const byModel = z.record(z.string(), capabilities.catch({})).optional().catch(undefined);
-const rawModel = z.union([z.string(), z.object({ id: field, slug: field, name: field })]);
-type RawModel = z.infer<typeof rawModel>;
-const rawProvider = z.object({
+const flag = S.optional(S.Boolean).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const capabilities = S.Struct({ fast: flag, reasoning: flag, can_disable_reasoning: flag });
+type Capabilities = typeof capabilities.Type;
+const byModel = S.optional(
+  S.Record(recordKey, capabilities.pipe(S.catchDecoding(() => Effect.succeed(Option.some({}))))),
+).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined))));
+const rawModel = S.Union([S.String, S.Struct({ id: field, slug: field, name: field })]);
+type RawModel = typeof rawModel.Type;
+const rawProvider = S.Struct({
   slug: field,
   name: field,
   authenticated: flag,
-  models: z.array(rawModel.catch("")).optional().catch(undefined),
+  models: S.optional(
+    S.Array(rawModel.pipe(S.catchDecoding(() => Effect.succeed(Option.some(""))))),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   capabilities: byModel,
 });
-type RawProvider = z.infer<typeof rawProvider>;
-const modelOptions = z.object({
+type RawProvider = typeof rawProvider.Type;
+const modelOptions = S.Struct({
   model: field,
   provider: field,
-  providers: z.array(rawProvider.catch({})).nullish(),
+  providers: S.optional(
+    S.NullOr(S.Array(rawProvider.pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))))),
+  ),
   capabilities: byModel,
 });
-type RawModelOptions = z.infer<typeof modelOptions>;
-const modelsSchema = z.object({ data: z.array(z.object({ id: field }).catch({})).nullish() });
-const skillList = z.array(z.object({ name: field, description: field, category: field }).catch({}));
-const skillsSchema = z.union([skillList, z.object({ data: skillList.nullish() })]);
+const readModelOptions = S.decodeUnknownEffect(modelOptions);
+type RawModelOptions = typeof modelOptions.Type;
+const modelsSchema = S.Struct({
+  data: S.optional(
+    S.NullOr(
+      S.Array(S.Struct({ id: field }).pipe(S.catchDecoding(() => Effect.succeed(Option.some({}))))),
+    ),
+  ),
+});
+const readModelsSchema = S.decodeUnknownEffect(modelsSchema);
+const skillList = S.mutable(
+  S.Array(
+    S.Struct({ name: field, description: field, category: field }).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some({}))),
+    ),
+  ),
+);
+const skillsSchema = S.Union([skillList, S.Struct({ data: S.optional(S.NullOr(skillList)) })]);
+const readSkillsSchema = S.decodeUnknownEffect(skillsSchema);
 
 function hermesModelOptions(caps: Capabilities | undefined): ProviderModelOption[] {
   const options: ProviderModelOption[] = [];
@@ -185,7 +213,7 @@ const fetchHermesCatalog = Effect.fnUntraced(
       headers: authHeaders(key),
     });
     if (!response.ok) return [];
-    const catalog = yield* answer(response, modelOptions);
+    const catalog = yield* answer(response, readModelOptions);
     return (catalog.providers ?? []).flatMap((provider) => providerModels(provider, catalog));
   },
   Effect.timeout(PROBE_TIMEOUT_MS),
@@ -246,13 +274,14 @@ export const fetchHermesModels = Effect.fnUntraced(function* (baseUrl: string, k
   const response = yield* request(`${baseUrl}/models`, {
     headers: authHeaders(key),
   });
-  if (response.status === 401)
-    return yield* Effect.fail(new Error("The API key was rejected (401)."));
   if (!response.ok)
-    return yield* Effect.fail(
-      new Error(`The server answered ${response.status}. Is that the API server URL?`),
+    return yield* refusal(
+      response,
+      response.status === 401
+        ? "The API key was rejected (401)."
+        : `The server answered ${response.status}. Is that the API server URL?`,
     );
-  const data = yield* answer(response, modelsSchema);
+  const data = yield* answer(response, readModelsSchema);
   return (data.data ?? []).map((m) => m.id ?? "").filter(Boolean);
 }, Effect.timeout(PROBE_TIMEOUT_MS));
 
@@ -263,8 +292,8 @@ const createSession = Effect.fnUntraced(function* (ready: Ready) {
     headers: authHeaders(ready.key, true),
     body: JSON.stringify({ source: "api_server" }),
   });
-  if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
-  const body = yield* answer(response, sessionAnswer);
+  if (!response.ok) return yield* refusal(response, yield* readError(response));
+  const body = yield* answer(response, readSessionAnswer);
   const id = toSession(body.session ?? {}).id;
   if (!id) return yield* Effect.fail(new Error("The server returned no session id."));
   return id;
@@ -288,7 +317,7 @@ const patchSession = Effect.fnUntraced(function* (
     headers: authHeaders(ready.key, true),
     body: JSON.stringify(patch),
   });
-  if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
+  if (!response.ok) return yield* refusal(response, yield* readError(response));
 }, Effect.timeout(PROBE_TIMEOUT_MS));
 
 /**
@@ -358,7 +387,10 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
             message: "Add the API server URL and key to connect.",
           };
         }
-        return yield* Effect.gen(function* (): Effect.fn.Return<CheckedStatus, Error> {
+        return yield* Effect.gen(function* (): Effect.fn.Return<
+          CheckedStatus,
+          Error | ProviderFailure
+        > {
           const ready = {
             baseUrl: settings.baseUrl,
             root: apiRoot(settings.baseUrl),
@@ -396,18 +428,25 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
             }`,
           };
         }).pipe(
-          Effect.orElseSucceed(({ message }): CheckedStatus => {
-            const rejected = message.includes("401");
-            return {
-              ...base,
-              installed: rejected,
-              status: "error",
-              auth: { status: rejected ? "unauthenticated" : "unknown" },
-              message: rejected
-                ? message
-                : `Can't reach Hermes. Are you on Tailscale? (${message})`,
-            };
-          }),
+          Effect.catchTag(
+            "ProviderSignedOut",
+            ({ message }) =>
+              Effect.succeed<CheckedStatus>({
+                ...base,
+                installed: true,
+                status: "error",
+                auth: { status: "unauthenticated" },
+                message,
+              }),
+            ({ message }) =>
+              Effect.succeed<CheckedStatus>({
+                ...base,
+                installed: false,
+                status: "error",
+                auth: { status: "unknown" },
+                message: `Can't reach Hermes. Are you on Tailscale? (${message})`,
+              }),
+          ),
         );
       });
     },
@@ -602,7 +641,7 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
           },
         );
         if (!response.ok && response.status !== 409)
-          return yield* Effect.fail(new Error(yield* readError(response)));
+          return yield* refusal(response, yield* readError(response));
         if (runs.pendingApprovals.get(approvalId) !== pending) return;
         runs.pendingApprovals.delete(approvalId);
         emit({ requestId, type: "approvalResolved", approvalId, expired: response.status === 409 });
@@ -647,14 +686,11 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
             Effect.timeout(1200),
             Effect.orElseSucceed(() => null),
           );
-          if (response?.status === 409) return undefined;
+          if (response?.status === 409) return yield* new SteerNotReady();
           return response?.ok ?? false;
         }).pipe(
-          Effect.repeat({
-            while: (result) => result === undefined,
-            times: 2,
-            schedule: Schedule.spaced(300),
-          }),
+          Effect.retry({ times: 2, schedule: Schedule.spaced(300) }),
+          Effect.catchTag("SteerNotReady", () => Effect.succeed(false)),
         );
         return (yield* Effect.raceFirst(steer, Deferred.await(closed))) ?? false;
       });
@@ -675,7 +711,7 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
             headers: authHeaders(ready.key),
           });
           if (!response.ok) return skillsCache?.data ?? [];
-          const body = yield* answer(response, skillsSchema);
+          const body = yield* answer(response, readSkillsSchema);
           const raw = Array.isArray(body) ? body : (body.data ?? []);
           const skills = raw.map((s) => ({
             name: String(s.name ?? ""),
@@ -735,7 +771,7 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
           },
         );
         if (!response.ok && response.status !== 404)
-          return yield* Effect.fail(new Error(yield* readError(response)));
+          return yield* refusal(response, yield* readError(response));
       });
     },
 
@@ -749,6 +785,8 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
     },
   };
 }
+
+class SteerNotReady extends Data.TaggedError("SteerNotReady") {}
 
 export const hermesAgent = {
   kind: "hermes",

@@ -1,3 +1,5 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
@@ -28,12 +30,20 @@ const {
 
 const SECRETS = ["SECRET", "hunter2", "frag", "/cart", "/private/path", "10.0.0.5", "intranet"];
 
+const readReport = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      events: S.Array(S.Record(recordKey, S.Unknown)),
+      challenges: S.Array(S.Record(recordKey, S.Unknown)),
+      identity: S.Struct({
+        checks: S.Record(recordKey, S.Unknown),
+        productTokens: S.Array(S.String),
+      }),
+    }),
+  ),
+);
 const report = (options?: Parameters<typeof diagnosticsReport>[0]) =>
-  JSON.parse(diagnosticsReport(options)) as {
-    events: Record<string, unknown>[];
-    challenges: Record<string, unknown>[];
-    identity: { checks: Record<string, unknown>; productTokens: string[] };
-  };
+  readReport(diagnosticsReport(options));
 
 const everythingLogged = () =>
   JSON.stringify([

@@ -5,10 +5,13 @@
 
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
 import type { Actor, Workspace, WorkspaceKind, WorkspaceRole } from "@otter/contracts/accounting";
 import type { StoredBankApplication } from "@otter/ledger";
 
+const readConsent = S.decodeUnknownOption(S.Record(recordKey, S.Unknown));
 export const MAX_WORKSPACES = 20;
 /** How long a session answers before the app asks the relay again: how long a signed-out Otter session still reaches Accounting. */
 export const SESSION_MS = 60 * 60_000;
@@ -192,8 +195,8 @@ export const takeConsent = Effect.fnUntraced(function* (db: D1Database, state: s
     row && {
       workspaceId: row.workspace_id,
       actor: { id: row.user_id, name: row.user_name },
-      request: yield* evaluate(() =>
-        z.record(z.string(), z.unknown()).catch({}).parse(JSON.parse(row.request)),
+      request: yield* evaluate(
+        () => Option.getOrUndefined(readConsent(JSON.parse(row.request))) ?? {},
       ),
     }
   );

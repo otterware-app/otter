@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { getOtterUser, platform } from "@otter/core/extension-kit";
 import type { DrivePreview } from "../shared/operations.ts";
-import { keptArtifacts } from "./answers.ts";
+import { readKeptArtifacts } from "./answers.ts";
 import * as local from "./local.ts";
 import { cacheFor, current } from "./cache.ts";
 import { documentKind, keeps, kept, preview } from "./preview.ts";
@@ -33,7 +33,7 @@ export const prefetch = Effect.fn("Drive.prefetch")(function* (folderId: string)
       if (!current(cache)) return;
       const documents =
         cache.lastListed.get(folderId) ??
-        (yield* local.savedList(keptArtifacts, user, `artifacts\n${folderId}`))?.data ??
+        (yield* local.savedList(readKeptArtifacts, user, `artifacts\n${folderId}`))?.data ??
         [];
       let budget = PREFETCH_ALL;
       for (const a of documents.slice(0, PREFETCH)) {

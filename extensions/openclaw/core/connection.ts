@@ -1,5 +1,7 @@
-import { eventSchema, type GatewayEvent } from "./rows.ts";
-import { z } from "zod";
+import { rowSchema, decodeEvent, strings, type GatewayEvent } from "./rows.ts";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+
 import * as Semaphore from "effect/Semaphore";
 
 import * as Scope from "effect/Scope";
@@ -29,7 +31,7 @@ import {
   GatewayRefused,
   NotConfigured,
   read,
-  failureDetails,
+  decodeFailureDetails,
   type Gateway,
   type Credentials,
   CONNECT_TIMEOUT_MS,
@@ -41,25 +43,25 @@ import {
   OTTER_OWNER,
 } from "./gateway.ts";
 
-const helloSchema = z
-  .object({
-    auth: z
-      .object({ scopes: z.array(z.string()).catch([]) })
-      .optional()
-      .catch(undefined),
-    features: z
-      .object({
-        methods: z.array(z.string()).catch([]),
-        capabilities: z.array(z.string()).catch([]),
-      })
-      .optional()
-      .catch(undefined),
-    policy: z
-      .object({ tickIntervalMs: z.number().positive().catch(30000) })
-      .optional()
-      .catch(undefined),
-  })
-  .catch({});
+const helloSchema = S.Struct({
+  auth: S.optional(S.Struct({ scopes: strings })).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  features: S.optional(
+    S.Struct({
+      methods: strings,
+      capabilities: strings,
+    }),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  policy: S.optional(
+    S.Struct({
+      tickIntervalMs: S.Finite.check(S.isGreaterThan(0)).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(30_000))),
+        S.withDecodingDefaultType(Effect.succeed(30_000)),
+      ),
+    }),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+}).pipe(S.catchDecoding(() => Effect.succeed(Option.some({}))));
 type Events = {
   listeners: ReadonlySet<(event: GatewayEvent) => void>;
   closeListeners: ReadonlySet<(client: Gateway["client"]) => void>;
@@ -74,6 +76,36 @@ type Connection = {
   stop: () => void;
 };
 
+const decodeDeviceToken = S.decodeUnknownEffect(
+  S.StructWithRest(S.Struct({ token: S.String, scopes: strings }), [rowSchema]),
+);
+
+const decodeDeviceKey = S.decodeUnknownEffect(
+  S.StructWithRest(
+    S.Struct({
+      kty: S.String,
+      crv: S.String,
+      d: S.String,
+      x: S.String,
+      ext: S.optional(S.Boolean),
+      key_ops: S.optional(S.mutable(S.Array(S.String))),
+    }),
+    [rowSchema],
+  ),
+);
+
+const decodeHello = S.decodeUnknownSync(helloSchema);
+
+const readPairRequest = read(S.Struct({ requestId: S.String }));
+
+const readPairStatus = read(
+  S.Struct({
+    status: S.String,
+    deviceToken: S.optional(S.String),
+    scopes: strings,
+  }),
+);
+
 export function createConnection(
   { secrets, recheck }: AgentContext,
   activity: AgentActivity,
@@ -81,29 +113,19 @@ export function createConnection(
 ) {
   let identity: GatewayBrowserDeviceIdentity | undefined;
   const deviceLock = Semaphore.makeUnsafe(1);
-  const saved = <A>(name: string, schema: z.ZodType<A>) =>
+  const saved = <A>(name: string, decode: (value: unknown) => Effect.Effect<A, S.SchemaError>) =>
     Effect.suspend(() => secrets.get(name)).pipe(
-      Effect.flatMap((raw) => evaluate(() => schema.parse(JSON.parse(raw || "null")))),
+      Effect.flatMap((raw) => evaluate((): unknown => JSON.parse(raw || "null"))),
+      Effect.flatMap(decode),
       Effect.catch(() => Effect.succeed(null)),
     );
-  const deviceToken = saved(
-    "device-token",
-    z.looseObject({ token: z.string(), scopes: z.array(z.string()).catch([]) }),
-  );
-  const deviceKey = z.looseObject({
-    kty: z.string(),
-    crv: z.string(),
-    d: z.string(),
-    x: z.string(),
-    ext: z.boolean().optional(),
-    key_ops: z.array(z.string()).optional(),
-  });
+  const deviceToken = saved("device-token", decodeDeviceToken);
   const deviceIdentity = Effect.gen(function* (): Effect.fn.Return<
     GatewayBrowserDeviceIdentity,
     Error
   > {
     if (identity) return identity;
-    let jwk: JsonWebKey | null = yield* saved("device-key", deviceKey);
+    let jwk: JsonWebKey | null = yield* saved("device-key", decodeDeviceKey);
     if (!jwk) {
       const pair = yield* attempt(() =>
         crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]),
@@ -320,7 +342,7 @@ export function createConnection(
           onHello: (hello) => {
             if (stopped) return;
             pairingRequest = null;
-            const parsed = helloSchema.parse(hello);
+            const parsed = decodeHello(hello);
             scopes = parsed.auth?.scopes ?? [];
             methods = parsed.features?.methods ?? [];
             capabilities = parsed.features?.capabilities ?? [];
@@ -343,7 +365,7 @@ export function createConnection(
           },
           onConnectFailure: (error) => {
             if (stopped) return { closeCode: 1000, closeReason: "disconnected", stop: true, error };
-            const details = failureDetails.safeParse(error).data?.details;
+            const details = Option.getOrUndefined(decodeFailureDetails(error))?.details;
             pairingRequest =
               details?.code === "PAIRING_REQUIRED" ? (details.requestId ?? null) : null;
             settle(error);
@@ -361,8 +383,9 @@ export function createConnection(
           onClose: dropped,
           onEvent: (event) => {
             if (stopped) return;
-            const parsed = eventSchema.safeParse(event);
-            if (parsed.success) for (const listener of events.listeners) listener(parsed.data);
+            const parsed = decodeEvent(event);
+            if (Option.isSome(parsed))
+              for (const listener of events.listeners) listener(parsed.value);
           },
           handshake: { mode: "require-challenge", timeoutMs: CONNECT_TIMEOUT_MS },
           requestTimeoutMs: REQUEST_TIMEOUT_MS,
@@ -446,7 +469,7 @@ export function createConnection(
     if (holdsAll(g.scopes)) return;
     const { requestId } = yield* g.client
       .request("device.scopes.requestUpgrade", { scopes: [...new Set([...g.scopes, ...SCOPES])] })
-      .pipe(read(z.object({ requestId: z.string() })));
+      .pipe(readPairRequest);
     if (current?.client !== g.client) return yield* Effect.fail(new Error("detached"));
     fullAccessRequest = requestId;
     fullAccessChanged = changed;
@@ -467,15 +490,7 @@ export function createConnection(
       Effect.gen(function* (): Effect.fn.Return<void, Error | GatewayRefused> {
         const result = yield* client
           .request("device.scopes.waitUpgrade", { requestId }, { timeoutMs: null })
-          .pipe(
-            read(
-              z.object({
-                status: z.string(),
-                deviceToken: z.string().optional(),
-                scopes: z.array(z.string()).catch([]),
-              }),
-            ),
-          );
+          .pipe(readPairStatus);
         if (current?.client !== client || fullAccessRequest !== requestId) return;
         done();
         if (result.status !== "approved" || !result.deviceToken) return;

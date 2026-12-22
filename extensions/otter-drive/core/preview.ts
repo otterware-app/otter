@@ -137,7 +137,7 @@ function listedPage({ auth, id }: OpenDocument, version: VersionFile): answers.P
 const askForPage = ({ auth, folder, id }: OpenDocument, version?: number) =>
   Effect.map(
     ask(
-      answers.page,
+      answers.readPage,
       `${API}/artifacts/${ref(id)}/preview${version ? `?version=${version}` : ""}`,
       { auth, folder },
     ),
@@ -184,7 +184,7 @@ async function drawContent(
  * a folder it hasn't seen is left to Drive.
  */
 const refusedHere = Effect.fnUntraced(function* (user: string, folderId: string | undefined) {
-  const list = (yield* local.savedList(answers.keptFolders, user, "folders"))?.data ?? [];
+  const list = (yield* local.savedList(answers.readKeptFolders, user, "folders"))?.data ?? [];
   if (folderId && !list.some((f) => f.id === folderId)) return true;
   return refusal(list, { hidden: yield* readHidden }, folderId) !== null;
 });

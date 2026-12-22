@@ -1,7 +1,10 @@
+import * as G from "effect/SchemaGetter";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import * as Result from "effect/Result";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { backendCache } from "@otter/runtime/cache";
 // A delta removal can mean a move: look up the immutable message id before deleting its cached copy.
 
@@ -21,14 +24,8 @@ import {
   type Folder,
   type Mailbox,
 } from "./folders.ts";
-import {
-  askGraph,
-  GraphError,
-  askGraphAll,
-  isAccessDenied,
-  type Page,
-} from "@otter/runtime/connections/graph";
-import { message, withId } from "./answers.ts";
+import { askGraph, askGraphAll, isAccessDenied, type Page } from "@otter/runtime/connections/graph";
+import { maybe, message, withId } from "./answers.ts";
 import {
   findApiMessages,
   getApiMessages,
@@ -55,37 +52,43 @@ const writeSummaries = Effect.fnUntraced(function* (
   }
 });
 
-const deltaPage = z.object({
-  value: z
-    .array(message)
-    .nullish()
-    .transform((items) => items ?? []),
-  "@odata.nextLink": z
-    .string()
-    .nullish()
-    .transform((link) => link ?? undefined),
-  "@odata.deltaLink": z
-    .string()
-    .nullish()
-    .transform((link) => link ?? undefined),
+const deltaPage = S.Struct({
+  value: S.Union([
+    S.mutable(S.Array(message)),
+    S.Null.pipe(
+      S.decodeTo(S.mutable(S.Array(S.Never)), {
+        decode: G.transform((): never[] => []),
+        encode: G.transform(() => null),
+      }),
+    ),
+  ]).pipe(S.withDecodingDefaultType(Effect.sync(() => []))),
+  "@odata.nextLink": maybe(S.String),
+  "@odata.deltaLink": maybe(S.String),
 });
-const folderDelta = z.looseObject({
-  link: z.string(),
-  done: z.boolean(),
-  draftDates: z.boolean().optional(),
-  label: z.string().nullish(),
-  unlisted: z.array(z.string()).optional(),
-});
-const deltaState = z.record(z.string(), z.unknown());
-type FolderDelta = z.infer<typeof folderDelta>;
-type DeltaState = z.infer<typeof deltaState>;
+const folderDelta = S.StructWithRest(
+  S.Struct({
+    link: S.String,
+    done: S.Boolean,
+    draftDates: S.optional(S.Boolean),
+    label: S.optional(S.NullOr(S.String)),
+    unlisted: S.optional(S.mutable(S.Array(S.String))),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const readFolderDelta = S.decodeUnknownOption(folderDelta);
+
+const deltaState = S.Record(recordKey, S.Unknown);
+const decodeDeltaState = S.decodeUnknownSync(deltaState);
+
+type FolderDelta = typeof folderDelta.Type;
+type DeltaState = Record<string, unknown>;
 
 const deltaKey = (accountId: string) => `outlookDelta:${accountId}`;
 const peekedKey = (accountId: string) => `outlookPeeked:${accountId}`;
 
 function readDelta(accountId: string): DeltaState {
   try {
-    return deltaState.parse(JSON.parse(store.getKv(deltaKey(accountId)) || "{}"));
+    return decodeDeltaState(JSON.parse(store.getKv(deltaKey(accountId)) || "{}"));
   } catch {
     return {};
   }
@@ -96,7 +99,7 @@ function writeDelta(accountId: string, state: DeltaState): void {
 }
 
 const deltaFor = (state: DeltaState, folderId: string) =>
-  folderDelta.safeParse(state[folderId]).data;
+  Option.getOrUndefined(readFolderDelta(state[folderId]));
 
 function setFolderDelta(accountId: string, folderId: string, delta: FolderDelta): void {
   const state = readDelta(accountId);
@@ -329,27 +332,32 @@ const followDelta = Effect.fnUntraced(function* (
   let next: string | undefined = link;
   let deltaLink = link;
   while (next) {
-    const result: Result.Result<Page<ApiMessage>, Error> = yield* Effect.result(
+    const result: Result.Result<Page<ApiMessage> | null, Error> = yield* Effect.result(
       askGraph(deltaPage, accountId, next, {
         prefer: [`odata.maxpagesize=${PAGE_SIZE}`],
-      }),
+      }).pipe(
+        Effect.catchTag("GraphError", (error) =>
+          error.status === 410 || /syncState|resync/i.test(error.code)
+            ? Effect.succeed(null)
+            : Effect.fail(error),
+        ),
+      ),
     );
     yield* evaluate(ctx.assertActive);
     if (Result.isFailure(result)) {
-      const err = result.failure;
-      if (err instanceof GraphError && (err.status === 410 || /syncState|resync/i.test(err.code))) {
-        logger.info("outlook-sync", `delta expired for a folder of ${accountId}; listing it again`);
-        setFolderDelta(accountId, folder.id, {
-          link: firstDelta(folder.id),
-          done: false,
-          draftDates: folder.labelId === "DRAFT" || undefined,
-          label: folder.labelId,
-          unlisted: folder.labelId ? store.getMessageIdsForLabel(accountId, folder.labelId) : [],
-        });
-        return { added: [], changed: false };
-      }
-      if (refuse(accountId, folder, mailbox, err)) return { added: [], changed: false };
-      return yield* Effect.fail(err);
+      if (refuse(accountId, folder, mailbox, result.failure)) return { added: [], changed: false };
+      return yield* Effect.fail(result.failure);
+    }
+    if (!result.success) {
+      logger.info("outlook-sync", `delta expired for a folder of ${accountId}; listing it again`);
+      setFolderDelta(accountId, folder.id, {
+        link: firstDelta(folder.id),
+        done: false,
+        draftDates: folder.labelId === "DRAFT" || undefined,
+        label: folder.labelId,
+        unlisted: folder.labelId ? store.getMessageIdsForLabel(accountId, folder.labelId) : [],
+      });
+      return { added: [], changed: false };
     }
     const page: Page<ApiMessage> = result.success;
     for (const message of page.value ?? []) {

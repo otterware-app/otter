@@ -50,7 +50,7 @@ export function DeleteDocumentDialogHost({
     if (!request || confirmation !== request.artifact.slug) return;
     setError(null);
     try {
-      await api<void>(`/api/v1/artifacts/${encodeURIComponent(request.artifact.id)}/permanent`, {
+      await api(`/api/v1/artifacts/${encodeURIComponent(request.artifact.id)}/permanent`, {
         method: "DELETE",
         folderId: request.folderId,
       });

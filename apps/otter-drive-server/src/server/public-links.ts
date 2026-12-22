@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import {
@@ -13,6 +14,9 @@ import type { FolderRow } from "./folders";
 import { HttpError, json } from "./http";
 import { folderChain } from "./sharing";
 import type { Env } from "./types";
+
+const readLinkPreviewResponse = S.decodeUnknownSync(linkPreviewResponseSchema, { errors: "all" });
+const readSharedLinkResponse = S.decodeUnknownSync(sharedLinkResponseSchema, { errors: "all" });
 
 /**
  * "Anyone with the link", without signing in: whoever holds a link views
@@ -153,7 +157,7 @@ const describeLink = Effect.fnUntraced(function* (request: Request, env: Env, li
     const document = yield* linkDocument(env, link, link.artifact_id);
     return json(
       yield* evaluate(() =>
-        sharedLinkResponseSchema.parse({
+        readSharedLinkResponse({
           data: {
             type: "artifact",
             name: document.title,
@@ -171,7 +175,7 @@ const describeLink = Effect.fnUntraced(function* (request: Request, env: Env, li
   );
   return json(
     yield* evaluate(() =>
-      sharedLinkResponseSchema.parse({
+      readSharedLinkResponse({
         data: {
           type: "folder",
           name: folder.path[0]!.name,
@@ -206,7 +210,7 @@ const previewDocument = Effect.fnUntraced(function* (env: Env, link: LinkRow, id
   });
   return json(
     yield* evaluate(() =>
-      linkPreviewResponseSchema.parse({
+      readLinkPreviewResponse({
         data: {
           document: mapDocument(document),
           url: new URL(`/raw/session/${token}`, env.CONTENT_URL).toString(),

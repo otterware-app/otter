@@ -1,4 +1,6 @@
-import { z } from "zod";
+import * as SchemaIssue from "effect/SchemaIssue";
+import * as G from "effect/SchemaGetter";
+import * as S from "effect/Schema";
 import {
   MAX_RELEASE_CHARS,
   compareVersions,
@@ -20,11 +22,14 @@ import {
 export { packageId };
 export { RESERVED_PUBLISHERS } from "./manifest.ts";
 
+const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1();
 // Other schema errors can contain arbitrary input from the file.
 export function extensionApiError(error: unknown) {
-  if (!(error instanceof z.ZodError)) return;
-  return error.issues.find(
-    (issue) => issue.code === "invalid_value" && issue.path.at(-1) === "apiVersion",
+  if (!S.isSchemaError(error)) return;
+  return formatIssues(error.issue).issues.find(
+    (issue) =>
+      issue.path?.at(-1) === "apiVersion" &&
+      issue.message.startsWith("Expected Otter extension API "),
   )?.message;
 }
 
@@ -45,38 +50,41 @@ export function validGrants(release: ExtensionRelease, grants: ExtensionPermissi
   );
 }
 
-const uuid = z.uuid();
-const connection = z.strictObject({
+const uuid = S.String.check(
+  S.isUUID(),
+  S.makeFilter((value) => !value.includes("F") || !/^[-f]+$/i.test(value)),
+);
+const connection = S.Struct({
   id: uuid,
   name: label(CATALOG_LIMITS.name),
-  count: z.number().int().nonnegative().max(CATALOG_LIMITS.records),
+  count: S.mutableKey(S.Natural.check(S.isLessThanOrEqualTo(CATALOG_LIMITS.records))),
 });
-export const installedExtension = z.strictObject({
-  release: releaseSchema,
-  enabled: z.boolean(),
-  grants: permissionList,
-  connections: z
-    .array(connection)
-    .max(CATALOG_LIMITS.connections)
-    .refine((items) => new Set(items.map(({ id }) => id)).size === items.length),
-  previous: releaseSchema.nullable(),
+export const installedExtension = S.Struct({
+  release: S.mutableKey(releaseSchema),
+  enabled: S.mutableKey(S.Boolean),
+  grants: S.mutableKey(permissionList),
+  connections: S.mutable(S.Array(connection))
+    .check(S.isMaxLength(CATALOG_LIMITS.connections))
+    .check(S.makeFilter((items) => new Set(items.map(({ id }) => id)).size === items.length)),
+  previous: S.mutableKey(S.NullOr(releaseSchema)),
 });
 
-export const catalogSource = z.enum(["directory", "private", "developer"]);
-export const storedInstallation = installedExtension
-  .extend({
-    source: catalogSource,
-    activation: uuid,
-  })
-  .refine(
+export const catalogSource = S.Literals(["directory", "private", "developer"]);
+export const storedInstallation = S.Struct({
+  ...installedExtension.fields,
+  source: catalogSource,
+  activation: S.mutableKey(uuid),
+}).check(
+  S.makeFilter(
     ({ release, previous, grants }) =>
       validGrants(release, grants) && (!previous || previous.otter.id === release.otter.id),
-  );
-export type CatalogSource = z.infer<typeof catalogSource>;
-export type CatalogConnection = z.infer<typeof connection>;
+  ),
+);
+export type CatalogSource = typeof catalogSource.Type;
+export type CatalogConnection = typeof connection.Type;
 export type CatalogRecord = { id: string; title: string; completed: boolean; createdAt: number };
 export type CatalogMatch = { connectionId: string; record: CatalogRecord };
-export type InstalledExtension = z.infer<typeof installedExtension>;
+export type InstalledExtension = typeof installedExtension.Type;
 
 export type CatalogEntry = {
   id: string;
@@ -96,77 +104,82 @@ export type CatalogSnapshot = {
   warning?: string;
 };
 
-const json = z.string().min(1).max(MAX_RELEASE_CHARS);
+const json = S.String.check(S.isMinLength(1)).check(S.isMaxLength(MAX_RELEASE_CHARS));
 const install = { sha256: digest, grants: permissionList };
-const change = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.enum(["install", "update", "rollback"]), id: packageId, ...install }),
-  z.strictObject({ op: z.literal("import"), json, ...install }),
-  z.strictObject({ op: z.literal("enable"), id: packageId, enabled: z.boolean() }),
-  z.strictObject({ op: z.literal("grants"), id: packageId, grants: permissionList }),
-  z.strictObject({ op: z.literal("connect"), id: packageId, name: label(CATALOG_LIMITS.name) }),
-  z.strictObject({ op: z.literal("disconnect"), id: packageId, connectionId: uuid }),
-  z.strictObject({
-    op: z.literal("uninstall"),
-    id: z.union([packageId, z.string().regex(/^unreadable-\d{1,2}$/)]),
+const change = S.Union([
+  S.Struct({ op: S.Literals(["install", "update", "rollback"]), id: packageId, ...install }),
+  S.Struct({ op: S.Literal("import"), json, ...install }),
+  S.Struct({ op: S.Literal("enable"), id: packageId, enabled: S.Boolean }),
+  S.Struct({ op: S.Literal("grants"), id: packageId, grants: permissionList }),
+  S.Struct({ op: S.Literal("connect"), id: packageId, name: label(CATALOG_LIMITS.name) }),
+  S.Struct({ op: S.Literal("disconnect"), id: packageId, connectionId: uuid }),
+  S.Struct({
+    op: S.Literal("uninstall"),
+    id: S.Union([packageId, S.String.check(S.isPattern(/^unreadable-\d{1,2}$/))]),
   }),
 ]);
 
-const selection = z.strictObject({
-  accountId: z.string().min(1).max(512),
-  messageId: z.string().min(1).max(2048),
-  subject: z.string().min(1).max(2048),
+const selection = S.Struct({
+  accountId: S.String.check(S.isMinLength(1)).check(S.isMaxLength(512)),
+  messageId: S.String.check(S.isMinLength(1)).check(S.isMaxLength(2048)),
+  subject: S.String.check(S.isMinLength(1)).check(S.isMaxLength(2048)),
 });
 const destination = { id: packageId, connectionId: uuid, contributionId };
-const surface = z.enum(["command", "module"]);
+const surface = S.Literals(["command", "module"]);
 
-export const listItems = z.strictObject({
+export const listItems = S.Struct({
   connectionId: uuid,
-  query: z.string().max(CATALOG_LIMITS.query).optional(),
+  query: S.optional(S.String.check(S.isMaxLength(CATALOG_LIMITS.query))),
 });
-export const createItem = z.strictObject({
+export const createItem = S.Struct({
   connectionId: uuid,
   title: label(CATALOG_LIMITS.title),
 });
 
-const invocation = z.union([
-  listItems.extend({ ...destination, action: z.literal("list"), surface }),
-  createItem.extend({ ...destination, action: z.literal("create"), surface }),
-  z.strictObject({
+const invocation = S.Union([
+  S.Struct({ ...listItems.fields, ...destination, action: S.Literal("list"), surface }),
+  S.Struct({ ...createItem.fields, ...destination, action: S.Literal("create"), surface }),
+  S.Struct({
     ...destination,
-    surface: z.literal("module"),
-    action: z.literal("complete"),
+    surface: S.Literal("module"),
+    action: S.Literal("complete"),
     recordId: uuid,
-    completed: z.boolean(),
+    completed: S.Boolean,
   }),
-  z.strictObject({
+  S.Struct({
     ...destination,
-    surface: z.literal("message"),
-    action: z.literal("create"),
+    surface: S.Literal("message"),
+    action: S.Literal("create"),
     selection,
-    confirmed: z.literal(true),
+    confirmed: S.Literal(true),
   }),
 ]);
 
-const owner = z.string().min(1).max(128);
-const current = { owner, revision: z.number().int().nonnegative() };
+const owner = S.String.check(S.isMinLength(1)).check(S.isMaxLength(128));
+const current = { owner, revision: S.Natural };
 export const catalogRequest = {
-  list: z.strictObject({ owner }),
-  inspect: z.strictObject({ owner, json }),
-  search: z.strictObject({
+  list: S.Struct({ owner }),
+  inspect: S.Struct({ owner, json }),
+  search: S.Struct({
     ...current,
     id: packageId,
     contributionId,
-    query: z.string().max(CATALOG_LIMITS.query).trim().min(1),
+    query: S.String.check(S.isMaxLength(CATALOG_LIMITS.query)).pipe(
+      S.decodeTo(S.NonEmptyString, {
+        decode: G.transform((value) => value.trim()),
+        encode: G.passthrough(),
+      }),
+    ),
   }),
-  change: z.strictObject({ ...current, change }),
-  invoke: z.strictObject({ ...current, invocation }),
+  change: S.Struct({ ...current, change }),
+  invoke: S.Struct({ ...current, invocation }),
 };
 
-export type CatalogChange = z.infer<typeof change>;
-export type CatalogSelection = z.infer<typeof selection>;
-export type CatalogInvocation = z.infer<typeof invocation>;
+export type CatalogChange = typeof change.Type;
+export type CatalogSelection = typeof selection.Type;
+export type CatalogInvocation = typeof invocation.Type;
 export type CatalogResult = { revision: number; records: CatalogRecord[] };
-export type CatalogSearch = z.infer<typeof catalogRequest.search>;
+export type CatalogSearch = typeof catalogRequest.search.Type;
 export type CatalogRequest = { owner: string; revision: number };
 
 export interface CatalogOperations {

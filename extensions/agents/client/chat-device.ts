@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import { recordKey } from "@otter/contracts/formats";
 import { host } from "@otter/client/host";
 
 const OWNER_KEY = "gmail:chat-owner";
@@ -43,20 +45,30 @@ export function selectChatStorage(owner: string | undefined) {
   write(OWNER_KEY, owner ?? "");
 }
 
-export function readChatStorage<T>(owner: string, field: Field, fallback: T, limit = Infinity): T {
+export function readChatStorage<T>(
+  owner: string,
+  field: Field,
+  decode: (value: unknown) => T,
+  fallback: T,
+  limit = Infinity,
+): T {
   try {
     const value = read(key(owner, field));
     if (!value || value.length > limit) return fallback;
-    return (JSON.parse(value) as T) ?? fallback;
+    return decode(JSON.parse(value));
   } catch {
     return fallback;
   }
 }
 
+const readMap = S.decodeUnknownSync(S.Record(recordKey, S.Unknown));
 export function readChatMap(owner: string, field: "drafts" | "active-tabs" | "open-requests") {
-  const saved = readChatStorage<Record<string, string>>(owner, field, {});
-  if (typeof saved !== "object" || Array.isArray(saved)) return {};
-  return Object.fromEntries(Object.entries(saved).filter(([, value]) => typeof value === "string"));
+  const saved = readChatStorage(owner, field, readMap, {});
+  return Object.fromEntries(
+    Object.entries(saved).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
 }
 
 export function writeChatStorage(owner: string, field: Field, value: unknown, limit = Infinity) {

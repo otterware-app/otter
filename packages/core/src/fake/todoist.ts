@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import type { TodoistTask, TodoistReminder } from "@otter/contracts/todoist";
 import type { Platform } from "@otter/runtime/platform";
 
@@ -15,6 +16,39 @@ type State = {
   commands: string[];
   reminders?: (TodoistReminder & { item_id: string })[];
 };
+const isState = S.is(
+  S.Struct({
+    tasks: S.Array(S.Struct({ id: S.String, content: S.String })),
+    commands: S.Array(S.String),
+    reminders: S.optional(S.Array(S.Unknown)),
+  }),
+);
+const readState = S.decodeUnknownSync(
+  S.fromJsonString(S.declare((value): value is State => isState(value))),
+);
+const text = S.optional(S.String);
+const readCommands = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Array(
+      S.Struct({
+        type: S.String,
+        uuid: S.String,
+        args: S.Struct({
+          id: text,
+          content: text,
+          description: text,
+          project_id: text,
+          priority: S.optional(S.Finite),
+          due: S.optional(S.NullOr(S.Struct({ string: S.String }))),
+          section_id: S.optional(S.NullOr(S.String)),
+          responsible_uid: S.optional(S.NullOr(S.String)),
+          labels: S.optional(S.mutable(S.Array(S.String))),
+          item_id: text,
+        }),
+      }),
+    ),
+  ),
+);
 const dueDate = (string: string) => {
   const date = new Date();
   if (/tomorrow/i.test(string)) date.setDate(date.getDate() + 1);
@@ -29,7 +63,7 @@ const dueDate = (string: string) => {
 export async function fakeTodoist(files: Platform["files"]) {
   const saved = await files.read(FILE);
   const state: State = saved
-    ? JSON.parse(new TextDecoder().decode(saved))
+    ? readState(new TextDecoder().decode(saved))
     : {
         tasks: [
           {
@@ -132,23 +166,7 @@ export async function fakeTodoist(files: Platform["files"]) {
     if (url.pathname !== "/api/v1/sync" || init?.method !== "POST")
       return new Response(null, { status: 404 });
     const form = new URLSearchParams(String(init.body));
-    const commands = JSON.parse(form.get("commands") ?? "[]") as {
-      type: string;
-      uuid: string;
-      args: {
-        id?: string;
-        content?: string;
-        description?: string;
-        project_id?: string;
-        priority?: number;
-        due?: { string: string } | null;
-        section_id?: string;
-        responsible_uid?: string | null;
-        labels?: string[];
-        item_id?: string;
-        type?: string;
-      };
-    }[];
+    const commands = readCommands(form.get("commands") ?? "[]");
     const sync_status: Record<string, "ok" | { error_code: number }> = {};
     for (const command of commands) {
       if (state.commands.includes(command.uuid)) {

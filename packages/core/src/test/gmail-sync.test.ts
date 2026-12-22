@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 
@@ -13,6 +14,21 @@ vi.mock("@otter/extension-mail/core/providers/gmail/quota", async (original) => 
   takeQuota: () => Effect.void,
 }));
 
+const readDraftBody = S.decodeUnknownSync(
+  S.NullishOr(
+    S.Struct({
+      message: S.optional(S.Struct({ raw: S.optional(S.String), threadId: S.optional(S.String) })),
+    }),
+  ),
+);
+const readId = S.decodeUnknownSync(S.Struct({ id: S.String }));
+const readIds = S.decodeUnknownSync(S.Struct({ ids: S.Array(S.String) }));
+const readChange = S.decodeUnknownSync(
+  S.Struct({
+    addLabelIds: S.mutable(S.Array(S.String)),
+    removeLabelIds: S.mutable(S.Array(S.String)),
+  }),
+);
 const GMAIL = "gmail.googleapis.com";
 const account: MailAccount = { id: "me@gmail.test", email: "me@gmail.test", name: "Me" };
 
@@ -118,7 +134,7 @@ function newMessage(raw: string | undefined, labelIds: string[], threadId?: stri
 }
 
 function draftsApi(method: string, path: string, body: unknown): Response | null {
-  const message = (body as { message?: { raw?: string; threadId?: string } })?.message;
+  const message = readDraftBody(body)?.message;
   if (path === "/drafts" && method === "POST") {
     const m = newMessage(message?.raw, ["DRAFT"], message?.threadId);
     const id = `d${historyId}`;
@@ -134,7 +150,7 @@ function draftsApi(method: string, path: string, body: unknown): Response | null
     });
   }
   if (path === "/drafts/send" && method === "POST") {
-    const id = (body as { id: string }).id;
+    const id = readId(body).id;
     const old = drafts.get(id);
     if (!old) return json({ error: { message: "Not Found" } }, 404);
     drafts.delete(id);
@@ -166,7 +182,7 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
   if (url.host !== GMAIL) return json({ error: "not in this test" }, 404);
   const path = url.pathname.replace("/gmail/v1/users/me", "");
   const method = init?.method ?? "GET";
-  const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+  const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
   if (method !== "GET") posted.push(`${method} ${path}`);
   const failure = failures.findIndex((f) => f.method === method && f.path === path);
   if (failure >= 0) {
@@ -185,7 +201,7 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
   }
 
   if (path === "/messages/batchDelete" && init?.method === "POST") {
-    const { ids } = JSON.parse(String(init.body)) as { ids: string[] };
+    const { ids } = readIds(body);
     for (const id of ids) {
       deletedForever.push(id);
       mail.delete(id);
@@ -195,10 +211,7 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
 
   const modify = path.match(/^\/threads\/([^/]+)\/modify$/);
   if (modify && init?.method === "POST") {
-    const body = JSON.parse(String(init.body)) as {
-      addLabelIds: string[];
-      removeLabelIds: string[];
-    };
+    const body = readChange(JSON.parse(String(init.body)));
     modifies.push({ threadId: modify[1]!, body });
     for (const m of mail.values()) {
       if (m.threadId === modify[1]) relabel(m.id, body.addLabelIds, body.removeLabelIds);

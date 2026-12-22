@@ -1,3 +1,6 @@
+import type * as Result from "effect/Result";
+import * as G from "effect/SchemaGetter";
+import * as Option from "effect/Option";
 /**
  * Enable Banking (https://enablebanking.com/docs/api/reference/): the licensed provider the bank
  * connections go through. The server is its application: each request carries a JWT signed with
@@ -11,7 +14,7 @@ import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
 import * as Exit from "effect/Exit";
 import { attempt, evaluate } from "@otter/shared/effects";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import type { ImportLine, PendingLine } from "@otter/contracts/accounting";
 import { ConsentExpired, type BankProvider, type RemoteAccount } from "@otter/ledger";
 
@@ -27,72 +30,109 @@ export type EnableBankingConfig = {
   redirectUrl: string;
 };
 
-const text = z.string().nullish().catch(undefined);
-const amount = z.object({ currency: z.string(), amount: z.string() });
-const party = z.object({ name: text }).nullish().catch(undefined);
-const accountId = z.object({ iban: text }).nullish().catch(undefined);
-const transaction = z.object({
+const text = S.optional(S.NullOr(S.String)).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const amount = S.Struct({ currency: S.String, amount: S.String });
+const party = S.optional(S.NullOr(S.Struct({ name: text }))).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const accountId = S.optional(S.NullOr(S.Struct({ iban: text }))).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const transaction = S.Struct({
   entry_reference: text,
   transaction_amount: amount,
   creditor: party,
   creditor_account: accountId,
   debtor: party,
   debtor_account: accountId,
-  bank_transaction_code: z.object({ description: text }).nullish().catch(undefined),
-  credit_debit_indicator: z.enum(["CRDT", "DBIT"]),
+  bank_transaction_code: S.optional(S.NullOr(S.Struct({ description: text }))).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  credit_debit_indicator: S.Literals(["CRDT", "DBIT"]),
   status: text,
   booking_date: text,
   value_date: text,
   transaction_date: text,
   reference_number: text,
-  remittance_information: z.array(z.string()).nullish().catch(undefined),
-  exchange_rate: z
-    .object({ exchange_rate: text, instructed_amount: amount.nullish().catch(undefined) })
-    .nullish()
-    .catch(undefined),
+  remittance_information: S.optional(S.NullOr(S.mutable(S.Array(S.String)))).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
+  exchange_rate: S.optional(
+    S.NullOr(
+      S.Struct({
+        exchange_rate: text,
+        instructed_amount: S.optional(S.NullOr(amount)).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+        ),
+      }),
+    ),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   merchant_category_code: text,
   note: text,
 });
-type Transaction = z.infer<typeof transaction>;
-const undated = z.object({
-  status: text.refine((status) => status !== "PDNG" && status !== "HOLD"),
-  booking_date: z.null().optional(),
-  value_date: z.null().optional(),
-  transaction_date: z.null().optional(),
+type Transaction = typeof transaction.Type;
+const undated = S.Struct({
+  status: text.check(S.makeFilter((status) => status !== "PDNG" && status !== "HOLD")),
+  booking_date: S.optional(S.Null),
+  value_date: S.optional(S.Null),
+  transaction_date: S.optional(S.Null),
 });
-const transactions = z.object({
-  transactions: z.array(transaction.or(undated.transform(() => null))),
+const transactions = S.Struct({
+  transactions: S.mutable(
+    S.Array(
+      S.Union([
+        transaction,
+        undated.pipe(
+          S.decodeTo(S.Null, { decode: G.transform(() => null), encode: G.transform(() => ({})) }),
+        ),
+      ]),
+    ),
+  ),
   continuation_key: text,
 });
-const banks = z.object({
-  aspsps: z.array(
-    z.object({
-      name: z.string(),
-      logo: text,
-      maximum_consent_validity: z.number().nullish().catch(undefined),
-    }),
-  ),
-});
-const sessionAnswer = z.object({
-  session_id: z.string(),
-  access: z.object({ valid_until: z.string() }),
-  accounts: z.array(
-    z.union([
-      z.object({
-        uid: z.string().min(1),
-        identification_hash: z.string(),
-        account_id: accountId,
-        name: text,
-        product: text,
-        currency: z.string(),
-        cash_account_type: text,
+const banks = S.Struct({
+  aspsps: S.mutable(
+    S.Array(
+      S.Struct({
+        name: S.String,
+        logo: text,
+        maximum_consent_validity: S.optional(S.NullOr(S.Finite)).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+        ),
       }),
-      z.object({ uid: z.literal("").nullish() }),
-    ]),
+    ),
   ),
 });
-const refusal = z.object({ message: text, error: text });
+const sessionAnswer = S.Struct({
+  session_id: S.String,
+  access: S.Struct({ valid_until: S.String }),
+  accounts: S.mutable(
+    S.Array(
+      S.Union([
+        S.Struct({
+          uid: S.String.check(S.isMinLength(1)),
+          identification_hash: S.String,
+          account_id: accountId,
+          name: text,
+          product: text,
+          currency: S.String,
+          cash_account_type: text,
+        }),
+        S.Struct({ uid: S.optional(S.NullOr(S.Literal(""))) }),
+      ]),
+    ),
+  ),
+});
+const refusal = S.Struct({ message: text, error: text });
 
+const readRefusal = S.decodeUnknownOption(refusal);
+const readTransactions = S.decodeUnknownResult(transactions);
+const readBanks = S.decodeUnknownResult(banks);
+const readSession = S.decodeUnknownResult(sessionAnswer);
+const readUrl = S.decodeUnknownResult(S.Struct({ url: S.String }));
+const readEmpty = S.decodeUnknownResult(S.Unknown);
 const KINDS: Record<string, RemoteAccount["kind"]> = {
   CACC: "bank",
   CARD: "card",
@@ -232,7 +272,7 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
   const unavailable = () =>
     new Error("The bank connection service couldn't be reached. It'll be tried again.");
   const request = Effect.fnUntraced(function* <A>(
-    schema: z.ZodType<A>,
+    decode: (input: unknown) => Result.Result<A, S.SchemaError>,
     method: string,
     path: string,
     body?: unknown,
@@ -254,16 +294,16 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
       const read = attempt(() => response.json());
       if (response.ok) {
         const raw = yield* read;
-        const parsed = schema.safeParse(raw);
-        if (!parsed.success)
+        const parsed = decode(raw);
+        if (parsed._tag === "Failure")
           return yield* Effect.fail(
-            new Error("The bank connection failed. Try again.", { cause: parsed.error }),
+            new Error("The bank connection failed. Try again.", { cause: parsed.failure }),
           );
-        return parsed.data;
+        return parsed.success;
       }
-      const failure = refusal.safeParse(
-        yield* read.pipe(Effect.catch(() => Effect.succeed(null))),
-      ).data;
+      const failure = Option.getOrUndefined(
+        readRefusal(yield* read.pipe(Effect.catch(() => Effect.succeed(null)))),
+      );
       if (failure?.error && ENDED.has(failure.error))
         return yield* new ConsentExpired({
           message: "Your bank's permission has ended. Connect it again.",
@@ -285,7 +325,7 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
   const aspsps = Effect.runSync(
     Cache.makeWith(
       (country: string) =>
-        request(banks, "GET", `/aspsps?country=${country}`).pipe(Effect.map((r) => r.aspsps)),
+        request(readBanks, "GET", `/aspsps?country=${country}`).pipe(Effect.map((r) => r.aspsps)),
       {
         capacity: 26 * 26,
         timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
@@ -315,7 +355,7 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
       const until = longest
         ? Math.min(validUntil.getTime(), Date.now() + longest * 1000)
         : validUntil.getTime();
-      const { url } = yield* request(z.object({ url: z.string() }), "POST", "/auth", {
+      const { url } = yield* request(readUrl, "POST", "/auth", {
         access: { valid_until: new Date(until - 60_000).toISOString() },
         aspsp: bank,
         state,
@@ -326,7 +366,7 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
     }),
 
     finishConsent: Effect.fnUntraced(function* (code: string) {
-      const session = yield* request(sessionAnswer, "POST", "/sessions", { code });
+      const session = yield* request(readSession, "POST", "/sessions", { code });
       return {
         session: session.session_id,
         validUntil: Date.parse(session.access.valid_until),
@@ -361,8 +401,8 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
         // The first time, as far back as the bank gives.
         if (first) query.set("strategy", "longest");
         if (next) query.set("continuation_key", next);
-        const answer: z.infer<typeof transactions> = yield* request(
-          transactions,
+        const answer: typeof transactions.Type = yield* request(
+          readTransactions,
           "GET",
           `/accounts/${encodeURIComponent(account)}/transactions?${query}`,
         );
@@ -389,7 +429,7 @@ export function enableBanking(config: EnableBankingConfig): BankProvider {
     }),
 
     endConsent: Effect.fnUntraced(function* (session: string) {
-      yield* request(z.unknown(), "DELETE", `/sessions/${encodeURIComponent(session)}`);
+      yield* request(readEmpty, "DELETE", `/sessions/${encodeURIComponent(session)}`);
     }),
   };
 }

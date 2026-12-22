@@ -1,4 +1,12 @@
-import { z } from "zod";
+import {
+  ProviderOffline,
+  ProviderTimedOut,
+  ProviderRateLimited,
+  ProviderSignedOut,
+  providerRefusal,
+  type ProviderFailure,
+} from "@otter/runtime/connections/provider-failure";
+import * as S from "effect/Schema";
 import {
   GMAIL_ACCESS_MISSING_MESSAGE,
   GOOGLE_UNAVAILABLE_MESSAGE,
@@ -31,28 +39,40 @@ export function isSyncPreconditionFailure(path: string, status: number, body: st
   );
 }
 
-const refusal = z.object({ error: z.object({ message: z.string().nullish() }).nullish() });
+const refusal = S.Struct({
+  error: S.optional(S.NullOr(S.Struct({ message: S.optional(S.NullOr(S.String)) }))),
+});
+const decodeRefusal = S.decodeUnknownSync(refusal);
 
 export function gmailErrorMessage(body: string): string {
   try {
-    return refusal.parse(JSON.parse(body)).error?.message?.trim() ?? "";
+    return decodeRefusal(JSON.parse(body)).error?.message?.trim() ?? "";
   } catch {
     return body.trim().slice(0, 200);
   }
 }
 
 export class GmailApiError extends Error {
+  readonly _tag = "GmailApiError";
+  readonly reason: ProviderFailure;
   constructor(
     readonly status: number,
     statusText: string,
     readonly body: string,
     readonly retryAfterMs = 0,
+    deadline: number | null = null,
   ) {
     const reason = isRateLimited(status, body)
       ? "Gmail is limiting requests for this account right now. Try again in a minute."
       : gmailErrorMessage(body);
     super(`Gmail API error: ${status} ${statusText}${reason ? `: ${reason}` : ""}`);
     this.name = "GmailApiError";
+    const fields = { message: this.message, status };
+    this.reason = isRateLimited(status, body)
+      ? new ProviderRateLimited({ ...fields, retryAt: deadline })
+      : isScopeMissing(status, body)
+        ? new ProviderSignedOut(fields)
+        : providerRefusal(status, this.message, deadline);
   }
 
   get missingScope(): boolean {
@@ -60,7 +80,7 @@ export class GmailApiError extends Error {
   }
 
   get rateLimited(): boolean {
-    return isRateLimited(this.status, this.body);
+    return this.reason._tag === "ProviderRateLimited";
   }
 }
 
@@ -68,7 +88,9 @@ function isRateLimitError(err: unknown): boolean {
   return err instanceof GmailApiError && err.rateLimited;
 }
 
+const isTransportFailure = S.is(S.Union([ProviderOffline, ProviderTimedOut]));
 export function isNetworkError(err: unknown): boolean {
+  if (isTransportFailure(err)) return true;
   if (!(err instanceof Error) || err instanceof GmailApiError) return false;
   return (
     err.name === "TimeoutError" ||
@@ -83,7 +105,7 @@ export function isNetworkError(err: unknown): boolean {
 export function errorKind(err: unknown): ErrorKind | null {
   if (isRateLimitError(err)) return "rateLimit";
   if (isNetworkError(err) || isGoogleUnavailable(err)) return "network";
-  if (err instanceof GmailApiError && err.status === 404) return "notFound";
+  if (err instanceof GmailApiError && err.reason._tag === "ProviderNotFound") return "notFound";
   if (isSignInError(err)) return "auth";
   return null;
 }
@@ -94,7 +116,7 @@ function isGoogleUnavailable(err: unknown): boolean {
 
 function isSignInError(err: unknown): boolean {
   if (err instanceof GmailApiError) {
-    return err.status === 401 || err.missingScope;
+    return err.reason._tag === "ProviderSignedOut";
   }
   const text = String(err);
   return (
@@ -121,7 +143,7 @@ export function describeError(err: unknown): string {
     if (err.status >= 500) return "Gmail is having trouble right now. Retrying shortly";
     let detail = "";
     try {
-      detail = (JSON.parse(err.body) as { error?: { message?: string } }).error?.message ?? "";
+      detail = decodeRefusal(JSON.parse(err.body)).error?.message ?? "";
     } catch {
       // not JSON: fall back to the status alone
     }

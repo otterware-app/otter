@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 /**
  * electron-builder's afterSign hook for signed Mac builds: notarizes the app
  * with notarytool (APPLE_API_KEY, the .p8's path; APPLE_API_KEY_ID;
@@ -20,6 +21,9 @@ type AfterSignContext = {
   packager: { appInfo: { productFilename: string } };
 };
 
+const readResult = S.decodeUnknownSync(
+  S.fromJsonString(S.Struct({ id: S.String, status: S.String })),
+);
 const STAPLE_ATTEMPTS = 5;
 
 function run(command: string, args: string[]): string {
@@ -41,9 +45,9 @@ function notarize(appPath: string): void {
     const zipPath = NodePath.join(tempDir, `${NodePath.basename(appPath, ".app")}.zip`);
     run("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", appPath, zipPath]);
     log(`Submitting ${NodePath.basename(appPath)} to Apple…`);
-    const result = JSON.parse(
+    const result = readResult(
       run("xcrun", ["notarytool", "submit", zipPath, ...auth, "--wait", "--output-format", "json"]),
-    ) as { id: string; status: string };
+    );
     if (result.status !== "Accepted") {
       const details = run("xcrun", ["notarytool", "log", result.id, ...auth]);
       throw new Error(`Notarization ${result.status} (${result.id}):\n${details}`);

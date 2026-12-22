@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { driveStorageResponseSchema, storageBackendResponseSchema } from "@otter/contracts/drive";
 import type { StorageChange } from "../shared/operations.ts";
@@ -10,7 +11,8 @@ import { ref } from "./documents.ts";
 // Drives and your account, for Settings: making a shared drive, its members
 // and owner, where it stores files, and your API keys. These manage a drive
 // rather than reach its documents, so a drive that's off here is managed too.
-
+const readStorage = S.decodeUnknownEffect(driveStorageResponseSchema);
+const readBackend = S.decodeUnknownEffect(storageBackendResponseSchema);
 const post = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
 const patch = (body: unknown): RequestInit => ({ method: "PATCH", body: JSON.stringify(body) });
 
@@ -22,7 +24,7 @@ const named = (name: string) => {
 export const createDrive = Effect.fnUntraced(function* (name: string) {
   const auth = yield* signedIn;
   const init = post({ name: yield* named(name), kind: "shared" });
-  const { data } = yield* ask(answers.made, `${API}/folders`, { init, auth });
+  const { data } = yield* ask(answers.readMade, `${API}/folders`, { init, auth });
   forget();
   return data;
 });
@@ -42,7 +44,7 @@ export const deleteDrive = Effect.fnUntraced(function* (id: string) {
 
 export const driveMembers = Effect.fnUntraced(function* (id: string) {
   const auth = yield* signedIn;
-  return (yield* ask(answers.members, `${API}/folders/${ref(id)}/members`, { auth })).data;
+  return (yield* ask(answers.readMembers, `${API}/folders/${ref(id)}/members`, { auth })).data;
 });
 
 /** Gives a shared drive to one of its members; you stay on as an editor. */
@@ -54,8 +56,7 @@ export const transferDrive = Effect.fnUntraced(function* (id: string, userId: st
 
 export const storage = Effect.fnUntraced(function* (id: string) {
   const auth = yield* signedIn;
-  return (yield* ask(driveStorageResponseSchema, `${API}/folders/${ref(id)}/storage`, { auth }))
-    .data;
+  return (yield* ask(readStorage, `${API}/folders/${ref(id)}/storage`, { auth })).data;
 });
 
 /**
@@ -69,8 +70,7 @@ export const changeStorage = Effect.fnUntraced(function* (id: string, change: St
   const send = (path: string, init: RequestInit) => request(path, { init, auth });
   switch (change.action) {
     case "connect":
-      return (yield* ask(storageBackendResponseSchema, base, { init: post(change.input), auth }))
-        .data;
+      return (yield* ask(readBackend, base, { init: post(change.input), auth })).data;
     case "default":
       return yield* send(base, patch({ defaultBackendId: change.backendId }));
     case "keys":
@@ -84,7 +84,7 @@ export const changeStorage = Effect.fnUntraced(function* (id: string, change: St
 
 export const apiKeys = Effect.fnUntraced(function* () {
   const auth = yield* signedIn;
-  const answer = yield* ask(answers.apiKeys, "/api/auth/api-key/list?configId=user", { auth });
+  const answer = yield* ask(answers.readApiKeys, "/api/auth/api-key/list?configId=user", { auth });
   const list = Array.isArray(answer) ? answer : (answer.apiKeys ?? []);
   return list.map(({ id, name, start, createdAt }) => ({
     id,
@@ -98,7 +98,7 @@ export const apiKeys = Effect.fnUntraced(function* () {
 export const createApiKey = Effect.fnUntraced(function* (name: string) {
   const auth = yield* signedIn;
   const init = post({ configId: "user", name: yield* named(name), prefix: "otw_" });
-  return yield* ask(answers.madeKey, "/api/auth/api-key/create", { init, auth });
+  return yield* ask(answers.readMadeKey, "/api/auth/api-key/create", { init, auth });
 });
 
 export const revokeApiKey = Effect.fnUntraced(function* (keyId: string) {

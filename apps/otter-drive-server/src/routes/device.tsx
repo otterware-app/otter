@@ -1,19 +1,19 @@
+import * as S from "effect/Schema";
 import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { CheckIcon, XIcon } from "lucide-react";
-import { z } from "zod";
 import { authClient } from "#/lib/auth-client";
 import { AuthMessage, AuthShell } from "#/main/auth/auth-shell";
 import { Button } from "@/ui/button";
 import { Field } from "@/ui/field";
 import { Input } from "@/ui/input";
 
-const searchSchema = z.object({
-  user_code: z.string().optional(),
+const searchSchema = S.Struct({
+  user_code: S.optional(S.String),
 });
 
 export const Route = createFileRoute("/device")({
-  validateSearch: searchSchema,
+  validateSearch: S.decodeUnknownSync(searchSchema),
   component: DevicePage,
 });
 

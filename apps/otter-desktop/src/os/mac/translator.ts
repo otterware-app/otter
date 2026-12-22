@@ -1,5 +1,8 @@
+import * as SchemaIssue from "effect/SchemaIssue";
+import * as G from "effect/SchemaGetter";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "path";
@@ -8,16 +11,41 @@ import type { Translator } from "@otter/core";
 
 import { appInfo } from "../../backend-protocol.ts";
 
-const detection = z
-  .object({ language: z.string().nullable().catch(null), confidence: z.number().catch(0) })
-  .catch({ language: null, confidence: 0 });
-const translation = z
-  .object({
-    status: z.enum(["ok", "notInstalled", "unsupported", "unavailable"]).catch("unsupported"),
-    texts: z.array(z.coerce.string()).catch([]),
-  })
-  .catch({ status: "unsupported", texts: [] });
-
+const detection = S.Struct({
+  language: S.NullOr(S.String).pipe(
+    S.withDecodingDefault(Effect.succeed(null)),
+    S.catchDecoding(() => Effect.succeed(Option.some(null))),
+  ),
+  confidence: S.Finite.pipe(
+    S.withDecodingDefault(Effect.succeed(0)),
+    S.catchDecoding(() => Effect.succeed(Option.some(0))),
+  ),
+}).pipe(S.catchDecoding(() => Effect.succeed(Option.some({ language: null, confidence: 0 }))));
+const translatedText = S.Unknown.pipe(
+  S.decodeTo(S.String, {
+    decode: G.transformEffect((value) =>
+      Effect.try({
+        try: () => String(value),
+        catch: () => new SchemaIssue.InvalidValue({ message: "Invalid translation text" }),
+      }),
+    ),
+    encode: G.passthroughSubtype(),
+  }),
+);
+const translation = S.Struct({
+  status: S.Literals(["ok", "notInstalled", "unsupported", "unavailable"]).pipe(
+    S.withDecodingDefault(Effect.succeed("unsupported" as const)),
+    S.catchDecoding(() => Effect.succeed(Option.some("unsupported" as const))),
+  ),
+  texts: S.mutable(S.Array(translatedText)).pipe(
+    S.withDecodingDefault(Effect.succeed([])),
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+  ),
+}).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some({ status: "unsupported" as const, texts: [] }))),
+);
+const detectLanguage = S.decodeUnknownEffect(detection);
+const readTranslation = S.decodeUnknownEffect(translation);
 const HELPER_TIMEOUT_MS = 60_000;
 
 function helperPath(): string {
@@ -67,15 +95,13 @@ function runHelper(command: "detect" | "translate", request: unknown) {
 
 export const appleTranslator: Translator = {
   detect: (text) =>
-    Effect.runPromise(
-      runHelper("detect", { text }).pipe(Effect.map((raw) => detection.parse(raw))),
-    ),
+    Effect.runPromise(runHelper("detect", { text }).pipe(Effect.flatMap(detectLanguage))),
   translate: (texts, source, target) =>
     Effect.runPromise(
       Effect.gen(function* () {
         const startedAt = Date.now();
         const raw = yield* runHelper("translate", { texts, source, target });
-        const result = translation.parse(raw);
+        const result = yield* readTranslation(raw);
         const { status } = result;
         console.log("[translator:translate]", {
           source,

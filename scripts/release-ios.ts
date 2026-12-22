@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import * as S from "effect/Schema";
 
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -52,12 +53,11 @@ function run(command: string, args: string[], cwd = root): void {
   NodeChildProcess.execFileSync(command, args, { stdio: "inherit", cwd });
 }
 
+const readSource = S.decodeUnknownSync(
+  S.fromJsonString(S.Struct({ version: S.optional(S.String) })),
+);
 function sourceVersion(): string | undefined {
-  return (
-    JSON.parse(NodeFS.readFileSync(NodePath.join(project, "package.json"), "utf8")) as {
-      version: string;
-    }
-  ).version;
+  return readSource(NodeFS.readFileSync(NodePath.join(project, "package.json"), "utf8")).version;
 }
 
 const versionFlag = process.argv.indexOf("--version");

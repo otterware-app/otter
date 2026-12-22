@@ -31,13 +31,13 @@ const bySlug = Effect.fnUntraced(function* (
   );
   if (folder) {
     yield* reachable(folder.id);
-    const found = yield* ask(answers.artifact, `${API}/artifacts/${ref(slug)}`, {
+    const found = yield* ask(answers.readArtifact, `${API}/artifacts/${ref(slug)}`, {
       auth,
       folder: folder.id,
     });
     return yield* byId(found.data.id);
   }
-  const shared = yield* ask(answers.shared, `${API}/shared`, { auth });
+  const shared = yield* ask(answers.readShared, `${API}/shared`, { auth });
   const item = shared.data.find(
     (i) =>
       i.artifact?.slug === slug &&
@@ -62,7 +62,7 @@ export const resolveLink = Effect.fnUntraced(function* (href: string) {
   );
   const place = Effect.gen(function* () {
     if (parts[0] === "s" && parts[1]) {
-      const opened = yield* ask(answers.link, `${API}/links/${ref(parts[1])}`, {
+      const opened = yield* ask(answers.readLink, `${API}/links/${ref(parts[1])}`, {
         init: { method: "POST" },
         auth,
       });

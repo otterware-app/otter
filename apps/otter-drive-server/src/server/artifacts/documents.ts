@@ -1,5 +1,6 @@
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
-import { z } from "zod";
 import * as Effect from "effect/Effect";
 import {
   artifactListResponseSchema,
@@ -10,7 +11,7 @@ import {
 } from "@otter/contracts/drive";
 import { assertCanWrite } from "../actor";
 import { strongerRole } from "../access";
-import { HttpError, json, parseJson, parse } from "../http";
+import { HttpError, json, parseJson, requestBody } from "../http";
 import { folderAccess, type AccessRole } from "../folders";
 import { type AuthenticatedActor, type Env } from "../types";
 
@@ -30,6 +31,13 @@ import {
   audit,
 } from "./records";
 
+const readArtifactListResponse = S.decodeUnknownSync(artifactListResponseSchema, { errors: "all" });
+const readUpdateArtifactInput = requestBody(updateArtifactInputSchema);
+const readCreateArtifactInput = requestBody(createArtifactInputSchema);
+const readArtifactResponse = S.decodeUnknownEffect(artifactResponseSchema, { errors: "all" });
+const readMoveArtifactInput = requestBody(moveArtifactInputSchema);
+const readVersion = S.decodeUnknownOption(S.Struct({ version: S.optional(S.Unknown) }));
+
 export const moveArtifact = Effect.fnUntraced(function* (
   request: Request,
   env: Env,
@@ -44,7 +52,7 @@ export const moveArtifact = Effect.fnUntraced(function* (
       new HttpError(403, "forbidden", "Only drive owners can move documents."),
     );
   }
-  const input = yield* parse(moveArtifactInputSchema, yield* parseJson(request));
+  const input = yield* readMoveArtifactInput(request);
   if (input.folderId === artifact.folder_id) {
     return yield* Effect.fail(
       new HttpError(400, "same_folder", "The document is already in that folder."),
@@ -205,7 +213,7 @@ export const listArtifacts = Effect.fnUntraced(function* (
   );
   return json(
     yield* evaluate(() =>
-      artifactListResponseSchema.parse({
+      readArtifactListResponse({
         data: artifacts,
         pagination: {
           nextCursor: hasMore ? (rows.at(-1)?.updated_at ?? null) : null,
@@ -221,7 +229,7 @@ export const showArtifact = Effect.fnUntraced(function* (
   reference: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
   const row = yield* artifactRow(env, actor, reference);
-  return json(yield* parse(artifactResponseSchema, { data: yield* mapArtifact(env, row) }));
+  return json(yield* readArtifactResponse({ data: yield* mapArtifact(env, row) }));
 });
 
 export const createArtifact = Effect.fnUntraced(function* (
@@ -230,7 +238,7 @@ export const createArtifact = Effect.fnUntraced(function* (
   actor: AuthenticatedActor,
 ): Effect.fn.Return<Response, Error | HttpError> {
   yield* evaluate(() => assertCanWrite(actor, "create"));
-  const input = yield* parse(createArtifactInputSchema, yield* parseJson(request));
+  const input = yield* readCreateArtifactInput(request);
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   yield* attempt(() =>
@@ -264,7 +272,7 @@ export const createArtifact = Effect.fnUntraced(function* (
     includeDraft: true,
   });
   yield* audit(env, actor, "artifact.created", id, {}, row.folder_id);
-  return json(yield* parse(artifactResponseSchema, { data: yield* mapArtifact(env, row) }), {
+  return json(yield* readArtifactResponse({ data: yield* mapArtifact(env, row) }), {
     status: 201,
   });
 });
@@ -276,7 +284,7 @@ export const updateArtifact = Effect.fnUntraced(function* (
   reference: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
   const row = yield* editableArtifact(env, actor, reference);
-  const input = yield* parse(updateArtifactInputSchema, yield* parseJson(request));
+  const input = yield* readUpdateArtifactInput(request);
   const fields: string[] = [];
   const values: unknown[] = [];
   for (const [key, value] of Object.entries(input)) {
@@ -335,8 +343,8 @@ export const promoteVersion = Effect.fnUntraced(function* (
   reference: string,
 ): Effect.fn.Return<Response, Error | HttpError> {
   const artifact = yield* editableArtifact(env, actor, reference);
-  const input = z.object({ version: z.unknown().optional() }).safeParse(yield* parseJson(request));
-  const number = Number(input.data?.version);
+  const input = readVersion(yield* parseJson(request));
+  const number = Number(Option.getOrUndefined(input)?.version);
   if (!Number.isInteger(number) || number < 1) {
     return yield* Effect.fail(
       new HttpError(400, "invalid_version", "Version must be a positive integer."),

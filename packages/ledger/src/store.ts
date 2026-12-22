@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 /**
  * A workspace's ledger. The lines are facts: what a statement said is never rewritten. What
  * someone decides about a line (its merchant, category, splits, note, tags) is a layer over it,
@@ -31,7 +32,6 @@ import type {
   updateAccountSchema,
   updateCategorySchema,
 } from "@otter/contracts/accounting";
-import type { z } from "zod";
 
 import { migrate, type Sql, type SqlRow, type SqlValue } from "./sql.ts";
 
@@ -45,21 +45,24 @@ export class LedgerError extends Data.TaggedError("LedgerError")<{
   }
 }
 
+const storedStrings = S.declare(S.is(S.Record(S.String, S.String)));
+export const readRaw = S.decodeUnknownSync(S.fromJsonString(storedStrings));
+export const readTags = S.decodeUnknownSync(S.fromJsonString(S.mutable(S.Array(S.String))));
 export const notFound = (what: string) => new LedgerError(404, "not_found", `${what} isn't there.`);
 export const invalid = (message: string) => new LedgerError(400, "invalid", message);
 export const conflict = (message: string) => new LedgerError(409, "conflict", message);
 
-export type NewAccount = z.infer<typeof createAccountSchema>;
-export type AccountPatch = z.infer<typeof updateAccountSchema>;
-export type NewCategory = z.infer<typeof createCategorySchema>;
-export type CategoryPatch = z.infer<typeof updateCategorySchema>;
-export type NewEntry = z.infer<typeof createEntrySchema>;
-export type EntryPatch = z.infer<typeof amendEntrySchema>;
-export type Annotation = z.infer<typeof annotateSchema>;
-export type Filter = z.infer<typeof entryFilterSchema>;
-export type Query = z.infer<typeof entryQuerySchema>;
-export type Line = z.infer<typeof importLineSchema>;
-export type ImportInput = z.infer<typeof importRequestSchema>;
+export type NewAccount = typeof createAccountSchema.Type;
+export type AccountPatch = typeof updateAccountSchema.Type;
+export type NewCategory = typeof createCategorySchema.Type;
+export type CategoryPatch = typeof updateCategorySchema.Type;
+export type NewEntry = typeof createEntrySchema.Type;
+export type EntryPatch = typeof amendEntrySchema.Type;
+export type Annotation = typeof annotateSchema.Type;
+export type Filter = typeof entryFilterSchema.Type;
+export type Query = typeof entryQuerySchema.Type;
+export type Line = typeof importLineSchema.Type;
+export type ImportInput = typeof importRequestSchema.Type;
 
 export type AccountState = Pick<
   Account,
@@ -88,9 +91,9 @@ export type ProofState = Pick<
   Proof,
   "name" | "contentType" | "size" | "sha256" | "source" | "origin" | "says"
 >;
-export type NewProof = z.infer<typeof createProofSchema>;
+export type NewProof = typeof createProofSchema.Type;
 export type RuleState = Omit<Rule, "id">;
-export type NewRule = z.infer<typeof createRuleSchema>;
+export type NewRule = typeof createRuleSchema.Type;
 export type ImportState = { name: string; added: number };
 
 export type Kind = Change["kind"];
@@ -385,7 +388,7 @@ export function openStore(sql: Sql, options: LedgerOptions = {}) {
           categoryId: text(row.category_id),
           splits: splitsOf([id]).get(id) ?? [],
           note: String(row.note),
-          tags: JSON.parse(String(row.tags)) as string[],
+          tags: readTags(String(row.tags)),
           pairedWith: text(row.paired_with),
           ruleId: text(row.rule_id),
           proofIds: proofsOf([id]).get(id) ?? [],

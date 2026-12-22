@@ -1,6 +1,6 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/shared/effects";
-import { z } from "zod";
+import { attempt } from "@otter/shared/effects";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -9,6 +9,11 @@ import { promisify } from "node:util";
 
 import type { HostOS } from "../types.ts";
 
+const terminals = S.Struct({
+  apps: S.mutable(S.Array(S.Struct({ id: S.String, name: S.String }))),
+  defaultName: S.NullOr(S.String),
+});
+const readTerminals = S.decodeUnknownEffect(S.fromJsonString(terminals));
 const exec = promisify(execFile);
 
 const LIST_SCRIPT = `
@@ -50,14 +55,7 @@ export const macTerminals: HostOS["terminals"] = {
               signal,
             }),
           );
-          return yield* evaluate(() =>
-            z
-              .object({
-                apps: z.array(z.object({ id: z.string(), name: z.string() })),
-                defaultName: z.string().nullable(),
-              })
-              .parse(JSON.parse(stdout)),
-          );
+          return yield* readTerminals(stdout);
         }),
       ),
     ),

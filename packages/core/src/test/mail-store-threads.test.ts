@@ -295,3 +295,20 @@ it("searches recipient and content together in Drafts without broadening Inbox",
     expect(store.searchMessages(query, "me", 0, 10, { labelId: "INBOX" }).messages).toEqual([]);
   }
 });
+
+it("keeps readable labels and complete attachments beside unreadable cache entries", () => {
+  const file = {
+    id: "one",
+    filename: "x",
+    mimeType: "text/plain",
+    size: 5,
+    future: { revision: 1 },
+  };
+  database
+    .prepare("UPDATE messages SET detailFetched=1,labelIds=?,attachments=? WHERE id='old'")
+    .run(JSON.stringify([null, "INBOX", 42, "UNREAD"]), JSON.stringify([{}, file, null]));
+  expect(store.getMessageDetail("me", "old")).toMatchObject({
+    labelIds: ["INBOX", "UNREAD"],
+    attachments: [file],
+  });
+});

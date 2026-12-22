@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Sentry from "@sentry/electron/main";
 import { app } from "electron";
 import * as fs from "node:fs";
@@ -57,13 +58,13 @@ export function startErrorReports(): void {
   reportLogsTo(reportLog);
 }
 
+const readSettings = S.decodeUnknownSync(
+  S.fromJsonString(S.Struct({ errorReports: S.optional(S.Unknown) })),
+);
 function savedChoice(): boolean {
   try {
     const file = path.join(app.getPath("userData"), "settings.json");
-    return (
-      (JSON.parse(fs.readFileSync(file, "utf8")) as { errorReports?: unknown }).errorReports !==
-      false
-    );
+    return readSettings(fs.readFileSync(file, "utf8")).errorReports !== false;
   } catch {
     return true;
   }

@@ -1,7 +1,9 @@
+import * as S from "effect/Schema";
+import { storedMutation } from "@otter/runtime/identity/outbox";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import type { AgentMutation } from "@otter/contracts/agent-sync";
+
 import type { AgentScheduledTasks } from "@otter/contracts/scheduled";
 import hermes from "../../../../extensions/hermes/core/index.ts";
 import { hermesAgent } from "../../../../extensions/hermes/core/hermes.ts";
@@ -15,6 +17,7 @@ import { startCore } from "../core.ts";
 import type { Platform } from "@otter/runtime/platform";
 import { gate, answering } from "@otter/runtime/testing";
 
+const readMutation = S.decodeUnknownSync(storedMutation);
 const user = (id: string) => ({ id, email: `${id}@example.test`, name: null, picture: null });
 const cleanups: (() => void | Promise<void>)[] = [];
 
@@ -120,7 +123,7 @@ async function fixture(count = 1) {
     database
       .prepare("SELECT mutation FROM agent_outbox ORDER BY id")
       .all()
-      .map(({ mutation }) => JSON.parse(String(mutation)) as AgentMutation);
+      .map(({ mutation }) => readMutation(JSON.parse(String(mutation))));
   const connect = (agent = "1", apiKey = "replacement", baseUrl = "https://new.test") =>
     core.invoke("agent:connectHermes", { agent, apiKey, baseUrl });
   const list = () => core.invoke("agent:scheduled") as Promise<AgentScheduledTasks[]>;

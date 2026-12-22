@@ -26,12 +26,30 @@ type Workspace = {
   exports?: Record<string, unknown>;
 };
 
+// This runs before CI installs dependencies.
+function isPackage(value: unknown): value is Omit<Workspace, "root"> {
+  if (!value || typeof value !== "object" || !("name" in value) || typeof value.name !== "string")
+    return false;
+  for (const key of ["dependencies", "devDependencies", "exports"]) {
+    const fields: unknown = Reflect.get(value, key);
+    if (
+      fields !== undefined &&
+      (!fields ||
+        typeof fields !== "object" ||
+        Array.isArray(fields) ||
+        (key !== "exports" && Object.values(fields).some((v) => typeof v !== "string")))
+    )
+      return false;
+  }
+  return true;
+}
 const packages = new Map<string, Workspace>();
 for (const file of NodeFS.globSync(
   ["apps/*/package.json", "packages/*/package.json", "extensions/*/package.json"],
   { cwd: repoRoot },
 )) {
-  const pkg: Workspace = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"));
+  const pkg: unknown = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"));
+  if (!isPackage(pkg)) throw new Error("Invalid workspace package " + file);
   packages.set(pkg.name, { ...pkg, root: NodePath.dirname(file) + "/" });
 }
 
@@ -276,7 +294,9 @@ function main(): void {
     },
   });
   if (values["ci-files"]) {
-    const files = JSON.parse(NodeFS.readFileSync(values["ci-files"], "utf8"));
+    const files: unknown = JSON.parse(NodeFS.readFileSync(values["ci-files"], "utf8"));
+    if (!Array.isArray(files) || files.some((file) => typeof file !== "string"))
+      throw new Error("Invalid CI file list.");
     const outputs = Object.entries(ciPlan(files))
       .map(([key, value]) => key + "=" + value)
       .join("\n");

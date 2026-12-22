@@ -1,8 +1,18 @@
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
 import * as Stream from "effect/Stream";
 import * as Data from "effect/Data";
-import { evaluate, attempt, hermesStep, platform, UserError } from "@otter/core/extension-kit";
+import {
+  attempt,
+  hermesStep,
+  platform,
+  UserError,
+  connectionFailure,
+  providerRefusal,
+  retryAt,
+} from "@otter/core/extension-kit";
 import type { AgentSecrets, ChatSession, ChatSessionMessage } from "@otter/core/extension-kit";
 
 import type { HermesSettings } from "./settings.ts";
@@ -50,19 +60,27 @@ export const request = (url: string, init: RequestInit) =>
         return new UserError(
           "Couldn't save this edit. Check that Hermes is online and allows PATCH requests from this site (CORS).",
         );
-      return error;
+      return connectionFailure(error);
     }),
   );
 
-export const answer = <A>(response: Response, schema: z.ZodType<A>) =>
-  attempt((): Promise<unknown> => response.json()).pipe(
-    Effect.flatMap((value) => evaluate(() => schema.parse(value))),
+export const refusal = (response: Response, message: string) =>
+  Effect.fail(
+    providerRefusal(response.status, message, retryAt(response.headers.get("retry-after"))),
   );
 
-export const field = z.string().optional().catch(undefined);
-const failure = z.object({ error: z.union([z.string(), z.object({ message: field })]).optional() });
+export const answer = <A>(
+  response: Response,
+  decode: (value: unknown) => Effect.Effect<A, Error>,
+) => attempt((): Promise<unknown> => response.json()).pipe(Effect.flatMap(decode));
+
+export const field = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const failure = S.Struct({ error: S.optional(S.Union([S.String, S.Struct({ message: field })])) });
+const readFailure = S.decodeUnknownEffect(failure);
 export const readError = (response: Response, fallback = `HTTP ${response.status}`) =>
-  answer(response, failure).pipe(
+  answer(response, readFailure).pipe(
     Effect.map(({ error }) => (typeof error === "string" ? error : error?.message) ?? fallback),
     Effect.orElseSucceed(() => fallback),
   );
@@ -73,7 +91,7 @@ class StreamRefused extends Data.TaggedError("StreamRefused")<{ status: number }
 export function readSse<A>(
   open: Effect.Effect<Response, Error>,
   ms: number,
-  schema: z.ZodType<A>,
+  decode: (value: unknown) => Option.Option<A>,
 ): Stream.Stream<A, Error | Silent | StreamRefused> {
   return Stream.fromEffect(open).pipe(
     Stream.flatMap((response) => {
@@ -95,8 +113,8 @@ export function readSse<A>(
         const json = data.join("\n");
         if (json === "[DONE]") return [[], []];
         try {
-          const frame = schema.safeParse(JSON.parse(json));
-          return [[], frame.success ? [frame.data] : []];
+          const frame = decode(JSON.parse(json));
+          return [[], Option.toArray(frame)];
         } catch {
           return [[], []];
         }
@@ -105,10 +123,18 @@ export function readSse<A>(
   );
 }
 
-const part = z.object({ type: field, text: field });
-const contentSchema = z.union([z.string(), part, z.array(z.union([z.string(), part]).catch(""))]);
+const part = S.Struct({ type: field, text: field });
+const contentSchema = S.Union([
+  S.String,
+  part,
+  S.mutable(
+    S.Array(S.Union([S.String, part]).pipe(S.catchDecoding(() => Effect.succeed(Option.some(""))))),
+  ),
+]);
+const readContentSchema = S.decodeUnknownOption(contentSchema);
+
 export function contentText(content: unknown): string {
-  const value = contentSchema.safeParse(content).data;
+  const value = Option.getOrUndefined(readContentSchema(content));
   if (typeof value === "string") return value;
   if (!Array.isArray(value)) return value?.text ?? "";
   return value
@@ -122,9 +148,13 @@ export function contentText(content: unknown): string {
     .join("");
 }
 
-const time = z.union([z.number(), z.string()]).optional().catch(undefined);
-const rawSession = z.object({
-  id: z.union([z.string(), z.number()]).optional().catch(undefined),
+const time = S.optional(S.Union([S.Finite, S.String])).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const rawSession = S.Struct({
+  id: S.optional(S.Union([S.String, S.Finite])).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
   title: field,
   source: field,
   last_active: time,
@@ -135,7 +165,7 @@ const rawSession = z.object({
   preview: field,
   model: field,
 });
-export type RawSession = z.infer<typeof rawSession>;
+export type RawSession = typeof rawSession.Type;
 
 export function toMillis(value: number | string | null | undefined): number {
   if (value == null) return 0;
@@ -156,19 +186,25 @@ export function toSession(raw: RawSession): ChatSession {
   };
 }
 
-const tool = z.object({ name: field, arguments: field });
-const rawMessage = z.object({
-  id: z.number().optional().catch(undefined),
+const tool = S.Struct({ name: field, arguments: field });
+const rawMessage = S.Struct({
+  id: S.optional(S.Finite).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   timestamp: time,
   role: field,
-  content: z.unknown().optional(),
+  content: S.optional(S.Unknown),
   tool_name: field,
-  tool_calls: z
-    .array(tool.extend({ function: tool.optional().catch(undefined) }).catch({}))
-    .optional()
-    .catch(undefined),
+  tool_calls: S.optional(
+    S.Array(
+      S.Struct({
+        ...tool.fields,
+        function: S.optional(tool).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+        ),
+      }).pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))),
+    ),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
-export type RawMessage = z.infer<typeof rawMessage>;
+export type RawMessage = typeof rawMessage.Type;
 
 export function toMessage(m: RawMessage): ChatSessionMessage {
   const role = m.role === "user" || m.role === "assistant" || m.role === "tool" ? m.role : "system";
@@ -188,14 +224,28 @@ export function toMessage(m: RawMessage): ChatSessionMessage {
   };
 }
 
-const read = Effect.fnUntraced(function* <A>(ready: Ready, path: string, schema: z.ZodType<A>) {
+const read = Effect.fnUntraced(function* <A>(
+  ready: Ready,
+  path: string,
+  decode: (value: unknown) => Effect.Effect<A, Error>,
+) {
   const response = yield* request(ready.root + path, { headers: authHeaders(ready.key) });
-  if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
-  return yield* answer(response, schema);
+  if (!response.ok) return yield* refusal(response, yield* readError(response));
+  return yield* answer(response, decode);
 });
 
-const messages = z.object({ data: z.array(rawMessage.catch({})).nullish() });
-const sessions = z.object({ data: z.array(rawSession.catch({})).nullish() });
+const messages = S.Struct({
+  data: S.optional(
+    S.NullOr(S.Array(rawMessage.pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))))),
+  ),
+});
+const readMessages = S.decodeUnknownEffect(messages);
+const sessions = S.Struct({
+  data: S.optional(
+    S.NullOr(S.Array(rawSession.pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))))),
+  ),
+});
+const readSessions = S.decodeUnknownEffect(sessions);
 
 /** Oldest first: the whole session, or (`latest`) its last messages. */
 export function rawMessages(ready: Ready, sessionId: string, latest?: number) {
@@ -203,7 +253,7 @@ export function rawMessages(ready: Ready, sessionId: string, latest?: number) {
   return read(
     ready,
     `/api/sessions/${encodeURIComponent(sessionId)}/messages?${page}`,
-    messages,
+    readMessages,
   ).pipe(
     Effect.timeout(10_000),
     Effect.map((body) => body.data ?? []),
@@ -217,33 +267,47 @@ export function listSessions(ready: Ready, limit: number, source?: string) {
   return read(
     ready,
     `/api/sessions?${source ? `source=${source}&` : ""}limit=${limit}`,
-    sessions,
+    readSessions,
   ).pipe(
     Effect.timeout(10_000),
     Effect.map((body) => body.data ?? []),
   );
 }
 
-const health = z.object({
-  platforms: z.record(z.string(), z.object({ state: field }).catch({})).nullish(),
+const health = S.Struct({
+  platforms: S.optional(
+    S.NullOr(
+      S.Record(
+        recordKey,
+        S.Struct({ state: field }).pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))),
+      ),
+    ),
+  ),
 });
+const readHealth = S.decodeUnknownEffect(health);
+
 export const connectedPlatforms = Effect.fnUntraced(function* (ready: Ready) {
   const response = yield* request(ready.root + "/health/detailed", {
     headers: authHeaders(ready.key),
   });
   if (!response.ok) return [];
-  const body = yield* answer(response, health);
+  const body = yield* answer(response, readHealth);
   return Object.entries(body.platforms ?? {})
     .filter(([, p]) => p.state === "connected")
     .map(([name]) => name);
 }, Effect.timeout(PROBE_TIMEOUT_MS));
 
-export const sessionAnswer = z.object({ session: rawSession.nullish() });
+const sessionAnswer = S.Struct({ session: S.optional(S.NullOr(rawSession)) });
+export const readSessionAnswer = S.decodeUnknownEffect(sessionAnswer);
+
 export const sessionOf = Effect.fnUntraced(function* (ready: Ready, sessionId: string) {
   const response = yield* request(`${ready.root}/api/sessions/${encodeURIComponent(sessionId)}`, {
     headers: authHeaders(ready.key),
   });
-  if (response.status === 404) return null;
-  if (!response.ok) return yield* Effect.fail(new Error(yield* readError(response)));
-  return (yield* answer(response, sessionAnswer)).session ?? null;
+  if (!response.ok)
+    return yield* refusal(
+      response,
+      response.status === 404 ? "HTTP 404" : yield* readError(response),
+    ).pipe(Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)));
+  return (yield* answer(response, readSessionAnswer)).session ?? null;
 }, Effect.timeout(PROBE_TIMEOUT_MS));

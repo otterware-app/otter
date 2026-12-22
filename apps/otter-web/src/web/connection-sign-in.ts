@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import type { OutlookSignInResult } from "@otter/contracts/relay";
 import type { StartedAction } from "./backend";
 import { SIGN_IN_CANCELLED, type GoogleSignInResult, type PageRequests } from "./protocol";
@@ -14,12 +15,18 @@ const PROVIDER_NAMES: Record<SignInProvider, string> = { gmail: "Google", outloo
 
 type SignInMessage = { result?: SignInResults[SignInProvider]; error?: string };
 
+const isSignIn = S.is(
+  S.Struct({ result: S.optional(S.Struct({ email: S.String })), error: S.optional(S.String) }),
+);
+const readSignIn = S.decodeUnknownSync(
+  S.fromJsonString(S.declare((value): value is SignInMessage => isSignIn(value))),
+);
 let returnedSignIn: (SignInMessage & { provider: SignInProvider }) | null = (() => {
   const match = /^#(gmail|outlook)-sign-in=(.+)$/.exec(location.hash);
   if (!match) return null;
   history.replaceState(null, "", location.pathname + location.search);
   try {
-    const message = JSON.parse(decodeURIComponent(match[2]!)) as SignInMessage;
+    const message = readSignIn(decodeURIComponent(match[2]!));
     return { ...message, provider: match[1] as SignInProvider };
   } catch {
     return null;

@@ -1,6 +1,16 @@
+import * as S from "effect/Schema";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  realpath,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,6 +21,9 @@ import {
 } from "../packages/extension-sdk/src/index.ts";
 import { generateDirectory, generateGuide, includeRelease } from "./extension-catalog.ts";
 
+const readPackage = S.decodeUnknownSync(
+  S.fromJsonString(S.Struct({ dependencies: S.Record(S.String, S.String) })),
+);
 const path = new URL("../packages/runtime/src/catalog/directory.json", import.meta.url);
 
 test("the curated directory includes the current standalone example and all release digests verify", async () => {
@@ -44,9 +57,10 @@ test("the packed SDK creates and checks a standalone project offline", async (t)
   run(sdk, "pnpm", "--config.verify-deps-before-run=false", "pack", "--pack-destination", out);
   const archive = (await readdir(out)).find((file) => file.endsWith(".tgz"));
   assert.ok(archive, "pnpm pack did not produce the SDK archive");
-  // Keep the dependency inside the offline fixture without repacking pnpm's linked copy.
-  const zod = join(out, "zod");
-  await cp(join(sdk, "node_modules/zod"), zod, { recursive: true, dereference: true });
+  const manifest = readPackage(await readFile(join(sdk, "package.json"), "utf8"));
+  const dependencies = await Promise.all(
+    Object.keys(manifest.dependencies).map((name) => realpath(join(sdk, "node_modules", name))),
+  );
   const install = (dir: string) =>
     run(
       dir,
@@ -58,7 +72,7 @@ test("the packed SDK creates and checks a standalone project offline", async (t)
       "--ignore-scripts",
       "--no-save",
       join(out, archive),
-      zod,
+      ...dependencies,
     );
 
   await writeFile(join(out, "package.json"), JSON.stringify({ private: true }));

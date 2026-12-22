@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 
@@ -5,7 +6,6 @@ import {
   agentKey,
   mailboxKey,
   type AgentChange,
-  type AgentSyncRequest,
   type AgentSyncResponse,
 } from "@otter/contracts/agent-sync";
 import type { RelayAccount, RelayEvent } from "@otter/contracts/relay";
@@ -15,6 +15,9 @@ import type { CoreOptions } from "../index.ts";
 import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
+const readSync = S.decodeUnknownSync(
+  S.Struct({ since: S.Finite, mutations: S.Array(S.Struct({ id: S.Finite })) }),
+);
 const GMAIL = "gmail.googleapis.com";
 const RELAY = "http://relay.test";
 const TOPIC = "projects/test/topics/gmail-push";
@@ -120,7 +123,7 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
     }
     if (route === "GET /v1/accounts") return json({ accounts: relayAccounts });
     if (route === "POST /v1/agent-sync") {
-      const request = JSON.parse(String(init?.body)) as AgentSyncRequest;
+      const request = readSync(JSON.parse(String(init?.body)));
       const agent = { id: "gateway", kind: "openclaw", name: "OpenClaw", settings: {}, addedAt: 1 };
       const changes = [{ key: agentKey(agent.id), value: agent }, ...storeChanges];
       return json({

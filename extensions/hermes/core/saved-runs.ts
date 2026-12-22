@@ -1,29 +1,40 @@
 import { localState, logger, type AgentId } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
+import * as G from "effect/SchemaGetter";
+import { recordKey } from "@otter/contracts/formats";
 
-const kept = z.looseObject({
-  runId: z.string(),
-  sessionId: z.string(),
-  at: z.number(),
-  after: z.number().optional(),
-});
-type Kept = z.infer<typeof kept>;
-const agentRuns = z
-  .record(z.string(), kept.nullable().catch(null))
-  .transform((runs) =>
-    Object.fromEntries(
-      Object.entries(runs).filter((entry): entry is [string, Kept] => entry[1] !== null),
+const kept = S.StructWithRest(
+  S.Struct({ runId: S.String, sessionId: S.String, at: S.Finite, after: S.optional(S.Finite) }),
+  [S.Record(recordKey, S.Unknown)],
+);
+type Kept = typeof kept.Type;
+const agentRuns = S.Record(
+  recordKey,
+  S.NullOr(kept).pipe(S.catchDecoding(() => Effect.succeed(Option.some(null)))),
+).pipe(
+  S.decodeTo(S.Record(recordKey, kept), {
+    decode: G.transform((runs) =>
+      Object.fromEntries(
+        Object.entries(runs).filter((entry): entry is [string, Kept] => entry[1] !== null),
+      ),
     ),
-  );
-const records = z.record(z.string(), agentRuns.catch({}));
+    encode: G.passthroughSubtype(),
+  }),
+);
+const records = S.Record(
+  recordKey,
+  agentRuns.pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))),
+);
+const readRecords = S.decodeUnknownOption(records);
 type KeptRuns = Record<AgentId, Record<string, Kept>>;
 
 // The gateway retains a run for one day. The device file is shared by every Hermes agent.
 const KEPT_MS = 24 * 60 * 60 * 1000;
 const saved = localState<KeptRuns>(
   "hermes-runs.json",
-  (stored) => records.safeParse(stored).data ?? {},
+  (stored) => Option.getOrUndefined(readRecords(stored)) ?? {},
 );
 
 function saveKept(agent: AgentId, change: (runs: Record<string, Kept>) => void) {

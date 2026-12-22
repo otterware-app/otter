@@ -114,6 +114,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.5
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
       jscpd:
         specifier: 5.4.4
         version: 5.4.4
@@ -147,9 +150,6 @@ importers:
       hono:
         specifier: 4.13.27
         version: 4.13.27
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 5.20261217.1
@@ -468,9 +468,6 @@ importers:
       electron-updater:
         specifier: ^6.8.12
         version: 6.8.12
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -499,9 +496,6 @@ importers:
       picocolors:
         specifier: 1.1.1
         version: 1.1.1
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@otter/contracts':
         specifier: workspace:*
@@ -629,9 +623,6 @@ importers:
       tailwindcss:
         specifier: 'catalog:'
         version: 4.3.5
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20261217.1
@@ -1166,9 +1157,6 @@ importers:
       react-markdown:
         specifier: ^9.1.0
         version: 9.1.0(@types/react@19.3.4)(react@19.3.0)
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
       zustand:
         specifier: 'catalog:'
         version: 5.1.0(@types/react@19.3.4)(react@19.3.0)(use-sync-external-store@1.7.0(react@19.3.0))
@@ -1290,9 +1278,6 @@ importers:
       lucide-react:
         specifier: ^0.542.0
         version: 0.542.0(react@19.3.0)
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
       zustand:
         specifier: 'catalog:'
         version: 5.1.0(@types/react@19.3.4)(react@19.3.0)(use-sync-external-store@1.7.0(react@19.3.0))
@@ -1357,9 +1342,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
       zustand:
         specifier: 'catalog:'
         version: 5.1.0(@types/react@19.3.4)(react@19.3.0)(use-sync-external-store@1.7.0(react@19.3.0))
@@ -1391,9 +1373,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@otter/mobile':
         specifier: workspace:*
@@ -1434,9 +1413,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@otter/mobile':
         specifier: workspace:*
@@ -1474,6 +1450,9 @@ importers:
       '@otter/extension-agents':
         specifier: workspace:*
         version: link:../agents
+      '@otter/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@otter/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -1483,9 +1462,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@otter/mobile':
         specifier: workspace:*
@@ -1559,9 +1535,6 @@ importers:
       react-dom:
         specifier: 'catalog:'
         version: 19.3.0(react@19.3.0)
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@otter/mobile':
         specifier: workspace:*
@@ -1644,6 +1617,9 @@ importers:
       '@otter/extension-agents':
         specifier: workspace:*
         version: link:../agents
+      '@otter/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@otter/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -1656,9 +1632,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@otter/mobile':
         specifier: workspace:*
@@ -1699,6 +1672,9 @@ importers:
       '@otter/ledger':
         specifier: workspace:*
         version: link:../../packages/ledger
+      '@otter/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@otter/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -1720,9 +1696,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -1778,9 +1751,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@expo/dom-webview':
         specifier: 'catalog:'
@@ -1854,6 +1824,9 @@ importers:
       '@otter/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@otter/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@otter/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -1872,9 +1845,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@types/react':
         specifier: 'catalog:'
@@ -1915,9 +1885,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@types/react':
         specifier: 'catalog:'
@@ -1958,9 +1925,6 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@otter/mobile':
         specifier: workspace:*
@@ -2020,9 +1984,6 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.2.1
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       typescript:
         specifier: 'catalog:'
@@ -2057,9 +2018,6 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.2.1
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@otter/extension-browser':
         specifier: workspace:*
@@ -2076,9 +2034,9 @@ importers:
 
   packages/extension-sdk:
     dependencies:
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
     devDependencies:
       typescript:
         specifier: 'catalog:'
@@ -2098,9 +2056,6 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.2.1
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -2208,9 +2163,6 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.2.1
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       typescript:
         specifier: 'catalog:'
@@ -2233,9 +2185,6 @@ importers:
       jose:
         specifier: ^6.3.1
         version: 6.3.1
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/shared/effects";
 /**
@@ -30,6 +30,8 @@ import { createTab, currentTabId, openTabIds } from "./extensions/tabs.ts";
 import { host } from "./host.ts";
 import { handleBrowser } from "./ipc.ts";
 
+const dimensionsSchema = S.Tuple([S.Finite]);
+const readDimensions = S.decodeUnknownEffect(dimensionsSchema);
 export { agentDrives, holdForUser, letAgentsIn } from "./agent/session.ts";
 function snapshot(tabId: unknown) {
   return evaluate(() => agentTab(tabId)).pipe(Effect.flatMap(snapshotOf));
@@ -140,7 +142,7 @@ const screenshot = Effect.fnUntraced(function* ({ tabId }: CommandArgs) {
   const page = yield* evaluate(() => agentTab(tabId));
   const { contents } = page;
   const dimensions: unknown = yield* attempt(() => contents.executeJavaScript("[innerWidth]"));
-  const [width] = yield* evaluate(() => z.tuple([z.number()]).parse(dimensions));
+  const [width] = yield* readDimensions(dimensions);
   yield* active(page);
   const image = (yield* attempt(() => contents.capturePage())).resize({ width });
   yield* active(page);

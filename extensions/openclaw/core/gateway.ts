@@ -1,12 +1,21 @@
-import { readableRows } from "./rows.ts";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
+import {
+  historySchema,
+  sessionsSchema,
+  optionalBoolean,
+  optionalString,
+  nullableString,
+  strings,
+} from "./rows.ts";
+
 import type { TalkGateway } from "./openclaw-talk.ts";
-import { z } from "zod";
+
 import * as Effect from "effect/Effect";
 import { logger, toBase64 } from "@otter/core/extension-kit";
 import { type OpenClawSettings } from "./settings.ts";
 import * as Data from "effect/Data";
-
-const optionalString = z.string().optional().catch(undefined);
 
 export class GatewayRefused extends Data.TaggedError("GatewayRefused")<{
   message: string;
@@ -14,6 +23,7 @@ export class GatewayRefused extends Data.TaggedError("GatewayRefused")<{
   details?: unknown;
   retryable?: boolean;
 }> {}
+class NotOwner extends Data.TaggedError("NotOwner") {}
 export class NotConfigured extends Data.TaggedError("NotConfigured") {
   override get message() {
     return "not_configured";
@@ -24,27 +34,26 @@ export type Request = (
   params: unknown,
   options?: { timeoutMs?: number | null },
 ) => Effect.Effect<unknown, Error | GatewayRefused>;
-export const read = <A>(schema: z.ZodType<A>) =>
-  Effect.flatMap((value: unknown) => {
-    const parsed = schema.safeParse(value);
-    return parsed.success
-      ? Effect.succeed(parsed.data)
-      : Effect.fail(new Error("Invalid gateway response."));
-  });
-
-export const gatewayAgentSchema = z.object({
-  id: z.string(),
+export function read<A>(schema: S.ConstraintDecoder<A>) {
+  const decode = S.decodeUnknownEffect(schema);
+  return Effect.flatMap((value: unknown) =>
+    decode(value).pipe(Effect.mapError(() => new Error("Invalid gateway response."))),
+  );
+}
+export const readChatHistory = read(historySchema);
+export const readSessions = read(sessionsSchema);
+export const gatewayAgentSchema = S.Struct({
+  id: S.String,
   name: optionalString,
-  identity: z
-    .object({
+  identity: S.optional(
+    S.Struct({
       name: optionalString,
       emoji: optionalString,
       avatarUrl: optionalString,
-    })
-    .optional()
-    .catch(undefined),
+    }),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
-export type GatewayAgent = z.infer<typeof gatewayAgentSchema>;
+export type GatewayAgent = typeof gatewayAgentSchema.Type;
 
 export const CONNECT_TIMEOUT_MS = 8_000;
 
@@ -95,28 +104,39 @@ export const OTTER_OWNER = "otter:owner";
 
 export const holdsAll = (scopes: string[]) => SCOPES.every((scope) => scopes.includes(scope));
 
-export const failureDetails = z.object({
-  details: z.object({ code: z.string().optional(), requestId: optionalString }).optional(),
+const failureDetails = S.Struct({
+  details: S.optional(S.Struct({ code: S.optional(S.String), requestId: optionalString })),
 });
+
+export const decodeFailureDetails = S.decodeUnknownOption(failureDetails);
+
 export function gatewayCode(error: unknown): string {
-  return failureDetails.safeParse(error).data?.details?.code ?? "";
+  return Option.getOrUndefined(decodeFailureDetails(error))?.details?.code ?? "";
 }
 
 export type Credentials = { token: string; bootstrapToken: string };
 
-const hooks = z.object({ allowConversationAccess: z.boolean().optional().catch(undefined) });
-const entries = z.object({ otter: z.object({ hooks: hooks.nullish() }).nullish() });
-const ownerSettings = z.object({
-  hash: z.string(),
-  sourceConfig: z
-    .object({
-      commands: z.object({ ownerAllowFrom: z.unknown().optional() }).nullish(),
-      plugins: z.object({ entries: entries.nullish() }).nullish().catch(undefined),
-    })
-    .nullish(),
+const hooks = S.Struct({ allowConversationAccess: optionalBoolean });
+const entries = S.Struct({
+  otter: S.optional(S.NullOr(S.Struct({ hooks: S.optional(S.NullOr(hooks)) }))),
+});
+const ownerSettings = S.Struct({
+  hash: S.String,
+  sourceConfig: S.optional(
+    S.NullOr(
+      S.Struct({
+        commands: S.optional(S.NullOr(S.Struct({ ownerAllowFrom: S.optional(S.Unknown) }))),
+        plugins: S.optional(S.NullOr(S.Struct({ entries: S.optional(S.NullOr(entries)) }))).pipe(
+          S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+        ),
+      }),
+    ),
+  ),
 });
 
 type OwnerConfig = { listed: boolean; owners: unknown[]; hash: string };
+
+const readOwnerSettings = read(ownerSettings);
 
 /**
  * Whether Otter is the gateway's owner (`otter:owner` in `commands.ownerAllowFrom`), and its plugin
@@ -126,9 +146,7 @@ type OwnerConfig = { listed: boolean; owners: unknown[]; hash: string };
 export const ownerConfig = Effect.fnUntraced(function* (
   g: Gateway,
 ): Effect.fn.Return<OwnerConfig, Error> {
-  const { sourceConfig, hash } = yield* g.client
-    .request("config.get", {})
-    .pipe(read(ownerSettings));
+  const { sourceConfig, hash } = yield* g.client.request("config.get", {}).pipe(readOwnerSettings);
   const owners = sourceConfig?.commands?.ownerAllowFrom;
   const list = Array.isArray(owners) ? owners : [];
   const briefed = sourceConfig?.plugins?.entries?.otter?.hooks?.allowConversationAccess === true;
@@ -150,22 +168,34 @@ export const startingAgent = Effect.fnUntraced(function* (
   return [defaultId, ...agents.map((a) => a.id)].find((id) => !off.has(id)) ?? defaultId;
 });
 
+const readAgentList = read(
+  S.Struct({
+    defaultId: optionalString,
+    agents: S.optional(readableItems(gatewayAgentSchema)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
+
 export const listAgents = Effect.fnUntraced(function* (
   g: Gateway,
-): Effect.fn.Return<{ defaultId: string; agents: GatewayAgent[] }, Error> {
-  const result = yield* g.client.request("agents.list", {}).pipe(
-    read(
-      z.object({
-        defaultId: optionalString,
-        agents: readableRows(gatewayAgentSchema).optional().catch(undefined),
-      }),
-    ),
-  );
+): Effect.fn.Return<{ defaultId: string; agents: GatewayAgent[] }, Error | GatewayRefused> {
+  const result = yield* g.client.request("agents.list", {}).pipe(readAgentList);
   return { defaultId: result.defaultId ?? "main", agents: result.agents ?? [] };
 });
 
 /** The gateway's profile for connections it can't tie to a person (every token or device-token client). */
 const OWNER_PROFILE_ID = "gateway-owner";
+
+const readProfile = read(
+  S.Struct({
+    profile: S.Struct({
+      id: S.String,
+      displayName: nullableString,
+      emails: strings,
+    }),
+  }),
+);
 
 /**
  * Who the gateway takes this device for: a person's profile, or the shared
@@ -175,19 +205,7 @@ const OWNER_PROFILE_ID = "gateway-owner";
 export const whoAmI = Effect.fnUntraced(function* (
   g: Gateway,
 ): Effect.fn.Return<{ label: string } | null, Error> {
-  const answer = yield* Effect.result(
-    g.client.request("users.self", {}).pipe(
-      read(
-        z.object({
-          profile: z.object({
-            id: z.string(),
-            displayName: z.string().nullish().catch(undefined),
-            emails: z.array(z.string()).catch([]),
-          }),
-        }),
-      ),
-    ),
-  );
+  const answer = yield* Effect.result(g.client.request("users.self", {}).pipe(readProfile));
   if (answer._tag === "Failure") {
     logger.info("agent", "openclaw users.self failed");
     return null;
@@ -219,7 +237,10 @@ export function pluginOutdated(error: Error): Error {
     : error;
 }
 
-const accepted = z.object({ runId: optionalString });
+const accepted = S.Struct({ runId: optionalString });
+
+const readAccepted = read(accepted);
+
 /**
  * Sends through the Otter channel when the gateway has it and lists it as an owner, so the run
  * is a channel owner's; else `chat.send`. Neither run may change an automation another chat
@@ -242,23 +263,26 @@ export const sendAsOwner = Effect.fnUntraced(function* (
 ): Effect.fn.Return<{ runId?: string }, Error | GatewayRefused> {
   if (g.methods.includes(OTTER_SEND) && holdsAll(g.scopes)) {
     // From this device: the run's calls to Otter's tools come here first.
-    const sent = yield* Effect.result(
-      g.client
-        .request(
-          OTTER_SEND,
-          { ...send, device },
-          {
-            timeoutMs: FILE_TIMEOUT_MS,
-          },
-        )
-        .pipe(read(accepted)),
-    );
-    if (sent._tag === "Success") return sent.success;
-    if (!/otter_not_owner/.test(sent.failure.message)) return yield* Effect.fail(sent.failure);
+    const sent = yield* g.client
+      .request(
+        OTTER_SEND,
+        { ...send, device },
+        {
+          timeoutMs: FILE_TIMEOUT_MS,
+        },
+      )
+      .pipe(
+        readAccepted,
+        Effect.mapError((error): Error | GatewayRefused | NotOwner =>
+          /otter_not_owner/.test(error.message) ? new NotOwner() : error,
+        ),
+        Effect.catchTag("NotOwner", () => Effect.succeed(null)),
+      );
+    if (sent) return sent;
   }
   return yield* g.client
     .request("chat.send", send, { timeoutMs: FILE_TIMEOUT_MS })
-    .pipe(read(accepted));
+    .pipe(readAccepted);
 });
 
 export const CONNECT_PROBLEMS: Record<string, string> = {

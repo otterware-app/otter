@@ -37,6 +37,26 @@ beforeEach(() => {
 });
 
 describe("theme tools", () => {
+  it("keeps unfamiliar theme fields when rewriting a library with a broken entry", async () => {
+    const theme = {
+      id: "custom",
+      label: "Custom",
+      appearance: "dark",
+      colors: { canvas: "#123456", future: "#456789" },
+      variants: { contrast: { text: "#112233" } },
+      future: { accent: true },
+    };
+    ui.values["otter:themes:v1"] = JSON.stringify([
+      null,
+      { id: "bad", colors: { canvas: 1 } },
+      theme,
+    ]);
+    await tool("save_theme")({ name: "Dusk", from: "ocean", wear: false });
+    expect(stored()).toContainEqual(theme);
+    expect(stored()).toHaveLength(2);
+    await tool("save_theme")({ theme: "custom", dark: { text: "#112244" } });
+    expect(stored()).toContainEqual({ ...theme, colors: { ...theme.colors, text: "#112244" } });
+  });
   it("lists the themes and what's worn", async () => {
     const list = await tool("list_themes")();
     expect(list.wearing).toBe("ocean");

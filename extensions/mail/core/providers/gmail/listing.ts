@@ -17,7 +17,7 @@ export function listMessageIdsPage(accountId: string, params: PageParams) {
   if (params.spamTrash !== false) query.set("includeSpamTrash", "true");
   for (const lid of params.labelIds ?? []) query.append("labelIds", lid);
   if (params.pageToken) query.set("pageToken", params.pageToken);
-  return askGmail(answers.listing, accountId, `/messages?${query}`).pipe(
+  return askGmail(answers.readListing, accountId, `/messages?${query}`).pipe(
     Effect.map(({ messages = [], nextPageToken, resultSizeEstimate = 0 }) => ({
       ids: messages.map((m) => m.id),
       nextPageToken,
@@ -30,7 +30,7 @@ export function searchMailPage(accountId: string, q: string, pageToken?: string,
   const query = new URLSearchParams({ q, maxResults: String(maxResults) });
   if (/\b(in|label):(spam|trash|anywhere)\b/i.test(q)) query.set("includeSpamTrash", "true");
   if (pageToken) query.set("pageToken", pageToken);
-  return askGmail(answers.searchPage, accountId, `/messages?${query}`).pipe(
+  return askGmail(answers.readSearchPage, accountId, `/messages?${query}`).pipe(
     Effect.map(({ messages: refs = [], nextPageToken, resultSizeEstimate = 0 }) => ({
       refs,
       nextPageToken,

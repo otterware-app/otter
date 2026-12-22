@@ -1,9 +1,9 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { parseMessage } from "../../protocols/index.ts";
 import { getMessageLabelIds } from "../../storage/mail-store.ts";
 import type { MessageDetail, MessageSummary } from "@otter/contracts/mail-model";
 import { attachmentName, formatAddresses, snippetOf } from "../imap/messages.ts";
-import { evaluate } from "@otter/runtime/effects";
 import type { Opened, ReplyHeaders, UnsubscribeHeaders } from "../provider.ts";
 import * as answers from "./answers.ts";
 import { labelsFor, stillInMailbox } from "./folders.ts";
@@ -118,7 +118,8 @@ const readMessages = (accountId: string, ids: string[], fields: string) =>
     ids.map((id) => ({ method: "GET", url: `${messagePath(id)}?$select=${fields}` })),
   );
 
-const messageIn = ({ body }: BatchResponse) => evaluate(() => answers.message.parse(body));
+const readMessage = S.decodeUnknownEffect(answers.message);
+const messageIn = ({ body }: BatchResponse) => readMessage(body);
 
 /**
  * Messages by id; those gone are left out. Sync (`readable`) leaves out those
@@ -303,7 +304,9 @@ const headersOf = (accountId: string, id: string) =>
       header: (name: string) =>
         message.internetMessageHeaders?.find((h) => h.name.toLowerCase() === name)?.value ?? null,
     })),
-    Effect.mapError((error) => (isNotFound(error) ? new MessageGone(id) : error)),
+    Effect.catchTag("GraphError", (error) =>
+      Effect.fail(isNotFound(error) ? new MessageGone(id) : error),
+    ),
   );
 
 export const getReplyHeaders = (accountId: string, id: string) =>

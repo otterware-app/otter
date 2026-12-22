@@ -1,5 +1,8 @@
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
+import * as Predicate from "effect/Predicate";
 import * as Data from "effect/Data";
 import { attempt, evaluate } from "@otter/shared/effects";
 import {
@@ -13,23 +16,21 @@ import {
   captureAuthorization,
   GMAIL_ACCESS_MISSING_MESSAGE,
   GOOGLE_UNAVAILABLE_MESSAGE,
-  SignInCancelledError,
-  SignInTimedOutError,
   type MailAccount,
   type GoogleAuth,
   type GoogleSignIn,
 } from "@otter/core";
 
-import { z } from "zod";
 import {
   oauthFile,
   storedTokens,
   tokenResponse,
-  tokenFailure,
+  readTokenFailure,
+  readTokenResponse,
   SignInExpired,
 } from "./oauth-file.ts";
 import { getCredentials } from "./credentials-store.ts";
-import { loopbackSignIn } from "./loopback-sign-in.ts";
+import { authorizationFailure, loopbackSignIn } from "./loopback-sign-in.ts";
 
 const AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -37,13 +38,21 @@ const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
 
 const IDENTITY_SCOPES = ["openid", "email", "profile"];
 
-const schema = storedTokens.extend({ clientId: z.string().optional() });
+const optionalText = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const userProfile = S.Struct({ email: optionalText, name: optionalText, picture: optionalText });
+const readProfile = S.decodeUnknownEffect(userProfile);
+const schema = S.StructWithRest(
+  S.Struct({ ...storedTokens.schema.fields, clientId: S.optional(S.String) }),
+  storedTokens.records,
+);
 class GoogleUnavailable extends Data.TaggedError("GoogleUnavailable")<{ message: string }> {
   override readonly name = "Error";
 }
 const UNAVAILABLE_ERRORS = new Set(["internal_failure", "server_error", "temporarily_unavailable"]);
-type StoredTokens = z.infer<typeof schema>;
-type TokenResponse = z.infer<typeof tokenResponse>;
+type StoredTokens = typeof schema.Type;
+type TokenResponse = typeof tokenResponse.Type;
 
 const tokenRequest = Effect.fnUntraced(function* (
   params: Record<string, string>,
@@ -63,8 +72,8 @@ const tokenRequest = Effect.fnUntraced(function* (
     const body: unknown = yield* attempt(() => response.json()).pipe(
       Effect.orElseSucceed(() => ({})),
     );
-    const json = tokenFailure.parse(body);
-    if (response.ok && !json.error) return yield* evaluate(() => tokenResponse.parse(body));
+    const json = yield* readTokenFailure(body);
+    if (response.ok && !json.error) return yield* readTokenResponse(body);
     const detail = json.error_description || json.error || `HTTP ${response.status}`;
     if (json.error === "invalid_grant")
       return yield* Effect.fail(
@@ -82,7 +91,7 @@ const tokenRequest = Effect.fnUntraced(function* (
   // An authorization code is spent on the first try; only a refresh can be repeated.
   if (params.grant_type !== "refresh_token") return yield* request;
   return yield* Effect.retry(request, {
-    while: (error) => error instanceof GoogleUnavailable,
+    while: Predicate.isTagged("GoogleUnavailable"),
     schedule: Schedule.recurs(2).pipe(
       Schedule.addDelay(({ attempt }) => Effect.succeed(attempt === 1 ? 1000 : 3000)),
     ),
@@ -152,13 +161,7 @@ const addAccount = Effect.fnUntraced(function* (
       check,
     );
     return yield* evaluate(() => toStored(clientId, response));
-  }).pipe(
-    Effect.mapError((err) =>
-      err instanceof SignInCancelledError || err instanceof SignInTimedOutError
-        ? err
-        : new Error(`Google OAuth authorization failed: ${String(err)}`, { cause: err }),
-    ),
-  );
+  }).pipe(authorizationFailure("Google OAuth authorization failed: "));
   // The other scopes are optional: the features that need them fall back without them.
   const wantsMail = !services || services.includes("mail");
   if (wantsMail && tokens.scope && !tokens.scope.split(" ").includes(GMAIL_MAIL_SCOPE)) {
@@ -222,15 +225,7 @@ const saveAccount = Effect.fnUntraced(function* (
     );
   }
   const body: unknown = yield* attempt(() => userInfoResponse.json());
-  const userInfo = yield* evaluate(() =>
-    z
-      .object({
-        email: z.string().optional().catch(undefined),
-        name: z.string().optional().catch(undefined),
-        picture: z.string().optional().catch(undefined),
-      })
-      .parse(body),
-  );
+  const userInfo = yield* readProfile(body);
   if (!userInfo.email) {
     return yield* Effect.fail(new Error("Google user info did not return an email address."));
   }

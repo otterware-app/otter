@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { useState } from "react";
 import { storageBackendResponseSchema, type StorageBackend } from "@otter/contracts/drive";
 import {
@@ -14,6 +15,8 @@ import { Field } from "@/ui/field";
 import { Input } from "@/ui/input";
 import { RowSelect } from "@/ui/select";
 import { toast } from "@/ui/toast";
+
+const readStorageBackendResponse = S.decodeUnknownSync(storageBackendResponseSchema);
 
 export function ConnectStorageDialog({
   open,
@@ -39,8 +42,8 @@ export function ConnectStorageDialog({
   async function connect() {
     setError(null);
     try {
-      const result = storageBackendResponseSchema.parse(
-        await api<unknown>(base, {
+      const result = readStorageBackendResponse(
+        await api(base, {
           method: "POST",
           body: JSON.stringify(storageInput(preset, form, makeDefault)),
         }),

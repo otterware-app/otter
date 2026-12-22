@@ -3,7 +3,7 @@ import type { Change, Tab, Workspace, WorkspaceExport } from "@otter/contracts/a
 import type { Core } from "./core.ts";
 import { csv, decimal } from "./csv.ts";
 import { type SqlRow } from "./sql.ts";
-import { ENTRIES, ENTRY_COLUMNS, type Filter, int, text } from "./store.ts";
+import { readRaw, ENTRIES, ENTRY_COLUMNS, type Filter, int, text } from "./store.ts";
 
 /** The ledger as a file: the entries shown as CSV, or the whole workspace. */
 export function exportFunctions(core: Core, tabs: () => Tab[]) {
@@ -99,10 +99,7 @@ export function exportFunctions(core: Core, tabs: () => Tab[]) {
       tabs: tabs(),
       entries: list.map((e, i) => ({
         ...e,
-        raw:
-          rows[i]!.raw === null
-            ? null
-            : (JSON.parse(String(rows[i]!.raw)) as Record<string, string>),
+        raw: rows[i]!.raw === null ? null : readRaw(String(rows[i]!.raw)),
         importName: text(rows[i]!.import_name),
       })),
       changes: [...allChanges()],

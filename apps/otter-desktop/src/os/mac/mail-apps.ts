@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 // Pass values to LaunchServices scripts as argv, never through string interpolation.
 
 import { execFile } from "node:child_process";
@@ -5,6 +6,15 @@ import { promisify } from "node:util";
 
 import type { MailApps } from "../types.ts";
 
+const readApps = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      apps: S.Array(S.Struct({ id: S.String, path: S.String, name: S.String })),
+      defaultId: S.NullOr(S.String),
+    }),
+  ),
+);
+const readStatus = S.decodeUnknownSync(S.fromJsonString(S.Struct({ status: S.Finite })));
 const execFileAsync = promisify(execFile);
 
 async function runJxa(script: string, args: string[] = []): Promise<string> {
@@ -59,7 +69,7 @@ function run(argv) {
 `;
 
 export async function listMailApps(): Promise<MailApps> {
-  const parsed = JSON.parse(await runJxa(LIST_SCRIPT)) as MailApps;
+  const parsed = readApps(await runJxa(LIST_SCRIPT));
   const seen = new Set<string>();
   const apps = parsed.apps.filter((a) => {
     if (seen.has(a.id)) return false;
@@ -70,7 +80,7 @@ export async function listMailApps(): Promise<MailApps> {
 }
 
 export async function setDefaultMailApp(bundleId: string): Promise<void> {
-  const { status } = JSON.parse(await runJxa(SET_SCRIPT, [bundleId])) as { status: number };
+  const { status } = readStatus(await runJxa(SET_SCRIPT, [bundleId]));
   if (status !== 0) {
     throw new Error(`LSSetDefaultHandlerForURLScheme failed with status ${status}`);
   }

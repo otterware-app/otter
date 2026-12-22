@@ -1,4 +1,6 @@
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
 import { randomBytes } from "node:crypto";
@@ -35,6 +37,16 @@ export type ToolAccess = {
   revoke(): void;
 };
 
+const portFile = S.StructWithRest(
+  S.Struct({
+    port: S.Finite.pipe(
+      S.withDecodingDefault(Effect.succeed(0)),
+      S.catchDecoding(() => Effect.succeed(Option.some(0))),
+    ),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const readConfiguration = S.decodeUnknownOption(portFile);
 const PORT_FILE = "mcp-server.json";
 const CLOSED = "The MCP server has closed.";
 type Chat = { caller: ToolCaller; controller: AbortController };
@@ -202,9 +214,9 @@ function start(state: Host) {
     { once: true },
   );
   const lifetime = Effect.gen(function* () {
-    const configuration = z
-      .looseObject({ port: z.number().catch(0) })
-      .safeParse(yield* readJson<unknown>(PORT_FILE)).data;
+    const configuration = Option.getOrUndefined(
+      readConfiguration(yield* readJson<unknown>(PORT_FILE)),
+    );
     const saved = configuration?.port ?? 0;
     if (state !== host()) return yield* Effect.fail(new Error(CLOSED));
     const run = yield* FiberSet.makeRuntime();

@@ -1,3 +1,7 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
+import { mutationSchema } from "@otter/runtime/identity/outbox";
 import * as Effect from "effect/Effect";
 /**
  * The made-up relay: a pretend Otter account (the Personal mailbox's Robin) and its store, kept in
@@ -79,6 +83,15 @@ type State = {
   /** Signed out of the Otter account: the web app's session (a cookie) stays out across reloads. */
   signedOut?: boolean;
 };
+const isState = S.is(
+  S.Struct({
+    version: S.Literal(STATE_VERSION),
+    head: S.Finite,
+    entries: S.Record(recordKey, S.Unknown),
+    clients: S.Record(recordKey, S.Finite),
+  }),
+);
+const readState = S.decodeUnknownOption(S.declare((value): value is State => isState(value)));
 
 let state: State;
 
@@ -126,7 +139,7 @@ async function answerAuth(route: string, body: Record<string, unknown>): Promise
   };
   switch (route) {
     case "POST /v1/auth/sign-in/social": {
-      const idToken = (body.idToken as { token?: string } | undefined)?.token;
+      const idToken = hasToken(body.idToken) ? body.idToken.token : undefined;
       if (idToken !== DEMO_ID_TOKEN) return json({ message: "Invalid ID token" }, 401);
       await setSignedOut(false);
       return new Response(
@@ -179,6 +192,17 @@ function store(): AgentStore {
   };
 }
 
+export const readSyncRequest = S.decodeUnknownSync(
+  S.Struct({
+    client: S.String,
+    since: S.Finite,
+    mutations: S.mutable(S.Array(S.Struct({ id: S.Finite, mutation: mutationSchema }))),
+  }),
+);
+const readAuth = S.decodeUnknownSync(
+  S.Struct({ idToken: S.optional(S.Unknown), token: S.optional(S.Unknown) }),
+);
+const hasToken = S.is(S.Struct({ token: S.String }));
 function sync(request: AgentSyncRequest): AgentSyncResponse {
   const last = state.clients[request.client] ?? 0;
   const agents = store();
@@ -215,10 +239,10 @@ const json = (body: unknown, status = 200) =>
 
 /** The relay's answer to a request the app made of it. */
 export async function answerRelay(url: URL, method: string, rawBody: unknown): Promise<Response> {
-  const body = typeof rawBody === "string" && rawBody ? (JSON.parse(rawBody) as unknown) : {};
+  const body: unknown = typeof rawBody === "string" && rawBody ? JSON.parse(rawBody) : {};
   const route = `${method} ${url.pathname}`;
   if (url.pathname.startsWith("/v1/auth/"))
-    return (await answerAuth(route, body as Record<string, unknown>)) ?? json({}, 404);
+    return (await answerAuth(route, readAuth(body))) ?? json({}, 404);
   if (route === "GET /v1/me") {
     if (state.signedOut) return json({ error: "Not signed in." }, 401);
     return json({
@@ -247,7 +271,7 @@ export async function answerRelay(url: URL, method: string, rawBody: unknown): P
   if (url.pathname.startsWith("/v1/accounts/") && (method === "PUT" || method === "DELETE")) {
     return json(null, 204);
   }
-  if (route === "POST /v1/agent-sync") return json(sync(body as AgentSyncRequest));
+  if (route === "POST /v1/agent-sync") return json(sync(readSyncRequest(body)));
   if (route === "GET /v1/agent-channels") return json({ channels: [] });
   if (route === "POST /v1/outlook/watch") {
     return json({
@@ -314,8 +338,10 @@ export async function installFakeRelay(demoFiles: Platform["files"]): Promise<vo
     },
   ];
   const bytes = await files.read(STATE_FILE);
-  const saved = bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as State) : null;
-  if (saved?.version === STATE_VERSION) {
+  const saved = bytes
+    ? Option.getOrNull(readState(JSON.parse(new TextDecoder().decode(bytes))))
+    : null;
+  if (saved) {
     state = saved;
   } else {
     state = {

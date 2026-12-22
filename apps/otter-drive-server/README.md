@@ -8,7 +8,7 @@ artifact versioning, and the `otterdrive` CLI.
 
 - `apps/otter-drive-server` (`@otter/otter-drive-server`): the web app and API, a Cloudflare Worker (this README).
 - `apps/otter-drive-cli` (`otterdrive`): the installable Node.js CLI, with browser/device login and JSON output.
-- `packages/contracts/src/drive.ts` (`@otter/contracts/drive`): the Zod request and response
+- `packages/contracts/src/drive.ts` (`@otter/contracts/drive`): the Effect Schema request and response
   schemas both clients share. Every public API schema lives there.
 - `skills/otterdrive`: the agent skill for the CLI.
 - Cloudflare D1: users, sessions, recursive folders, shared drive invitations, API keys, artifact

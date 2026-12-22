@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import type { ComposeAttachment } from "@otter/contracts/mail-model";
 import { fromBase64, sha256Hex, toBase64 } from "@otter/shared/bytes";
 import { UserError } from "@otter/runtime/logger";
@@ -27,22 +27,24 @@ function uploadId(response: Response) {
   }
 }
 
-const files = z.object({
-  value: z
-    .array(
-      z.object({
-        id: z.string(),
-        name: z.string(),
-        size: z.number(),
-        isInline: z.boolean().nullish(),
-      }),
-    )
-    .optional(),
-  "@odata.nextLink": z.string().optional(),
+const files = S.Struct({
+  value: S.optional(
+    S.mutable(
+      S.Array(
+        S.Struct({
+          id: S.String,
+          name: S.String,
+          size: S.Finite,
+          isInline: S.optional(S.NullOr(S.Boolean)),
+        }),
+      ),
+    ),
+  ),
+  "@odata.nextLink": S.optional(S.String),
 });
-type FileInfo = NonNullable<z.infer<typeof files>["value"]>[number];
-const attached = z.object({ id: z.string().optional() });
-const uploadSession = z.object({ uploadUrl: z.string() });
+type FileInfo = NonNullable<(typeof files.Type)["value"]>[number];
+const attached = S.Struct({ id: S.optional(S.String) });
+const uploadSession = S.Struct({ uploadUrl: S.String });
 
 export const draftFiles = Effect.fnUntraced(function* (accountId: string, id: string) {
   const owner = mailboxSession(accountId);
@@ -50,7 +52,7 @@ export const draftFiles = Effect.fnUntraced(function* (accountId: string, id: st
   let next: string | undefined = `${messagePath(id)}/attachments?$select=id,name,size,isInline`;
   while (next) {
     yield* evaluate(owner.assertActive);
-    const page: z.infer<typeof files> = yield* askGraph(files, accountId, next);
+    const page: typeof files.Type = yield* askGraph(files, accountId, next);
     found.push(...(page.value ?? []));
     next = page["@odata.nextLink"];
   }
@@ -180,7 +182,9 @@ export const verifyUpload = Effect.fnUntraced(function* (
     yield* evaluate(owner.assertActive);
     const path = `${messagePath(saved.id)}/attachments/${encodeURIComponent(id)}/$value`;
     const bytes = yield* askGraphBytes(accountId, path).pipe(
-      Effect.catchIf(isNotFound, () => Effect.fail(new DraftChanged())),
+      Effect.catchTag("GraphError", (error) =>
+        Effect.fail(isNotFound(error) ? new DraftChanged() : error),
+      ),
     );
     const digest = yield* sha256Hex(bytes);
     const index = unmatched.findIndex((file) => matches(file) && digest === file.digest);

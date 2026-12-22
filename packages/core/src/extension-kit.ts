@@ -6,6 +6,15 @@ export type {
 } from "@otter/runtime/extensions";
 export type { ConnectionProvider } from "@otter/runtime/connections/registry";
 export { platform, interactionsFor, type Platform } from "@otter/runtime/platform";
+export {
+  connectionFailure,
+  ProviderOffline,
+  ProviderSignedOut,
+  ProviderTimedOut,
+  providerRefusal,
+  type ProviderFailure,
+  retryAt,
+} from "@otter/runtime/connections/provider-failure";
 export { attempt, evaluate } from "@otter/runtime/effects";
 export { subscribe, supervised, background } from "@otter/runtime/background";
 export { broadcast } from "@otter/runtime/events";

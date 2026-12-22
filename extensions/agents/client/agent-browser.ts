@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import type { ChatStep, ChatTurn } from "@otter/contracts/chats";
 import { host } from "@otter/client/host";
 import { agentApi, type BrowserView, type ProviderKind } from "./api.ts";
@@ -68,6 +69,10 @@ export function hasLiveBrowserActivity({
 }
 
 const decoder = new TextDecoder();
+const isSize = S.is(S.Struct({ cssWidth: S.Finite, cssHeight: S.Finite }));
+const readPage = S.decodeUnknownSync(
+  S.fromJsonString(S.Struct({ type: S.optional(S.Unknown), url: S.optional(S.Unknown) })),
+);
 
 /** A screencast frame (OpenClaw's): a 4-byte header length, the header's JSON, then the JPEG. Null when cut short. */
 export function screencastFrame(buffer: ArrayBuffer): {
@@ -78,15 +83,15 @@ export function screencastFrame(buffer: ArrayBuffer): {
   if (buffer.byteLength < 4) return null;
   const header = new DataView(buffer).getUint32(0);
   if (buffer.byteLength < 4 + header) return null;
-  let meta: { cssWidth?: number; cssHeight?: number };
+  let meta: unknown;
   try {
-    meta = JSON.parse(decoder.decode(new Uint8Array(buffer, 4, header))) as typeof meta;
+    meta = JSON.parse(decoder.decode(new Uint8Array(buffer, 4, header)));
   } catch {
     return null;
   }
   return {
     size:
-      meta.cssWidth && meta.cssHeight
+      isSize(meta) && meta.cssWidth && meta.cssHeight
         ? { cssWidth: meta.cssWidth, cssHeight: meta.cssHeight }
         : null,
     jpeg: new Uint8Array(buffer, 4 + header),
@@ -95,8 +100,12 @@ export function screencastFrame(buffer: ArrayBuffer): {
 
 /** The page a screencast's text message says the tab is on, when it says. */
 export function screencastPage(message: string): string | null {
-  const parsed = JSON.parse(message) as { type?: string; url?: string };
-  return parsed.url && (parsed.type === "ready" || parsed.type === "meta") ? parsed.url : null;
+  const parsed = readPage(message);
+  return typeof parsed.url === "string" &&
+    parsed.url &&
+    (parsed.type === "ready" || parsed.type === "meta")
+    ? parsed.url
+    : null;
 }
 
 /**

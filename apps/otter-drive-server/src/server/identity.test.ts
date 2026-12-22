@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { createServer } from "node:http";
 import { Database } from "./test-database";
@@ -8,6 +9,13 @@ import { authenticate } from "./actor";
 import { deleteIdentity, identityRequest } from "./identity";
 import { browserAuth } from "./browser-auth";
 import type { Env } from "./types";
+
+const readStart = S.decodeUnknownSync(S.Struct({ url: S.String }));
+const readCode = S.decodeUnknownSync(S.Struct({ user_code: S.String, device_code: S.String }));
+const readToken = S.decodeUnknownSync(S.Struct({ access_token: S.String }));
+const readDevice = S.decodeUnknownSync(
+  S.Struct({ token: S.String, user: S.Struct({ id: S.String }), expiresAt: S.Finite }),
+);
 
 let server: ReturnType<typeof createServer>;
 let issuer: string;
@@ -186,7 +194,7 @@ async function login(sub = "stable-otter-id", email = "owner@example.com", verif
     }),
   );
   expect(start.status).toBe(200);
-  const url = new URL(((await start.json()) as { url: string }).url);
+  const url = new URL(readStart(await start.json()).url);
   expect(url.searchParams.get("code_challenge_method")).toBe("S256");
   const code = crypto.randomUUID();
   codes.set(code, {
@@ -409,10 +417,7 @@ describe("shared Otter identity", () => {
       scope: "openid profile email offline_access",
     });
     expect(codeResponse.status).toBe(200);
-    const code = (await codeResponse.json()) as {
-      user_code: string;
-      device_code: string;
-    };
+    const code = readCode(await codeResponse.json());
     const claim = await auth.handler(
       new Request(`${env.APP_URL}/api/auth/device?user_code=${code.user_code}`, { headers }),
     );
@@ -425,7 +430,7 @@ describe("shared Otter identity", () => {
       client_id: "otterdrive-cli",
     });
     expect(granted.status, await granted.clone().text()).toBe(200);
-    const token = (await granted.json()) as { access_token: string };
+    const token = readToken(await granted.json());
     const actor = await Effect.runPromise(
       authenticate(
         new Request(`${env.APP_URL}/api/v1/me`, {
@@ -516,11 +521,7 @@ it("reuses an Otter suite account for a native token and a browser cookie", asyn
     }),
   );
   expect(response.status, await response.clone().text()).toBe(200);
-  const device = (await response.json()) as {
-    token: string;
-    user: { id: string };
-    expiresAt: number;
-  };
+  const device = readDevice(await response.json());
   expect(device.user.id).toBe("stable-otter-id");
   expect(device.expiresAt).toBeLessThanOrEqual(Date.now() + 900_000);
   expect(response.headers.get("set-cookie")).toContain("otterdrive.session_token");

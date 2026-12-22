@@ -1,12 +1,16 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 /**
  * Bucket credentials at rest: AES-256-GCM under a key derived (HKDF) from
  * `STORAGE_CREDENTIALS_KEY`, or from `BETTER_AUTH_SECRET` when that isn't
  * set, so no new secret is needed to deploy. The backend's id is the
  * additional data: a ciphertext copied onto another row won't decrypt.
  */
-import { z } from "zod";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
+
+const readCredentials = S.decodeUnknownSync(S.Record(recordKey, S.String));
+
 const encoder = new TextEncoder();
 const VERSION = "v1";
 
@@ -91,7 +95,5 @@ export const openCredentials = Effect.fnUntraced(function* (
       fromBase64(sealed),
     ),
   );
-  return yield* evaluate(() =>
-    z.record(z.string(), z.string()).parse(JSON.parse(new TextDecoder().decode(plain))),
-  );
+  return yield* evaluate(() => readCredentials(JSON.parse(new TextDecoder().decode(plain))));
 });

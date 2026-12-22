@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
 import type { ChatSave } from "@otter/contracts/chats";
 import { ipc } from "@otter/client/bridge";
 import { readChatStorage, writeChatStorage } from "./chat-device.ts";
@@ -14,26 +16,20 @@ type Checkpoint = {
 let checkpoint: Checkpoint | undefined;
 let replay: Promise<void> | undefined;
 
+const isSave = S.is(
+  S.Struct({
+    chat: S.Struct({ id: S.String, tabs: S.Array(S.Unknown) }),
+    turns: S.Array(S.Struct({ id: S.String, text: S.String })),
+    turnIds: S.Array(S.String),
+    removed: S.Array(S.String),
+  }),
+);
+const readPending = S.decodeUnknownSync(
+  readableItems(S.declare((value): value is ChatSave => isSave(value))),
+);
 function read(owner: string): Checkpoint {
-  const saved = readChatStorage<ChatSave[]>(owner, "pending", [], MAX_CHECKPOINT_CHARS);
-  const pending = new Map<string, ChatSave>();
-  if (Array.isArray(saved)) {
-    for (const change of saved) {
-      if (
-        typeof change?.chat?.id === "string" &&
-        Array.isArray(change.chat.tabs) &&
-        Array.isArray(change.turns) &&
-        change.turns.every(
-          (turn) => typeof turn?.id === "string" && typeof turn.text === "string",
-        ) &&
-        Array.isArray(change.turnIds) &&
-        change.turnIds.every((id) => typeof id === "string") &&
-        Array.isArray(change.removed) &&
-        change.removed.every((id) => typeof id === "string")
-      )
-        pending.set(change.chat.id, change);
-    }
-  }
+  const saved = readChatStorage(owner, "pending", readPending, [], MAX_CHECKPOINT_CHARS);
+  const pending = new Map(saved.map((change) => [change.chat.id, change]));
   return { owner, pending, durable: true };
 }
 

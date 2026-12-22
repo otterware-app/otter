@@ -1,6 +1,9 @@
-import { readableRows, historySchema, sessionsSchema } from "./rows.ts";
-import { read, FILE_TIMEOUT_MS } from "./gateway.ts";
-import { z } from "zod";
+import { optionalString } from "./rows.ts";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
+import { read, readChatHistory, readSessions, FILE_TIMEOUT_MS } from "./gateway.ts";
+
 import * as Effect from "effect/Effect";
 import {
   evaluate,
@@ -16,7 +19,49 @@ import { writeTitle, keepTitle } from "./titles.ts";
 import { forkEntry } from "./forks.ts";
 import type { Session, Methods } from "./session.ts";
 
-const optionalString = z.string().optional().catch(undefined);
+const readArtifact = read(
+  S.Struct({
+    artifact: S.Struct({
+      title: S.String,
+      mimeType: optionalString,
+    }),
+    data: optionalString,
+    encoding: optionalString,
+    url: optionalString,
+  }),
+);
+
+const readAssets = read(
+  S.Struct({
+    assets: readableItems(
+      S.Struct({
+        content: optionalString,
+        mimeType: optionalString,
+        error: optionalString,
+      }),
+    ),
+  }),
+);
+
+const readFile = read(
+  S.Struct({
+    file: S.optional(
+      S.Struct({
+        name: optionalString,
+        content: optionalString,
+        contentEncoding: optionalString,
+        mimeType: optionalString,
+      }),
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+    reason: optionalString,
+  }),
+);
+
+const readTextFile = read(S.Struct({ file: S.Struct({ name: S.String, content: S.String }) }));
+
+const readCopy = read(S.Struct({ key: S.String }));
+
+const readFork = read(S.Struct({ sessionKey: S.String }));
 
 export function sessionMethods(
   gateway: Session["connection"]["gateway"],
@@ -47,7 +92,7 @@ export function sessionMethods(
             excludeSubagents: true,
             excludeSystem: true,
           })
-          .pipe(read(sessionsSchema));
+          .pipe(readSessions);
         return (result.sessions ?? []).map((s): ChatSession => ({
           id: String(s.key),
           title:
@@ -66,7 +111,7 @@ export function sessionMethods(
         const g = yield* gateway(settings);
         const result = yield* g.client
           .request("chat.history", { sessionKey: sessionId, limit: 500 })
-          .pipe(read(historySchema));
+          .pipe(readChatHistory);
         return transcript(result.messages ?? []);
       });
     },
@@ -88,19 +133,7 @@ export function sessionMethods(
               },
               { timeoutMs: FILE_TIMEOUT_MS },
             )
-            .pipe(
-              read(
-                z.object({
-                  artifact: z.object({
-                    title: z.string(),
-                    mimeType: optionalString,
-                  }),
-                  data: optionalString,
-                  encoding: optionalString,
-                  url: optionalString,
-                }),
-              ),
-            );
+            .pipe(readArtifact);
           if (result.encoding === "base64" && result.data)
             return yield* evaluate(() =>
               chatFile(result.artifact.title, fromBase64(result.data!), result.artifact.mimeType),
@@ -125,19 +158,7 @@ export function sessionMethods(
           const ref = encodeURIComponent(path.split("/").pop() || "image");
           const result = yield* g.client
             .request("sessions.files.assets", { sessionKey: sessionId, path, refs: [ref] })
-            .pipe(
-              read(
-                z.object({
-                  assets: readableRows(
-                    z.object({
-                      content: optionalString,
-                      mimeType: optionalString,
-                      error: optionalString,
-                    }),
-                  ),
-                }),
-              ),
-            );
+            .pipe(readAssets);
           const asset = result.assets[0];
           if (asset?.content !== undefined)
             return yield* evaluate(() =>
@@ -157,22 +178,7 @@ export function sessionMethods(
           "This file is outside the agent's workspace on the OpenClaw machine. Ask it to save the file in its workspace, or attach it.";
         const result = yield* g.client
           .request("sessions.files.get", { sessionKey: sessionId, path })
-          .pipe(
-            read(
-              z.object({
-                file: z
-                  .object({
-                    name: optionalString,
-                    content: optionalString,
-                    contentEncoding: optionalString,
-                    mimeType: optionalString,
-                  })
-                  .optional()
-                  .catch(undefined),
-                reason: optionalString,
-              }),
-            ),
-          )
+          .pipe(readFile)
           .pipe(
             Effect.mapError((error) =>
               /not found|outside/i.test(String(error)) ? new Error(unreadable) : error,
@@ -189,7 +195,7 @@ export function sessionMethods(
               },
               { timeoutMs: FILE_TIMEOUT_MS },
             )
-            .pipe(read(z.object({ file: z.object({ name: z.string(), content: z.string() }) })))
+            .pipe(readTextFile)
             .pipe(
               Effect.mapError((error) =>
                 /unknown method/i.test(String(error))
@@ -227,12 +233,12 @@ export function sessionMethods(
               parentSessionKey: sessionId,
               fork: true,
             })
-            .pipe(read(z.object({ key: z.string() })));
+            .pipe(readCopy);
           return copy.key;
         }
         const result = yield* g.client
           .request("chat.history", { sessionKey: sessionId, limit: 500 })
-          .pipe(read(historySchema));
+          .pipe(readChatHistory);
         const entryId = forkEntry(result.messages ?? [], before);
         if (!entryId)
           return yield* Effect.fail(new Error("OpenClaw doesn't have this message any more."));
@@ -241,7 +247,7 @@ export function sessionMethods(
             sessionKey: sessionId,
             entryId,
           })
-          .pipe(read(z.object({ sessionKey: z.string() })));
+          .pipe(readFork);
         return forked.sessionKey;
       });
     },

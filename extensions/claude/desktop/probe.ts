@@ -1,6 +1,7 @@
 import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
@@ -19,10 +20,12 @@ const VERSION_TIMEOUT_MS = 10_000;
 
 const runFile = promisify(execFile);
 
-const transient = z.union([
-  z.object({ signal: z.enum(["SIGTERM", "SIGKILL", "SIGHUP"]) }),
-  z.object({ code: z.enum(["EAGAIN", "ETXTBSY"]) }),
+const transient = S.Union([
+  S.Struct({ signal: S.Literals(["SIGTERM", "SIGKILL", "SIGHUP"]) }),
+  S.Struct({ code: S.Literals(["EAGAIN", "ETXTBSY"]) }),
 ]);
+const isTransient = S.is(transient);
+
 export const claudeVersion = Effect.fnUntraced(function* (
   settings: ClaudeSettings,
   activity: AgentActivity,
@@ -44,7 +47,7 @@ export const claudeVersion = Effect.fnUntraced(function* (
     Effect.retry({
       times: 1,
       while: (error) => {
-        if (!transient.safeParse(error).success || activity.closed) return false;
+        if (!isTransient(error) || activity.closed) return false;
         return Fiber.await(activity.run(Effect.sleep(250))).pipe(
           Effect.map((exit) => Exit.isSuccess(exit) && !activity.closed),
         );
@@ -77,21 +80,35 @@ const EFFORT_LABELS: Record<string, string> = {
   max: "Max",
 };
 
-const text = z.string().optional().catch(undefined);
-const model = z.object({
-  value: z.string(),
-  displayName: z.string(),
-  supportedEffortLevels: z.array(z.string()).catch([]),
-  supportsFastMode: z.boolean().catch(false),
+const text = S.optional(S.String).pipe(
+  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+);
+const model = S.Struct({
+  value: S.String,
+  displayName: S.String,
+  supportedEffortLevels: S.Array(S.String).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+    S.withDecodingDefaultType(Effect.sync(() => [])),
+  ),
+  supportsFastMode: S.Boolean.pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(false))),
+    S.withDecodingDefault(Effect.succeed(false)),
+  ),
 });
-type ModelInfo = z.infer<typeof model>;
-const initialization = z.object({
-  models: z.array(model),
-  commands: z.array(z.object({ name: z.string(), description: text })).catch([]),
-  account: z
-    .object({ subscriptionType: text, tokenSource: text, apiProvider: text, email: text })
-    .nullish(),
+type ModelInfo = typeof model.Type;
+const initialization = S.Struct({
+  models: S.Array(model),
+  commands: S.Array(S.Struct({ name: S.String, description: text })).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+    S.withDecodingDefaultType(Effect.sync(() => [])),
+  ),
+  account: S.optional(
+    S.NullOr(
+      S.Struct({ subscriptionType: text, tokenSource: text, apiProvider: text, email: text }),
+    ),
+  ),
 });
+const readInitialization = S.decodeUnknownEffect(initialization);
 
 function modelOptions(m: ModelInfo): ProviderModelOption[] {
   const options: ProviderModelOption[] = [];
@@ -168,7 +185,7 @@ export const probe = Effect.fn("Claude.probe")(function* (settings: ClaudeSettin
     (query) => evaluate(() => query.close()).pipe(Effect.ignore),
   );
   const value = yield* attempt(() => q.initializationResult());
-  const init = yield* evaluate(() => initialization.parse(value));
+  const init = yield* readInitialization(value);
   const models = init.models.map((m) => ({
     slug: m.value,
     name: m.displayName,

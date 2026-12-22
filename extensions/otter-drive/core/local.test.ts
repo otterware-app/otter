@@ -5,7 +5,7 @@ import { drainWrites, setPlatform, writesUnderway } from "@otter/core/testing";
 import { utf8Encode } from "@otter/core/extension-kit";
 
 import * as drive from "./drive.ts";
-import { keptArtifacts } from "./answers.ts";
+import { readKeptArtifacts } from "./answers.ts";
 import * as local from "./local.ts";
 import { call } from "./transport.ts";
 
@@ -255,7 +255,7 @@ describe("what this device keeps", () => {
     expect(live[0]?.thumbnailUrl).toBe(thumbnailUrl);
     await run(drainWrites);
     const key = "artifacts\nf1";
-    expect((await run(local.savedList(keptArtifacts, user!, key)))?.data).toMatchObject([
+    expect((await run(local.savedList(readKeptArtifacts, user!, key)))?.data).toMatchObject([
       { thumbnailUrl: null },
     ]);
     await run(local.saveList(user!, key, [{ ...live[0], thumbnailUrl: THUMBNAIL + "old" }]));

@@ -1,4 +1,3 @@
-import type { z } from "zod";
 import * as Effect from "effect/Effect";
 import { getOtterUser } from "@otter/core/extension-kit";
 import * as answers from "./answers.ts";
@@ -32,8 +31,8 @@ export const artifacts = Effect.fnUntraced(function* (folderId: string, archived
     const query = new URLSearchParams({ limit: "100", preview: "true" });
     if (archived) query.set("archived", "only");
     if (cursor) query.set("cursor", cursor);
-    const page: z.infer<typeof answers.artifacts> = yield* askList(
-      answers.artifacts,
+    const page: answers.ArtifactList = yield* askList(
+      answers.readArtifacts,
       `${API}/artifacts?${query}`,
       auth,
       folderId,
@@ -57,7 +56,7 @@ export const artifacts = Effect.fnUntraced(function* (folderId: string, archived
 
 export const sharedWithMe = Effect.fnUntraced(function* () {
   const auth = yield* reachable(undefined);
-  const result = yield* askList(answers.shared, `${API}/shared`, auth);
+  const result = yield* askList(answers.readShared, `${API}/shared`, auth);
   const raws = result.data.flatMap((item) =>
     item.type === "artifact" && item.artifact ? [item.artifact] : [],
   );
@@ -89,7 +88,7 @@ export const saved = Effect.fnUntraced(function* (
   const user = getOtterUser()?.id;
   if (!user) return null;
   const auth = { hidden: yield* readHidden };
-  const folders = yield* local.savedList(answers.keptFolders, user, "folders");
+  const folders = yield* local.savedList(answers.readKeptFolders, user, "folders");
   if (getOtterUser()?.id !== user) return null;
   const list = folders?.data ?? [];
   if (what === "folders") {
@@ -100,7 +99,7 @@ export const saved = Effect.fnUntraced(function* (
   if (what === "artifacts" && !folderId) return null;
   if (refusal(list, auth, what === "artifacts" ? folderId : undefined)) return null;
   const documents = yield* local.savedList(
-    answers.keptArtifacts,
+    answers.readKeptArtifacts,
     user,
     what === "artifacts" ? `artifacts\n${folderId}` : "shared",
   );

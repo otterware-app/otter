@@ -1,4 +1,12 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const readSaved = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({ tabs: S.Array(S.Record(recordKey, S.Unknown)), activeId: S.NullOr(S.String) }),
+  ),
+);
 
 let storage: Map<string, string>;
 
@@ -154,10 +162,7 @@ describe("pinned browser tabs", () => {
     store1.updateTab(a, { url: "https://github.com/org/repo/pulls" });
     store1.selectTab(a);
 
-    const raw = JSON.parse(storage.get("gmail:browser-tabs") ?? "{}") as {
-      tabs: Record<string, unknown>[];
-      activeId: string | null;
-    };
+    const raw = readSaved(storage.get("gmail:browser-tabs") ?? "{}");
     expect(raw.tabs[0]).toMatchObject({
       id: a,
       url: "https://github.com/org/repo/pulls",

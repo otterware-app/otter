@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,6 +11,8 @@ import { api } from "#/lib/api";
 import { authClient } from "#/lib/auth-client";
 import { toast } from "@/ui/toast";
 import { announceSharingChanged } from "../folders";
+
+const readSharingResponse = S.decodeUnknownSync(sharingResponseSchema);
 
 export type ShareTarget =
   | { type: "folder"; id: string; name: string }
@@ -32,7 +35,7 @@ export function useSharing(target: ShareTarget, onDone: () => void) {
   const queryKey = ["sharing", target.type, target.id];
   const sharing = useQuery({
     queryKey,
-    queryFn: async () => sharingResponseSchema.parse(await api<unknown>(path, { folderId })).data,
+    queryFn: async () => readSharingResponse(await api(path, { folderId })).data,
   });
   const [busy, setBusy] = useState(false);
 
@@ -47,7 +50,7 @@ export function useSharing(target: ShareTarget, onDone: () => void) {
         onDone();
         return null;
       }
-      const response = sharingResponseSchema.parse(result);
+      const response = readSharingResponse(result);
       queryClient.setQueryData(queryKey, response.data);
       announceSharingChanged();
       void queryClient.invalidateQueries({ queryKey: ["artifacts"] });

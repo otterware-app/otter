@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
 import { setPlatform } from "@otter/core/testing";
 import { selectedMessageLink, type Platform } from "@otter/core/extension-kit";
@@ -8,6 +10,7 @@ import {
   addTodoistReminder,
   deleteTodoistReminder,
   todoistSections,
+  todoistReminders,
   todoistCollaborators,
   completeTodoistTask,
   connectTodoist,
@@ -33,14 +36,24 @@ const fetchMock = vi.fn<typeof fetch>();
 const broadcast = vi.fn();
 const requestId = "b97b5a38-868b-4dcf-91d2-945626345245";
 const success = () => Response.json({ sync_status: { [requestId]: "ok" } });
+const readCommands = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Array(
+      S.StructWithRest(
+        S.Struct({
+          type: S.String,
+          uuid: S.String,
+          temp_id: S.optional(S.String),
+          args: S.Record(recordKey, S.Unknown),
+        }),
+        [S.Record(recordKey, S.Unknown)],
+      ),
+    ),
+  ),
+);
 const body = () => {
   const form = fetchMock.mock.calls.at(-1)?.[1]?.body as URLSearchParams;
-  return JSON.parse(form.get("commands")!)[0] as {
-    type: string;
-    uuid: string;
-    temp_id?: string;
-    args: Record<string, unknown>;
-  };
+  return readCommands(form.get("commands")!)[0]!;
 };
 
 beforeEach(() => {
@@ -303,7 +316,7 @@ describe("Todoist task management", () => {
     await connect();
     const moveRequestId = crypto.randomUUID();
     fetchMock.mockImplementation(async (_url, options) => {
-      const c = JSON.parse((options!.body as URLSearchParams).get("commands")!)[0];
+      const c = readCommands((options!.body as URLSearchParams).get("commands")!)[0]!;
       return Response.json({ sync_status: { [c.uuid]: "ok" } });
     });
     const input = {
@@ -315,7 +328,7 @@ describe("Todoist task management", () => {
       moveRequestId,
     };
     await Effect.runPromise(updateTodoistTask(input));
-    const first = JSON.parse(
+    const first = readCommands(
       (fetchMock.mock.calls[0]![1]!.body as URLSearchParams).get("commands")!,
     )[0];
     expect(first).toEqual({
@@ -326,8 +339,24 @@ describe("Todoist task management", () => {
     expect(body().args.due).toBeNull();
     await Effect.runPromise(updateTodoistTask(input));
     expect(
-      JSON.parse((fetchMock.mock.calls[2]![1]!.body as URLSearchParams).get("commands")!)[0],
+      readCommands((fetchMock.mock.calls[2]![1]!.body as URLSearchParams).get("commands")!)[0],
     ).toEqual(first);
+  });
+  it("keeps a reminder date when the provider supplies an unreadable display string", async () => {
+    await connect();
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        results: [{}, { id: "r", due: { date: "2026-03-26", string: 42, future: "kept" } }],
+      }),
+    );
+    expect(await Effect.runPromise(todoistReminders("task"))).toEqual([
+      {
+        id: "r",
+        type: "",
+        minute_offset: 0,
+        due: { date: "2026-03-26", string: "", future: "kept" },
+      },
+    ]);
   });
   it("adds a timed reminder for the item, then removes it", async () => {
     await connect();

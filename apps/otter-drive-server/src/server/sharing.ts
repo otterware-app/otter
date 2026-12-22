@@ -1,13 +1,16 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { sharingResponseSchema } from "@otter/contracts/drive";
 import { canReadWithKey } from "./actor";
-import { HttpError, json, parse } from "./http";
+import { HttpError, json } from "./http";
 import { describeSharing } from "./sharing/details";
 import { addPeople } from "./sharing/invitations";
 import { changeLink } from "./sharing/links";
 import { changePerson } from "./sharing/people";
 import { folderChain, loadFolderTarget, loadArtifactTarget, type Target } from "./sharing/target";
 import type { AuthenticatedActor, Env } from "./types";
+
+const readSharingResponse = S.decodeUnknownEffect(sharingResponseSchema, { errors: "all" });
 
 export { acceptLink } from "./sharing/links";
 export { suggestPeople } from "./sharing/people";
@@ -21,7 +24,7 @@ const respond = Effect.fnUntraced(function* (
   extra: { notified?: boolean } = {},
 ) {
   return json(
-    yield* parse(sharingResponseSchema, {
+    yield* readSharingResponse({
       data: yield* describeSharing(env, actor, target),
       ...extra,
     }),

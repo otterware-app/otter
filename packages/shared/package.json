@@ -24,7 +24,8 @@
     "./error-reports": "./src/error-reports.ts",
     "./third-party-licenses": "./src/third-party-licenses.ts",
     "./google-jwt": "./src/google-jwt.ts",
-    "./bytes": "./src/bytes.ts"
+    "./bytes": "./src/bytes.ts",
+    "./schema": "./src/schema.ts"
   },
   "scripts": {
     "test": "vp test run",
@@ -34,8 +35,7 @@
     "@otter/contracts": "workspace:*",
     "@sentry/core": "11.28.0",
     "effect": "catalog:",
-    "jose": "^6.3.1",
-    "zod": "^4.6.7"
+    "jose": "^6.3.1"
   },
   "devDependencies": {
     "@types/node": "catalog:",

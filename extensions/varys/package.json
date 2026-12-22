@@ -23,8 +23,7 @@
     "@otter/ui": "workspace:*",
     "effect": "catalog:",
     "neverthrow": "8.2.0",
-    "react": "catalog:",
-    "zod": "^4.6.7"
+    "react": "catalog:"
   },
   "devDependencies": {
     "@otter/mobile": "workspace:*",

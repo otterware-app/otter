@@ -1,5 +1,6 @@
+import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { ARCHIVE_LABEL_ID } from "@otter/contracts";
 
 import { evaluate } from "@otter/runtime/effects";
@@ -23,10 +24,11 @@ type MoveRequest = {
 
 const trashedKey = (accountId: string) => `imapTrashedFrom:${accountId}`;
 
-const origins = z.record(z.string(), z.string());
+const origins = S.Record(recordKey, S.String);
+const decodeOrigins = S.decodeUnknownSync(origins);
 
 const trashedFrom = (accountId: string) =>
-  origins.parse(JSON.parse(store.getKv(trashedKey(accountId)) ?? "{}"));
+  decodeOrigins(JSON.parse(store.getKv(trashedKey(accountId)) ?? "{}"));
 
 export function editTrashedFrom(
   accountId: string,

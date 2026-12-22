@@ -1,9 +1,15 @@
+import * as S from "effect/Schema";
+import { pendingLineSchema } from "@otter/contracts/accounting";
+import { readableItems } from "@otter/shared/schema";
 import type { Feed, PendingLine } from "@otter/contracts/accounting";
 
 import type { Core } from "./core.ts";
 import { type SqlRow } from "./sql.ts";
 import { type FeedAccess, int, text } from "./store.ts";
 
+const readPending = S.decodeUnknownSync(
+  S.fromJsonString(readableItems(S.declare(S.is(pendingLineSchema)))),
+);
 /** What the ledger keeps of each bank connection. `feeds.ts` is what syncs them. */
 export function feedStore(core: Core) {
   const { sql, newId, accountState, accounts, usable } = core;
@@ -19,7 +25,7 @@ export function feedStore(core: Core) {
         row.last_synced_at === null ? null : new Date(int(row.last_synced_at)).toISOString(),
       validUntil: new Date(int(row.valid_until)).toISOString(),
       historyFrom: text(row.history_from),
-      pending: JSON.parse(String(row.pending)) as PendingLine[],
+      pending: readPending(String(row.pending)),
     };
   }
 

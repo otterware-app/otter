@@ -16,8 +16,14 @@ export function updateReleasePackageVersions(version: string, root = repoRoot): 
   for (const file of RELEASE_PACKAGE_FILES) {
     const path = NodePath.join(root, file);
     const source = NodeFS.readFileSync(path, "utf8");
-    const packageJson = JSON.parse(source) as { version?: string };
-    if (packageJson.version === version) continue;
+    const packageJson: unknown = JSON.parse(source);
+    if (
+      packageJson &&
+      typeof packageJson === "object" &&
+      "version" in packageJson &&
+      packageJson.version === version
+    )
+      continue;
     const updated = source.replace(/("version"\s*:\s*)"[^"]*"/, `$1"${version}"`);
     NodeFS.writeFileSync(path, updated);
     changed.push(file);

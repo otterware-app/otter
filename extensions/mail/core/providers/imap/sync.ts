@@ -1,4 +1,6 @@
-import { z } from "zod";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
@@ -32,17 +34,37 @@ const PAGE = 200;
 /** Without mod-sequences, flags are only compared when STATUS changed, or this often. */
 const FLAG_CHECK_MS = 15 * 60_000;
 
-const folderStateSchema = z.looseObject({
-  uidValidity: z.number(),
-  uidNext: z.number(),
-  modseq: z.string().regex(/^\d+$/).optional().catch(undefined),
-  below: z.number(),
-  label: z.string().nullish().catch(undefined),
-  messages: z.number().nullish().catch(undefined),
-  unseen: z.number().nullish().catch(undefined),
-  checkedAt: z.number().optional().catch(undefined),
-});
-type FolderState = z.infer<typeof folderStateSchema>;
+const decodeFolders = S.decodeUnknownSync(S.Record(recordKey, S.Unknown));
+const folderStateSchema = S.StructWithRest(
+  S.Struct({
+    uidValidity: S.Finite,
+    uidNext: S.mutableKey(S.Finite),
+    modseq: S.mutableKey(
+      S.optional(S.String.check(S.isPattern(/^\d+$/))).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+      ),
+    ),
+    below: S.mutableKey(S.Finite),
+    label: S.mutableKey(
+      S.optional(S.NullOr(S.String)).pipe(
+        S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+      ),
+    ),
+    messages: S.optional(S.NullOr(S.Finite)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    unseen: S.optional(S.NullOr(S.Finite)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    checkedAt: S.optional(S.Finite).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const decodeFolderStateSchema = S.decodeUnknownResult(folderStateSchema);
+
+type FolderState = typeof folderStateSchema.Type;
 
 type SyncState = Record<string, FolderState>;
 
@@ -52,11 +74,11 @@ const deliveredToKey = (accountId: string) => `imapDeliveredTo:${accountId}`;
 function readState(accountId: string): SyncState {
   try {
     const raw: unknown = JSON.parse(store.getKv(stateKey(accountId)) ?? "{}");
-    const folders = z.record(z.string(), z.unknown()).parse(raw);
+    const folders = decodeFolders(raw);
     return Object.fromEntries(
       Object.entries(folders).flatMap(([path, value]) => {
-        const state = folderStateSchema.safeParse(value);
-        return state.success ? [[path, state.data] as const] : [];
+        const state = decodeFolderStateSchema(value);
+        return state._tag === "Success" ? [[path, state.success] as const] : [];
       }),
     );
   } catch {
@@ -334,7 +356,11 @@ class FolderSync {
         Effect.fnUntraced(function* (client) {
           const mailbox = yield* client
             .select(path, { qresync })
-            .pipe(Effect.mapError((err) => (err.status === "NO" ? new FolderGone({ path }) : err)));
+            .pipe(
+              Effect.catchTag("ImapError", (err) =>
+                Effect.fail(err.status === "NO" ? new FolderGone({ path }) : err),
+              ),
+            );
           return {
             mailbox,
             qresynced:

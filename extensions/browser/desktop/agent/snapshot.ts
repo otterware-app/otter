@@ -1,5 +1,6 @@
-import { evaluate } from "@otter/shared/effects";
-import { z } from "zod";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { getBrowserSession } from "../session.ts";
@@ -20,20 +21,27 @@ const MAX_SNAPSHOT = 40_000;
 /** Snapshots are numbered for the app's life: a ref outlives the debugger reattaching. */
 let snapshots = 0;
 
-const frameNode = z.object({
-  frame: z.object({ id: z.string(), url: z.string().catch("") }),
-  get childFrames(): z.ZodOptional<z.ZodArray<typeof frameNode>> {
-    return z.array(frameNode).optional();
-  },
+type FrameNode = {
+  frame: { id: string; url: string };
+  childFrames?: readonly FrameNode[] | undefined;
+};
+const frameNode: S.Decoder<FrameNode> = S.Struct({
+  frame: S.Struct({
+    id: S.String,
+    url: S.String.pipe(
+      S.withDecodingDefault(Effect.succeed("")),
+      S.catchDecoding(() => Effect.succeed(Option.some(""))),
+    ),
+  }),
+  childFrames: S.optional(S.Array(S.suspend(() => frameNode))),
 });
-type FrameNode = z.infer<typeof frameNode>;
-
+const readTree = S.decodeUnknownEffect(S.Struct({ frameTree: frameNode }));
 /** Every frame of the tab, each in the session its process answers on, with an isolated world to read it. */
 const frames = Effect.fnUntraced(function* (state: Attached): Effect.fn.Return<Frame[], Error> {
   const found: Frame[] = [];
   const visit = Effect.fnUntraced(function* (session: Session) {
     const tree: unknown = yield* send(state, "Page.getFrameTree", {}, session);
-    const { frameTree } = yield* evaluate(() => z.object({ frameTree: frameNode }).parse(tree));
+    const { frameTree } = yield* readTree(tree);
     const walk = Effect.fnUntraced(function* (
       node: FrameNode,
       root: boolean,

@@ -1,3 +1,4 @@
+import { getKv, setKv } from "@otter/runtime/connections/state";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -381,4 +382,15 @@ it("checks an uncertain server schedule on the server before restoring a draft",
   expect(await Effect.runPromise(cancelSchedule(entry.id))).toBe("sent");
   expect(provider.cancelScheduledSend).toHaveBeenCalledWith(params.accountId, "held");
   expect(provider.saveDraft).not.toHaveBeenCalled();
+});
+
+it("keeps unfamiliar receipts without resubmitting a matching claim", async () => {
+  const key = "deliveryReceipts:me";
+  const future = { session: "future", drafts: ["draft"], result: { status: "future" } };
+  setKv(key, JSON.stringify([null, future]));
+  expect(await send()).toEqual(sent);
+  expect(await send()).toEqual(sent);
+  await expect(send({ sessionKey: "future" })).rejects.toThrow("already submitted");
+  expect(provider.send).toHaveBeenCalledOnce();
+  expect(JSON.parse(getKv(key)!)).toContainEqual(future);
 });

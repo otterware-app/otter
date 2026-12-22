@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
@@ -22,6 +23,7 @@ import {
 } from "../feeds.ts";
 import { openLedger } from "../ledger.ts";
 import { memorySql } from "./sqlite.ts";
+const readEntryQuery = S.decodeUnknownSync(entryQuerySchema);
 
 const robin: Actor = { id: "robin", name: "Robin" };
 const DAY = 86_400_000;
@@ -137,7 +139,7 @@ function setup(redirects = false, application = true) {
     );
     return answer as { status: number; body: { data: T; error?: { message: string } } };
   };
-  const entries = () => ledger.entries(entryQuerySchema.parse({})).data;
+  const entries = () => ledger.entries(readEntryQuery({})).data;
   return {
     ledger,
     ...scripted,
@@ -162,9 +164,14 @@ describe("connecting a bank", () => {
       line("2026-05-28", 3200_00, "Salary", "ref-1"),
       line("2026-05-30", -42_10, "DELHAIZE", "ref-2"),
     ];
-    bank.pending = [
-      { bookedOn: null, amountMinor: -9_90, currency: "EUR", description: "Card hold" },
-    ];
+    const hold = {
+      bookedOn: null,
+      amountMinor: -9_90,
+      currency: "EUR",
+      description: "Card hold",
+      future: { id: "extra" },
+    };
+    bank.pending = [hold];
     const done = await call<ConnectBankResponse>("POST", ["feeds"], {
       bank: { name: "N26", country: "DE" },
     });
@@ -176,7 +183,7 @@ describe("connecting a bank", () => {
         status: "connected",
         error: null,
         historyFrom: "2026-05-28",
-        pending: [{ description: "Card hold" }],
+        pending: [hold],
       },
     ]);
     expect(bank.asked).toEqual([{ from: "2025-06-01", first: true }]);

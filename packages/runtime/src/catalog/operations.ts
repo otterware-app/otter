@@ -1,3 +1,5 @@
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import {
   activeExtensions,
@@ -49,9 +51,14 @@ export function catalogConnections(audience: "settings" | "agent" = "settings") 
   });
 }
 
-function parse<A>(result: { success: true; data: A } | { success: false }) {
-  if (!result.success) throw new UserError("Invalid extension request.");
-  return result.data;
+const readList = S.decodeUnknownOption(catalogRequest.list, { onExcessProperty: "error" });
+const readSearch = S.decodeUnknownOption(catalogRequest.search, { onExcessProperty: "error" });
+const readInspect = S.decodeUnknownOption(catalogRequest.inspect, { onExcessProperty: "error" });
+const readChange = S.decodeUnknownOption(catalogRequest.change, { onExcessProperty: "error" });
+const readInvoke = S.decodeUnknownOption(catalogRequest.invoke, { onExcessProperty: "error" });
+function parse<A>(result: Option.Option<A>) {
+  if (Option.isNone(result)) throw new UserError("Invalid extension request.");
+  return result.value;
 }
 
 export const createCatalog = Effect.fn("Catalog.start")(function* (options: CatalogHost) {
@@ -105,18 +112,15 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
   }
 
   const operations: Operations<CatalogOperations> = {
-    list: (input) =>
-      evaluate(() =>
-        structuredClone(session(parse(catalogRequest.list.safeParse(input))).snapshot),
-      ),
+    list: (input) => evaluate(() => structuredClone(session(parse(readList(input))).snapshot)),
     search: (input) =>
       evaluate(() => {
-        const request = parse(catalogRequest.search.safeParse(input));
+        const request = parse(readSearch(input));
         return search(session(request).snapshot, request);
       }),
     inspect: (input) =>
       Effect.gen(function* () {
-        const request = yield* evaluate(() => parse(catalogRequest.inspect.safeParse(input)));
+        const request = yield* evaluate(() => parse(readInspect(input)));
         const { check } = yield* evaluate(() => session(request));
         const release = yield* directory.inspect(request.json);
         yield* evaluate(check);
@@ -124,7 +128,7 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
       }),
     change: (input) =>
       Effect.gen(function* () {
-        const request = yield* evaluate(() => parse(catalogRequest.change.safeParse(input)));
+        const request = yield* evaluate(() => parse(readChange(input)));
         const { change } = request;
         const { state, save } = yield* evaluate(() => session(request));
         const imported = change.op === "import" ? yield* directory.inspect(change.json) : undefined;
@@ -135,7 +139,7 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
       }),
     invoke: (input) =>
       Effect.gen(function* () {
-        const request = yield* evaluate(() => parse(catalogRequest.invoke.safeParse(input)));
+        const request = yield* evaluate(() => parse(readInvoke(input)));
         const host = yield* evaluate(() => session(request));
         return yield* invoke(host, request.invocation, selectedSubject);
       }),

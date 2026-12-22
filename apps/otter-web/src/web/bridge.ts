@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 /**
  * `window.desktopBridge` in a browser: the same API the desktop's preload
  * gives the renderer, backed by the mail backend (backend.ts: a Web Worker
@@ -10,7 +11,6 @@
  * invokes the channel, and the backend's request picks up what they return.
  */
 
-import type { MeResponse } from "@otter/contracts/relay";
 import type { DesktopBridge, NativeThemeInfo, ThemeSource } from "@otter/contracts";
 
 import { connectBackend } from "./backend";
@@ -21,6 +21,12 @@ import { webUpdates } from "./updates";
 import { SIGN_IN_CANCELLED, type PageEffect, type PageRequests } from "./protocol";
 import { RELAY_URL } from "./relay";
 
+const readMethods = S.decodeUnknownSync(
+  S.Struct({
+    user: S.Struct({ signInMethods: S.optional(S.Array(S.String)) }),
+    outlook: S.optional(S.Boolean),
+  }),
+);
 const THEME_SOURCE_KEY = "otter:theme-source";
 const TITLE = __DEMO__ ? "Otter (demo)" : "Otter";
 if (__DEMO__) document.title = TITLE;
@@ -263,7 +269,7 @@ async function addOwnMailbox(email: string, owner: string | null): Promise<void>
   const accounts = await invoke<{ email: string; signedOut?: boolean }[]>("connections:accounts");
   if (accounts.some((a) => a.email.toLowerCase() === email && !a.signedOut)) return;
   const me = await fetch(`${RELAY_URL}/v1/me`, { credentials: "include" })
-    .then((r) => (r.ok ? (r.json() as Promise<MeResponse>) : null))
+    .then((r) => (r.ok ? r.json().then(readMethods) : null))
     .catch(() => null);
   // Before Otter Accounts named sign-in methods, every account was a Google one.
   const methods = me?.user.signInMethods ?? ["google"];

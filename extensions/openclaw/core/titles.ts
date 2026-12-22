@@ -1,8 +1,12 @@
+import * as S from "effect/Schema";
+import { optionalString, nullableString } from "./rows.ts";
 import { read, listAgents, type Gateway } from "./gateway.ts";
-import { z } from "zod";
+
 import * as Effect from "effect/Effect";
 import { logger } from "@otter/core/extension-kit";
 import { runOf } from "./transcript.ts";
+
+const readTitle = read(S.Struct({ title: nullableString }));
 
 /**
  * The gateway titles only its own apps' chats (`dashboard:`, `ios-`, `node-`
@@ -22,7 +26,7 @@ export const writeTitle = Effect.fnUntraced(function* (
       },
       { timeoutMs: 90_000 },
     )
-    .pipe(read(z.object({ title: z.string().nullish().catch(undefined) })));
+    .pipe(readTitle);
   return title || null;
 });
 
@@ -67,14 +71,14 @@ export function sessionTitle(row: Record<string, unknown>): string | undefined {
 export const shortDate = (at: number) =>
   new Date(at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 
-const jobSchema = z.union([
-  z.object({
-    name: z.string().optional().catch(undefined),
-    schedule: z.string().optional().catch(undefined),
+const jobSchema = S.Union([
+  S.Struct({
+    name: optionalString,
+    schedule: optionalString,
   }),
-  z.null(),
+  S.Null,
 ]);
-export type Job = z.infer<typeof jobSchema>;
+export type Job = typeof jobSchema.Type;
 
 export const JOB_CACHE_MS = 10 * 60 * 1000;
 

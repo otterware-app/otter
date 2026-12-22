@@ -1,27 +1,34 @@
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
-import { z } from "zod";
 import * as Effect from "effect/Effect";
 import { HttpError } from "./http";
 import { artifactAccess, linkOpensDocument } from "./access";
 import type { Env } from "./types";
 import { storageFor } from "./storage";
 
-const grantSchema = z.object({
-  principal: z.union([
-    z.object({ userId: z.string(), keyId: z.string().optional() }),
-    z.object({ service: z.literal(true) }),
-    z.object({ linkId: z.string() }),
+const grantSchema = S.Struct({
+  principal: S.Union([
+    S.Struct({ userId: S.String, keyId: S.optional(S.String) }),
+    S.Struct({ service: S.Literal(true) }),
+    S.Struct({ linkId: S.String }),
   ]),
-  artifactId: z.string(),
-  versionId: z.string(),
-  entryPath: z.string(),
-  expiresAt: z.number(),
-  nonce: z.string(),
+  artifactId: S.String,
+  versionId: S.String,
+  entryPath: S.String,
+  expiresAt: S.Finite,
+  nonce: S.String,
 });
-type GrantPayload = z.infer<typeof grantSchema>;
-const thumbnailSchema = z.object({ r2Key: z.string(), expiresAt: z.number() });
-type ThumbnailGrantPayload = z.infer<typeof thumbnailSchema>;
-
+const readGrant = S.decodeUnknownSync(
+  S.Struct({ ...grantSchema.fields, principal: S.optional(grantSchema.fields.principal) }),
+);
+const readPermissions = S.decodeUnknownSync(
+  S.Struct({ artifact: S.optional(S.NullOr(S.Array(S.String))) }),
+);
+const readMetadata = S.decodeUnknownSync(S.Struct({ folderId: S.optional(S.NullOr(S.String)) }));
+type GrantPayload = typeof grantSchema.Type;
+const thumbnailSchema = S.Struct({ r2Key: S.String, expiresAt: S.Finite });
+type ThumbnailGrantPayload = typeof thumbnailSchema.Type;
+const readThumbnail = S.decodeUnknownSync(thumbnailSchema, { errors: "all" });
 interface ContentFileRow {
   path: string;
   content_type: string;
@@ -125,9 +132,7 @@ const verifyContentGrant = Effect.fnUntraced(function* (
   token: string,
 ): Effect.fn.Return<GrantPayload, Error | HttpError> {
   const grant = yield* openGrant(env, token, "Invalid content grant.");
-  const payload = yield* evaluate(() =>
-    grantSchema.partial({ principal: true }).parse(JSON.parse(grant)),
-  );
+  const payload = yield* evaluate(() => readGrant(JSON.parse(grant)));
   if (payload.expiresAt < Math.floor(Date.now() / 1_000)) {
     return yield* Effect.fail(new HttpError(401, "expired_grant", "The content grant expired."));
   }
@@ -166,17 +171,15 @@ const assertGrantAccess = Effect.fnUntraced(function* (env: Env, grant: GrantPay
     );
     if (
       !key ||
-      !(yield* evaluate(() =>
-        z.object({ artifact: z.array(z.string()).nullish() }).parse(JSON.parse(key.permissions)),
-      )).artifact?.includes("read")
+      !(yield* evaluate(() => readPermissions(JSON.parse(key.permissions)))).artifact?.includes(
+        "read",
+      )
     )
       return yield* Effect.fail(
         new HttpError(403, "access_revoked", "API key access was removed."),
       );
     keyScope = key.metadata
-      ? ((yield* evaluate(() =>
-          z.object({ folderId: z.string().nullish() }).parse(JSON.parse(key.metadata!)),
-        )).folderId ?? null)
+      ? ((yield* evaluate(() => readMetadata(JSON.parse(key.metadata!)))).folderId ?? null)
       : null;
   }
   const role = yield* artifactAccess(
@@ -193,7 +196,7 @@ const verifyThumbnailGrant = Effect.fnUntraced(function* (
   token: string,
 ): Effect.fn.Return<ThumbnailGrantPayload, Error | HttpError> {
   const grant = yield* openGrant(env, token, "Invalid thumbnail grant.");
-  const payload = yield* evaluate(() => thumbnailSchema.parse(JSON.parse(grant)));
+  const payload = yield* evaluate(() => readThumbnail(JSON.parse(grant)));
   if (payload.expiresAt < Math.floor(Date.now() / 1_000)) {
     return yield* Effect.fail(new HttpError(401, "expired_grant", "The thumbnail grant expired."));
   }

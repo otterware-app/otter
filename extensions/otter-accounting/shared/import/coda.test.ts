@@ -1,8 +1,10 @@
+import * as S from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { importLineSchema } from "@otter/contracts/accounting";
 
 import { isCoda, parseCoda } from "./coda.ts";
+const readImportLine = S.decodeUnknownSync(importLineSchema);
 
 /** A 128-character record with each text at its position, counted from 1 as the standard does. */
 function record(...fields: [position: number, text: string][]): string {
@@ -139,7 +141,7 @@ describe("parseCoda", () => {
         },
       ],
     });
-    expect(() => importLineSchema.parse(read!.lines[0])).not.toThrow();
+    expect(() => readImportLine(read!.lines[0])).not.toThrow();
   });
 
   it("writes a structured communication as the reference people know", () => {

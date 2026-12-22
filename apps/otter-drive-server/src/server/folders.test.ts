@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Database } from "./test-database";
@@ -15,6 +16,12 @@ import { createAuth } from "./auth";
 import { createArtifact } from "./artifacts/documents";
 import { signContentGrant, startContentSession } from "./content";
 import type { Env, AuthenticatedActor } from "./types";
+
+const readCreated = S.decodeUnknownSync(
+  S.Struct({ data: S.Struct({ id: S.String, slug: S.String }) }),
+);
+const readList = S.decodeUnknownSync(S.Struct({ data: S.Array(S.Unknown) }));
+
 vi.mock("cloudflare:workers", () => ({ waitUntil: vi.fn() }));
 let db: Database, env: Env;
 const owner: AuthenticatedActor = {
@@ -55,8 +62,8 @@ const request = (body: object, method: "POST" | "PATCH" = "POST") =>
     body: JSON.stringify(body),
   });
 async function create(name: string, parentId?: string) {
-  return (
-    (await (
+  return readCreated(
+    await (
       await Effect.runPromise(
         createFolder(
           request({ name, ...(parentId ? { parentId } : { kind: "shared" }) }),
@@ -64,7 +71,7 @@ async function create(name: string, parentId?: string) {
           owner,
         ),
       )
-    ).json()) as { data: { id: string; slug: string } }
+    ).json(),
   ).data;
 }
 async function asUser(userId: string, folderId: string) {
@@ -94,11 +101,13 @@ describe("personal and shared drives", () => {
     );
     expect(() => assertCanWrite({ ...owner, roles: ["viewer"] })).toThrow("edit access");
     const editor = await asUser("editor", grandchild.id);
-    const artifact = (await (
-      await Effect.runPromise(
-        createArtifact(request({ slug: "report", title: "Report" }), env, editor),
-      )
-    ).json()) as { data: { id: string } };
+    const artifact = readCreated(
+      await (
+        await Effect.runPromise(
+          createArtifact(request({ slug: "report", title: "Report" }), env, editor),
+        )
+      ).json(),
+    );
     expect(
       db.sqlite.prepare("SELECT owner_user_id FROM artifact WHERE id=?").get(artifact.data.id)
         ?.owner_user_id,
@@ -124,11 +133,9 @@ describe("personal and shared drives", () => {
     await expect(Effect.runPromise(folderAccess(env, "editor", grandchild.id))).rejects.toThrow(
       "Folder not found",
     );
-    const lists = (await (
-      await Effect.runPromise(listFolders(env, { ...owner, userId: "editor" }))
-    ).json()) as {
-      data: unknown[];
-    };
+    const lists = readList(
+      await (await Effect.runPromise(listFolders(env, { ...owner, userId: "editor" }))).json(),
+    );
     expect(lists.data).toHaveLength(0);
   });
   it("revokes previously issued document preview grants when membership is removed", async () => {
@@ -137,15 +144,17 @@ describe("personal and shared drives", () => {
     await Effect.runPromise(
       driveMembers(request({ email: "viewer@example.com", role: "viewer" }), env, owner, drive.id),
     );
-    const artifact = (await (
-      await Effect.runPromise(
-        createArtifact(
-          request({ slug: "report", title: "Report" }),
-          env,
-          await asUser("owner", child.id),
-        ),
-      )
-    ).json()) as { data: { id: string } };
+    const artifact = readCreated(
+      await (
+        await Effect.runPromise(
+          createArtifact(
+            request({ slug: "report", title: "Report" }),
+            env,
+            await asUser("owner", child.id),
+          ),
+        )
+      ).json(),
+    );
     const token = await Effect.runPromise(
       signContentGrant(env, {
         artifactId: artifact.data.id,
@@ -281,15 +290,17 @@ describe("personal and shared drives", () => {
     await Effect.runPromise(
       driveMembers(request({ email: "editor@example.com", role: "editor" }), env, owner, shared.id),
     );
-    const artifact = (await (
-      await Effect.runPromise(
-        createArtifact(
-          request({ slug: "report", title: "Report" }),
-          env,
-          await asUser("owner", child.id),
-        ),
-      )
-    ).json()) as { data: { id: string } };
+    const artifact = readCreated(
+      await (
+        await Effect.runPromise(
+          createArtifact(
+            request({ slug: "report", title: "Report" }),
+            env,
+            await asUser("owner", child.id),
+          ),
+        )
+      ).json(),
+    );
     await Effect.runPromise(transferDrive(request({ userId: "editor" }), env, owner, shared.id));
     expect((await Effect.runPromise(folderAccess(env, "editor", child.id))).role).toBe("owner");
     expect((await Effect.runPromise(folderAccess(env, "owner", child.id))).role).toBe("editor");

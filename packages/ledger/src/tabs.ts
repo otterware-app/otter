@@ -1,5 +1,4 @@
 import type { Actor, Tab, createTabSchema, updateTabSchema } from "@otter/contracts/accounting";
-import type { z } from "zod";
 
 import type { Core } from "./core.ts";
 import {
@@ -85,7 +84,7 @@ export function tabFunctions(core: Core) {
     return found;
   };
 
-  function createTab(actor: Actor, input: z.infer<typeof createTabSchema>): Changed<Tab> {
+  function createTab(actor: Actor, input: typeof createTabSchema.Type): Changed<Tab> {
     return change(
       actor,
       (t) => `Added ${t.name} to money owed`,
@@ -99,11 +98,7 @@ export function tabFunctions(core: Core) {
     );
   }
 
-  function updateTab(
-    actor: Actor,
-    id: string,
-    patch: z.infer<typeof updateTabSchema>,
-  ): Changed<Tab> {
+  function updateTab(actor: Actor, id: string, patch: typeof updateTabSchema.Type): Changed<Tab> {
     const before = tabState(id);
     if (!before) throw notFound("That tab");
     const after = { ...before, ...patch };

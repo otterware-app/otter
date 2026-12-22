@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import {
@@ -25,11 +26,20 @@ import { TOKEN } from "./client.ts";
 import { registerRelay, removeRelay, revokeGrant } from "./relay.ts";
 import { varysAgent } from "./varys.ts";
 
+const agentParams = S.Struct({ agent: S.String });
+const readAgentParams = S.decodeUnknownOption(agentParams);
+const pairing = S.Struct({
+  link: S.optional(S.Unknown),
+  address: S.optional(S.Unknown),
+  code: S.optional(S.Unknown),
+}).pipe(S.catchDecoding(() => Effect.succeed(Option.some({}))));
+const readPairing = S.decodeUnknownSync(pairing);
+
 const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
 /** The agent a call is for, by its id. */
 function agentOf(params: unknown): AgentId {
-  const agent = str(z.object({ agent: z.string() }).safeParse(params).data?.agent);
+  const agent = str(Option.getOrUndefined(readAgentParams(params))?.agent);
   if (!agent) throw new Error("Choose an agent.");
   return agent;
 }
@@ -81,14 +91,7 @@ const syncRelays = Effect.gen(function* () {
 });
 
 function credentials(params: unknown) {
-  const p = z
-    .object({
-      link: z.unknown().optional(),
-      address: z.unknown().optional(),
-      code: z.unknown().optional(),
-    })
-    .catch({})
-    .parse(params);
+  const p = readPairing(params);
   const link = str(p.link);
   if (link) return { link };
   const address = str(p.address);

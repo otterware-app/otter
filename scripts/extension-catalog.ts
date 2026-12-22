@@ -1,9 +1,11 @@
+import * as S from "effect/Schema";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { format } from "vite-plus/fmt";
 import {
   buildCatalog,
-  extensionPackageSchema,
   packExtension,
   readExtension,
   verifyCatalog,
@@ -51,14 +53,31 @@ export async function generateDirectory({
   return code;
 }
 
+const surfaces = S.Struct({
+  required: S.Array(S.String),
+  properties: S.Record(S.String, S.Struct({ maxItems: S.Int, description: S.String })),
+});
+const readReference = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      properties: S.Struct({
+        otter: S.Struct({ properties: S.Struct({ contributes: surfaces }) }),
+      }),
+    }),
+  ),
+);
+
 export async function generateGuide() {
-  const surfaces = extensionPackageSchema.shape.otter.shape.contributes.shape;
+  const cli = fileURLToPath(new URL("../packages/extension-sdk/cli.mjs", import.meta.url));
+  const reference = readReference(
+    execFileSync(process.execPath, [cli, "reference"], { encoding: "utf8" }),
+  );
+  const { required, properties } = reference.properties.otter.properties.contributes;
   const table = [
     "| Field | Entries | Host behavior |",
     "| --- | --- | --- |",
-    ...Object.entries(surfaces).map(([field, schema]) => {
-      const { maxItems, description } = schema.toJSONSchema();
-      const count = schema.isOptional() ? "0–" + maxItems : String(maxItems);
+    ...Object.entries(properties).map(([field, { maxItems, description }]) => {
+      const count = required.includes(field) ? String(maxItems) : "0–" + maxItems;
       return "| `" + field + "` | " + count + " | " + description + " |";
     }),
   ];

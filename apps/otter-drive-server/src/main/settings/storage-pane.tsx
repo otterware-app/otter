@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { driveStorageResponseSchema, type StorageBackend } from "@otter/contracts/drive";
@@ -12,6 +13,8 @@ import { DriveScope, useSettingsDrive } from "./drive-scope";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settings-ui";
 import { ConnectStorageDialog, RotateKeysDialog } from "./storage-dialogs";
 
+const readDriveStorageResponse = S.decodeUnknownSync(driveStorageResponseSchema);
+
 export function StoragePane() {
   const { drive } = useSettingsDrive();
   const owner = Boolean(drive && !drive.parentId && drive.role === "owner");
@@ -21,7 +24,7 @@ export function StoragePane() {
   const query = useQuery({
     queryKey,
     enabled: owner,
-    queryFn: async () => driveStorageResponseSchema.parse(await api<unknown>(base)).data,
+    queryFn: async () => readDriveStorageResponse(await api(base)).data,
   });
   const [connectOpen, setConnectOpen] = useState(false);
   const [rotating, setRotating] = useState<StorageBackend | null>(null);

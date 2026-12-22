@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import type { MessageSummary, MessageDetail } from "@otter/contracts/mail-model";
 
 export const SUMMARY_COLUMNS =
@@ -30,13 +31,23 @@ export interface MessageRow {
   deliveredTo: string | null;
 }
 
-export function parseLabelIds(json: string): string[] {
+const isSender = S.is(S.Struct({ name: S.String, email: S.String }));
+const isAttachment = S.is(
+  S.Struct({ id: S.String, filename: S.String, mimeType: S.String, size: S.Finite }),
+);
+const isLabel = S.is(S.String);
+
+function readList<A>(json: string, valid: (item: unknown) => item is A): A[] {
   try {
-    const parsed = JSON.parse(json);
-    return Array.isArray(parsed) ? (parsed as string[]) : [];
+    const items: unknown = JSON.parse(json);
+    return Array.isArray(items) ? items.filter(valid) : [];
   } catch {
     return [];
   }
+}
+
+export function parseLabelIds(json: string): string[] {
+  return readList(json, isLabel);
 }
 
 export function rowToSummary(row: MessageRow): MessageSummary {
@@ -78,19 +89,12 @@ export function rowToThreadSummary(row: ThreadRow): MessageSummary {
     threadUnread: row.threadUnread === 1,
     threadStarred: row.threadStarred === 1,
     threadLabelIds: row.threadLabels ? row.threadLabels.split(",") : [],
-    threadSenders: JSON.parse(row.threadSenders) as { name: string; email: string }[],
+    threadSenders: readList(row.threadSenders, isSender),
   };
 }
 
 export function rowToDetail(row: MessageRow): MessageDetail {
-  let attachments: MessageDetail["attachments"] = [];
-  if (row.attachments) {
-    try {
-      attachments = JSON.parse(row.attachments) as MessageDetail["attachments"];
-    } catch {
-      attachments = [];
-    }
-  }
+  const attachments = row.attachments ? readList(row.attachments, isAttachment) : [];
   return {
     ...rowToSummary(row),
     bcc: row.bcc ?? undefined,

@@ -91,7 +91,7 @@ export const publishFile = Effect.fn("Drive.publishFile")(function* (
   return yield* publishDraft(
     () =>
       Effect.runPromise(
-        ask(answers.made, `${API}/artifacts`, {
+        ask(answers.readMade, `${API}/artifacts`, {
           init: {
             method: "POST",
             body: JSON.stringify({

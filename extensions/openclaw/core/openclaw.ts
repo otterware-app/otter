@@ -1,3 +1,4 @@
+import type { CheckedStatus } from "@otter/contracts/agent-provider";
 import type { GatewayEvent } from "./rows.ts";
 import { createConnection } from "./connection.ts";
 
@@ -30,8 +31,8 @@ import {
 } from "./schedules.ts";
 import {
   type Gateway,
+  type GatewayRefused,
   holdsAll,
-  GatewayRefused,
   OTTER_SEND,
   CONNECT_PROBLEMS,
   connectError,
@@ -162,7 +163,7 @@ export function createOpenClaw(agent: AgentContext): OpenClawProvider {
         // A connection this check opens needn't check again.
         connection.checkFailed = false;
         const status = yield* Effect.result(
-          Effect.gen(function* () {
+          Effect.gen(function* (): Effect.fn.Return<CheckedStatus, Error | GatewayRefused> {
             const g = yield* gateway(settings);
             connected = true;
             const [{ defaultId, agents }, me, talk] = yield* Effect.all(
@@ -184,22 +185,28 @@ export function createOpenClaw(agent: AgentContext): OpenClawProvider {
               })),
               message: yield* evaluate(() => new URL(settings.url).host),
             };
-          }),
+          }).pipe(
+            Effect.tapError((error) =>
+              Effect.sync(() => {
+                connection.checkFailed = true;
+                logger.info("agent", "openclaw check failed", { code: connectError(error) });
+              }),
+            ),
+            Effect.catchTag("GatewayRefused", (error) =>
+              connected
+                ? Effect.succeed({
+                    ...base,
+                    installed: true,
+                    status: "error" as const,
+                    auth: { status: "authenticated" as const },
+                    message: `The gateway answered: ${error.message}`,
+                  })
+                : Effect.fail(error),
+            ),
+          ),
         );
         if (status._tag === "Success") return status.success;
-        const error = status.failure;
-        connection.checkFailed = true;
-        const code = connectError(error);
-        logger.info("agent", "openclaw check failed", { code });
-        // Connected, but the gateway refused what was asked (restarting, a missing scope).
-        if (connected && error instanceof GatewayRefused)
-          return {
-            ...base,
-            installed: true,
-            status: "error" as const,
-            auth: { status: "authenticated" as const },
-            message: `The gateway answered: ${error.message}`,
-          };
+        const code = connectError(status.failure);
         return {
           ...base,
           installed: code !== "unreachable",

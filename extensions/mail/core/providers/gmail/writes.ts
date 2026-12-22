@@ -28,7 +28,7 @@ export const trashThread = (accountId: string, threadId: string) =>
 export const untrashThread = Effect.fnUntraced(function* (accountId: string, threadId: string) {
   const owner = mailboxSession(accountId);
   const { messages = [] } = yield* askGmail(
-    answers.found,
+    answers.readFound,
     accountId,
     `/threads/${threadId}/untrash`,
     { method: "POST" },

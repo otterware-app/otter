@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 // Writes an Expo app's list of licenses, `apps/<app>/src/settings/licenses.json`: the packages
 // whose JavaScript is in its native and DOM bundles (an `expo export`'s source maps), the packages autolinked
 // into its Release build for their native code, and the notices third-party-licenses.config.json
@@ -34,6 +35,17 @@ function run(args: string[]): string {
   return result.stdout;
 }
 
+const readMap = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      sources: S.optional(S.Array(S.String)),
+      sections: S.optional(S.Array(S.Struct({ map: S.Struct({ sources: S.Array(S.String) }) }))),
+    }),
+  ),
+);
+const readAssets = S.decodeUnknownSync(
+  S.fromJsonString(S.Record(S.String, S.Struct({ files: S.Array(S.String) }))),
+);
 function bundledSources(): string[] {
   const out = join(work, "export");
   run([
@@ -54,16 +66,10 @@ function bundledSources(): string[] {
   // Expo embeds DOM components as a separate web bundle alongside the native app.
   const dom = globSync("www.bundle/**/*.map", { cwd: out });
   const sources = [...native, ...dom].flatMap((file) => {
-    const map = JSON.parse(readFileSync(join(out, file), "utf8")) as {
-      sources?: string[];
-      sections?: { map: { sources: string[] } }[];
-    };
+    const map = readMap(readFileSync(join(out, file), "utf8"));
     return map.sections?.flatMap((section) => section.map.sources) ?? map.sources ?? [];
   });
-  const assets = JSON.parse(readFileSync(join(out, "assetmap.json"), "utf8")) as Record<
-    string,
-    { files: string[] }
-  >;
+  const assets = readAssets(readFileSync(join(out, "assetmap.json"), "utf8"));
   return [
     // Metro names a module by its path from the workspace root.
     ...sources.filter((source) => source.startsWith("/")).map((source) => join(root, source)),
@@ -71,15 +77,33 @@ function bundledSources(): string[] {
   ];
 }
 
+const readExpo = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      modules: S.Array(
+        S.Struct({
+          debugOnly: S.optional(S.Boolean),
+          pods: S.Array(S.Struct({ podspecDir: S.String })),
+        }),
+      ),
+    }),
+  ),
+);
+const readCommunity = S.decodeUnknownSync(
+  S.fromJsonString(
+    S.Struct({
+      reactNativePath: S.String,
+      dependencies: S.Record(S.String, S.Struct({ root: S.String })),
+    }),
+  ),
+);
 function autolinkedPackages(): string[] {
-  const expo = JSON.parse(
+  const expo = readExpo(
     run(["expo-modules-autolinking", "resolve", "--platform", "apple", "--json"]),
-  ) as {
-    modules: { debugOnly: boolean; pods: { podspecDir: string }[] }[];
-  };
-  const community = JSON.parse(
+  );
+  const community = readCommunity(
     run(["expo-modules-autolinking", "react-native-config", "--platform", "ios", "--json"]),
-  ) as { reactNativePath: string; dependencies: Record<string, { root: string }> };
+  );
   return [
     ...expo.modules
       .filter((module) => !module.debugOnly)

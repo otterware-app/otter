@@ -1,17 +1,7 @@
-/**
- * Sending and drafts through Graph. Everything sent starts as a draft: a
- * reply is made with `createReply` on the message it answers, so Outlook
- * keeps it in the conversation, then gets the composer's recipients, subject
- * and body (the quote included) and its attachments, and is sent. With
- * immutable ids the sent message keeps the submission's id in Sent Items.
- *
- * Graph's send action takes an id, without an atomic revision check. The
- * shared, editable draft must never be the message submitted by id.
- */
-
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
-import { z } from "zod";
+
+import * as S from "effect/Schema";
 import { toBase64, utf8Encode } from "@otter/shared/bytes";
 import { asError, evaluate } from "@otter/runtime/effects";
 import { logger, UserError } from "@otter/runtime/logger";
@@ -101,7 +91,7 @@ const createReply = Effect.fnUntraced(function* (
   owner: MailboxSession,
   mail: Content,
   replyTo: string,
-) {
+): Effect.fn.Return<DraftMessage, Error | GraphError> {
   const { accountId } = owner;
   const reply = yield* askGraph(answers.draft, accountId, `${messagePath(replyTo)}/createReply`, {
     method: "POST",
@@ -121,7 +111,9 @@ const createDraft = Effect.fnUntraced(function* (
   const owner = mailboxSession(accountId);
   const reply = replyTo
     ? yield* createReply(owner, mail, replyTo).pipe(
-        Effect.catchIf(isNotFound, () => Effect.succeed(null)),
+        Effect.catchTag("GraphError", (error) =>
+          isNotFound(error) ? Effect.succeed(null) : Effect.fail(error),
+        ),
       )
     : null;
   if (reply) return reply;
@@ -149,29 +141,41 @@ const submit = Effect.fnUntraced(function* (
   id: string,
 ): Effect.fn.Return<void, Error | SendUncertain> {
   const owner = mailboxSession(accountId);
-  const sent = yield* Effect.result(
-    tellGraph(accountId, `${messagePath(id)}/send`, { method: "POST", onUncertain }),
-  );
-  if (Result.isSuccess(sent)) return;
-  const error = sent.failure;
-  if (error instanceof GraphError && error.status === 403 && sharedMailbox(accountId))
-    return yield* Effect.fail(
-      new UserError(
-        `Exchange refused to send from ${accountId}. Ask your administrator for Send As or Send on Behalf permission.`,
-      ),
-    );
-  if (!(error instanceof SendUncertain) || !owner.current()) return yield* Effect.fail(error);
-  const message = yield* askGraph(
-    answers.draft,
+  const sent: Effect.Effect<void, Error | GraphError | SendUncertain> = tellGraph(
     accountId,
-    `${messagePath(id)}?$select=id,isDraft,parentFolderId`,
-  ).pipe(Effect.orElseSucceed(() => null));
-  if (message?.isDraft === false) return;
-  if (!owner.current() || !message?.parentFolderId || message.isDraft !== true)
-    return yield* Effect.fail(error);
-  const drafts = yield* wellKnownId(accountId, "drafts").pipe(Effect.orElseSucceed(() => null));
-  const neverLeft = message.parentFolderId === drafts;
-  return yield* Effect.fail(neverLeft ? asError(error.cause) : error);
+    `${messagePath(id)}/send`,
+    { method: "POST", onUncertain },
+  );
+  return yield* sent.pipe(
+    Effect.catchTag("GraphError", (error) =>
+      Effect.fail(
+        error.status === 403 && sharedMailbox(accountId)
+          ? new UserError(
+              `Exchange refused to send from ${accountId}. Ask your administrator for Send As or Send on Behalf permission.`,
+            )
+          : error,
+      ),
+    ),
+    Effect.catchTag(
+      "SendUncertain",
+      Effect.fnUntraced(function* (error: SendUncertain) {
+        if (!owner.current()) return yield* Effect.fail(error);
+        const message = yield* askGraph(
+          answers.draft,
+          accountId,
+          `${messagePath(id)}?$select=id,isDraft,parentFolderId`,
+        ).pipe(Effect.orElseSucceed(() => null));
+        if (message?.isDraft === false) return;
+        if (!owner.current() || !message?.parentFolderId || message.isDraft !== true)
+          return yield* Effect.fail(error);
+        const drafts = yield* wellKnownId(accountId, "drafts").pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        const neverLeft = message.parentFolderId === drafts;
+        return yield* Effect.fail(neverLeft ? asError(error.cause) : error);
+      }),
+    ),
+  );
 });
 
 const syncAttachments = Effect.fnUntraced(function* (
@@ -241,13 +245,14 @@ export const send = Effect.fnUntraced(function* (
     yield* evaluate(owner.assertActive);
     yield* submit(accountId, draft.id);
   });
-  const sent = yield* Effect.result(complete);
-  if (Result.isSuccess(sent)) return { messageId: draft.id };
-  const error = sent.failure;
-  if (error instanceof SendUncertain)
-    return yield* new SendUncertain({ cause: error.cause, draftId: draft.id });
-  yield* discardIfCurrent(owner, draft.id);
-  return yield* Effect.fail(error);
+  return yield* complete.pipe(
+    Effect.as({ messageId: draft.id }),
+    Effect.catchTag(
+      "SendUncertain",
+      (error) => Effect.fail(new SendUncertain({ cause: error.cause, draftId: draft.id })),
+      (error) => Effect.andThen(discardIfCurrent(owner, draft.id), Effect.fail(error)),
+    ),
+  );
 });
 
 /** Removes the draft that was sent, unless it changed meanwhile: then it's kept, to be seen. */
@@ -306,7 +311,7 @@ export const scheduleSend = (
  * put back in Sent Items.
  */
 export const cancelScheduledSend = (accountId: string, id: string) =>
-  Effect.gen(function* (): Effect.fn.Return<ScheduleOutcome, Error | SendUncertain> {
+  Effect.gen(function* (): Effect.fn.Return<ScheduleOutcome, Error | SendUncertain | GraphError> {
     const owner = mailboxSession(accountId);
     yield* tellGraph(accountId, messagePath(id), { method: "DELETE" });
     yield* evaluate(owner.assertActive);
@@ -326,7 +331,11 @@ export const cancelScheduledSend = (accountId: string, id: string) =>
     if (message.isDraft !== true) return yield* new SendUncertain();
     yield* tellGraph(accountId, `${messagePath(id)}/permanentDelete`, { method: "POST" });
     return "cancelled";
-  }).pipe(Effect.catchIf(isNotFound, () => Effect.succeed("cancelled" as const)));
+  }).pipe(
+    Effect.catchTag("GraphError", (error) =>
+      isNotFound(error) ? Effect.succeed("cancelled" as const) : Effect.fail(error),
+    ),
+  );
 
 export const sendRaw = (accountId: string, raw: string) =>
   tellGraph(accountId, "/me/sendMail", {
@@ -348,8 +357,6 @@ const isLiveDraft = Effect.fnUntraced(function* (accountId: string, message: Dra
 
 type ExistingDraft = DraftSave & { draftId: string };
 
-const isConflict = (err: unknown) => err instanceof GraphError && err.status === 412;
-
 const patchDraft = (accountId: string, draft: ExistingDraft, current: DraftMessage) => {
   const etag = draft.expectRevision && current["@odata.etag"];
   return askGraph(answers.draft, accountId, messagePath(draft.draftId), {
@@ -363,7 +370,7 @@ const updateLiveDraft = (accountId: string, draft: ExistingDraft) => {
   const { draftId, expectRevision } = draft;
   return Effect.gen(function* (): Effect.fn.Return<
     { saved: DraftMessage; replacedRevision: string } | null,
-    Error | DraftChanged
+    Error | DraftChanged | GraphError
   > {
     const owner = mailboxSession(accountId);
     const current = yield* askGraph(
@@ -378,27 +385,29 @@ const updateLiveDraft = (accountId: string, draft: ExistingDraft) => {
     if (revision === null) return null;
     return { saved: yield* patchDraft(accountId, draft, current), replacedRevision: revision };
   }).pipe(
-    Effect.catchIf(isConflict, () => Effect.fail(new DraftChanged())),
-    Effect.catchIf(isNotFound, () =>
-      expectRevision ? Effect.fail(new DraftChanged()) : Effect.succeed(null),
-    ),
+    Effect.catchTag("GraphError", (error): Effect.Effect<null, DraftChanged | GraphError> => {
+      if (error.status === 412) return Effect.fail(new DraftChanged());
+      if (!isNotFound(error)) return Effect.fail(error);
+      return expectRevision ? Effect.fail(new DraftChanged()) : Effect.succeed(null);
+    }),
   );
 };
 
 const savedAttachmentsKey = (accountId: string, draftId: string) =>
   `outlookDraftAttachments:${accountId}:${draftId}`;
 
-const attachmentsRecord = z.object({
-  fingerprint: z.string().optional(),
-  revision: z.string().nullish(),
+const attachmentsRecord = S.Struct({
+  fingerprint: S.optional(S.String),
+  revision: S.optional(S.NullOr(S.String)),
 });
+const readAttachmentsRecord = S.decodeUnknownOption(attachmentsRecord);
 
 const savedAttachments = (accountId: string, draftId: string) =>
   evaluate((): unknown =>
     JSON.parse(store.getKv(savedAttachmentsKey(accountId, draftId)) || "{}"),
   ).pipe(
-    Effect.map((saved) => attachmentsRecord.safeParse(saved).data ?? {}),
-    Effect.orElseSucceed((): z.infer<typeof attachmentsRecord> => ({})),
+    Effect.map((saved) => Option.getOrUndefined(readAttachmentsRecord(saved)) ?? {}),
+    Effect.orElseSucceed((): typeof attachmentsRecord.Type => ({})),
   );
 
 const writeDraft = Effect.fnUntraced(function* (
@@ -460,7 +469,10 @@ export const saveDraft = Effect.fnUntraced(function* (
 });
 
 export const deleteDraft = (accountId: string, draftId: string, expectRevision?: string) =>
-  Effect.gen(function* (): Effect.fn.Return<{ messageId?: string }, Error | DraftChanged> {
+  Effect.gen(function* (): Effect.fn.Return<
+    { messageId?: string },
+    Error | DraftChanged | GraphError
+  > {
     const owner = mailboxSession(accountId);
     // As Outlook's Discard: to Deleted Items, where it can be restored.
     const destinationId = yield* wellKnownId(accountId, "deleteditems");
@@ -477,20 +489,29 @@ export const deleteDraft = (accountId: string, draftId: string, expectRevision?:
     });
     return { messageId: draftId };
   }).pipe(
-    Effect.catchIf(isConflict, () => Effect.fail(new DraftChanged())),
-    Effect.catchIf(isNotFound, () => Effect.succeed({ messageId: draftId })),
+    Effect.catchTag(
+      "GraphError",
+      (error): Effect.Effect<{ messageId: string }, DraftChanged | GraphError> => {
+        if (error.status === 412) return Effect.fail(new DraftChanged());
+        return isNotFound(error) ? Effect.succeed({ messageId: draftId }) : Effect.fail(error);
+      },
+    ),
   );
 
 const readDraft = (accountId: string, draftId: string, withFields = false) => {
   const fields = withFields ? ",subject,body,toRecipients,ccRecipients,bccRecipients" : "";
-  return Effect.gen(function* () {
+  return Effect.gen(function* (): Effect.fn.Return<DraftMessage | null, Error | GraphError> {
     const message = yield* askGraph(
       answers.draft,
       accountId,
       `${messagePath(draftId)}?$select=id,isDraft,changeKey,parentFolderId${fields}`,
     );
     return (yield* isLiveDraft(accountId, message)) ? message : null;
-  }).pipe(Effect.catchIf(isNotFound, () => Effect.succeed(null)));
+  }).pipe(
+    Effect.catchTag("GraphError", (error) =>
+      isNotFound(error) ? Effect.succeed(null) : Effect.fail(error),
+    ),
+  );
 };
 
 export const getDraftVersion = (accountId: string, draftId: string) =>

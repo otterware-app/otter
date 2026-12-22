@@ -1,3 +1,5 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import { useSyncExternalStore } from "react";
 import { setSyncedPreference } from "@otter/client/preferences";
 
@@ -43,8 +45,10 @@ export const foldersOf = (layout: SidebarLayout, mailboxId: string): FolderLayou
 
 let cached: { raw: string | null; layout: SidebarLayout } | undefined;
 
+const readLayout = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
+const isFields = S.is(S.Record(recordKey, S.Unknown));
 function parseFolders(value: unknown): FolderLayout {
-  const { order, visibility } = (value ?? {}) as Partial<Record<keyof FolderLayout, unknown>>;
+  const { order, visibility } = isFields(value) ? value : {};
   return {
     order: Array.isArray(order) ? order.filter((id): id is string => typeof id === "string") : [],
     visibility:
@@ -64,10 +68,11 @@ function read(): SidebarLayout {
   if (cached?.raw === raw) return cached.layout;
   let value: Partial<Record<keyof SidebarLayout, unknown>> = {};
   try {
-    value = (JSON.parse(raw ?? "null") ?? {}) as typeof value;
+    value = readLayout(raw ?? "{}");
   } catch {}
   const own = value.own && typeof value.own === "object" ? value.own : {};
   const layout: SidebarLayout = {
+    ...value,
     badge: value.badge === "dot" ? "dot" : "count",
     mailboxes: value.mailboxes === "all" ? "all" : "one",
     ...parseFolders(value),

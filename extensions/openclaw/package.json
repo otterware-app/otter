@@ -20,11 +20,11 @@
     "@otter/contracts": "workspace:*",
     "@otter/core": "workspace:*",
     "@otter/extension-agents": "workspace:*",
+    "@otter/shared": "workspace:*",
     "@otter/ui": "workspace:*",
     "effect": "catalog:",
     "lucide-react": "^0.542.0",
-    "react": "catalog:",
-    "zod": "^4.6.7"
+    "react": "catalog:"
   },
   "devDependencies": {
     "@otter/mobile": "workspace:*",

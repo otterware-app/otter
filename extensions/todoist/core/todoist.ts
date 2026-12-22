@@ -1,6 +1,20 @@
+import type { Scope } from "effect/Scope";
+import {
+  attempt,
+  evaluate,
+  broadcast,
+  selectedMessageLink,
+  providerRefusal,
+  retryAt,
+  ProviderOffline,
+  ProviderTimedOut,
+  type ProviderFailure,
+} from "@otter/core/extension-kit";
+import { readableItems } from "@otter/shared/schema";
+import * as Option from "effect/Option";
+import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
-import { attempt, evaluate, broadcast, selectedMessageLink } from "@otter/core/extension-kit";
+import * as S from "effect/Schema";
 import {
   todoistTaskInput,
   todoistTaskUpdate,
@@ -18,47 +32,123 @@ export { todoistStatus, signInTodoist as authorizeTodoist } from "./todoist-auth
 
 const API = "https://api.todoist.com/api/v1";
 
-const named = z.object({ id: z.string(), name: z.string() });
-const due = z.looseObject({ date: z.string(), string: z.string().catch("") });
-const task = z.looseObject({
-  id: z.string(),
-  content: z.string(),
-  description: z.string().nullish().catch(undefined),
-  project_id: z.string().nullish().catch(undefined),
-  priority: z.number().nullish().catch(undefined),
-  section_id: z.string().nullish(),
-  responsible_uid: z.string().nullish(),
-  labels: z.array(z.string()).optional().catch(undefined),
-  due: due
-    .extend({ is_recurring: z.boolean().catch(false) })
-    .nullish()
-    .catch(null),
-});
-const pageOf = <T>(item: z.ZodType<T>) =>
-  z.object({
-    results: z.array(z.unknown()).transform((values) =>
-      values.flatMap((value) => {
-        const parsed = item.safeParse(value);
-        return parsed.success ? [parsed.data] : [];
-      }),
+const named = S.Struct({ id: S.String, name: S.String });
+const due = S.StructWithRest(
+  S.Struct({
+    date: S.String,
+    string: S.String.pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(""))),
+      S.withDecodingDefault(Effect.succeed("")),
     ),
-    next_cursor: z.string().nullable().default(null),
-  });
-const unreachable = () =>
-  new Error("Could not reach Todoist. Check your connection and try again.");
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const task = S.StructWithRest(
+  S.Struct({
+    id: S.String,
+    content: S.String,
+    description: S.optional(S.NullOr(S.String)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    project_id: S.optional(S.NullOr(S.String)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    priority: S.optional(S.NullOr(S.Finite)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    section_id: S.optional(S.NullOr(S.String)),
+    responsible_uid: S.optional(S.NullOr(S.String)),
+    labels: S.optional(S.mutable(S.Array(S.String))).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+    due: S.optional(
+      S.NullOr(
+        S.StructWithRest(
+          S.Struct({
+            ...due.schema.fields,
+            is_recurring: S.Boolean.pipe(
+              S.catchDecoding(() => Effect.succeed(Option.some(false))),
+              S.withDecodingDefault(Effect.succeed(false)),
+            ),
+          }),
+          due.records,
+        ),
+      ),
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(null)))),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const pageOf = <T>(item: S.Decoder<T>) =>
+  S.decodeUnknownEffect(
+    S.Struct({
+      results: readableItems(item),
+      next_cursor: S.NullOr(S.String).pipe(S.withDecodingDefault(Effect.succeed(null))),
+    }),
+  );
+const readNamed = pageOf(named);
+const readSections = pageOf(
+  S.Struct({
+    ...named.fields,
+    project_id: S.optional(S.String).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
+const readTasks = pageOf(task);
+const readUnknown = S.decodeUnknownEffect(S.Unknown);
+const readInput = S.decodeUnknownEffect(todoistTaskInput);
+const readUpdate = S.decodeUnknownEffect(todoistTaskUpdate);
+const readReminder = S.decodeUnknownEffect(todoistReminderInput);
+const readSync = S.decodeUnknownEffect(
+  S.optional(S.NullOr(S.Struct({ sync_status: S.optional(S.Record(recordKey, S.Unknown)) }))),
+);
+const readCollaborators = pageOf(
+  S.Struct({
+    ...named.fields,
+    email: S.String.pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(""))),
+      S.withDecodingDefault(Effect.succeed("")),
+    ),
+  }),
+);
+const readReminders = pageOf(
+  S.Struct({
+    id: S.String,
+    type: S.String.pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(""))),
+      S.withDecodingDefault(Effect.succeed("")),
+    ),
+    minute_offset: S.Finite.pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(0))),
+      S.withDecodingDefault(Effect.succeed(0)),
+    ),
+    due: S.NullOr(due).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(null))),
+      S.withDecodingDefaultType(Effect.succeed(null)),
+    ),
+  }),
+);
+const unavailable = "Could not reach Todoist. Check your connection and try again.";
+const refusals: Record<number, string> = {
+  401: "Todoist rejected this token. Reconnect in Settings → Accounts.",
+  403: "Todoist did not allow this action. Check your project permissions.",
+  429: "Todoist is receiving too many requests. Wait a moment, then try again.",
+  404: "This Todoist task or project no longer exists. Refresh and try again.",
+  400: "Todoist could not accept this task. Check the task fields or filter expression.",
+};
 const unreadable = () => new Error("Todoist returned an unreadable response. Try again shortly.");
 const request = Effect.fnUntraced(function* <T>(
-  schema: z.ZodType<T>,
+  decode: (value: unknown) => Effect.Effect<T, S.SchemaError>,
   path: string,
   options: { token?: string; form?: URLSearchParams } = {},
   owner = connection(),
-): Effect.fn.Return<T, Error> {
+): Effect.fn.Return<T, Error | ProviderFailure> {
   const token = options.token ?? (yield* todoistAccessToken(undefined, owner));
   yield* assertConnection(owner);
   if (!token) return yield* Effect.fail(new Error("Connect Todoist in Settings → Accounts first."));
   let readingBody = false;
   const ask = Effect.fnUntraced(
-    function* (token: string) {
+    function* (token: string): Effect.fn.Return<T, Error | ProviderFailure, Scope> {
       const signal = yield* Effect.abortSignal;
       const response = yield* attempt(() =>
         fetch(`${API}${path}`, {
@@ -74,60 +164,48 @@ const request = Effect.fnUntraced(function* <T>(
           redirect: "error",
           credentials: "omit",
         }),
-      ).pipe(Effect.mapError(unreachable));
+      ).pipe(Effect.mapError(() => new ProviderOffline({ message: unavailable })));
       yield* assertConnection(owner);
-      if (!response.ok) return { status: response.status };
+      if (!response.ok) {
+        const { status } = response;
+        return yield* Effect.fail(
+          providerRefusal(
+            status,
+            refusals[status] ?? `Todoist is unavailable (${status}). Try again shortly.`,
+            retryAt(response.headers.get("retry-after")),
+          ),
+        );
+      }
       readingBody = true;
       const body =
         response.status === 204
           ? ""
           : yield* attempt(() => response.text()).pipe(Effect.mapError(unreadable));
       yield* assertConnection(owner);
-      const value = yield* evaluate(() => schema.parse(body ? JSON.parse(body) : undefined)).pipe(
+      const value = yield* evaluate((): unknown => (body ? JSON.parse(body) : undefined)).pipe(
+        Effect.flatMap(decode),
         Effect.mapError(unreadable),
       );
-      return { value };
+      return value;
     },
     Effect.scoped,
     Effect.timeoutOrElse({
       duration: 20_000,
-      orElse: () => Effect.fail(readingBody ? unreadable() : unreachable()),
+      orElse: () =>
+        Effect.fail(readingBody ? unreadable() : new ProviderTimedOut({ message: unavailable })),
     }),
   );
-  let response = yield* ask(token);
-  if (response.status === 401 && !options.token) {
-    const refreshed = yield* todoistAccessToken(token, owner);
-    yield* assertConnection(owner);
-    if (refreshed) response = yield* ask(refreshed);
-  }
-  if (response.status !== undefined) {
-    if (response.status === 401)
-      return yield* Effect.fail(
-        new Error("Todoist rejected this token. Reconnect in Settings → Accounts."),
-      );
-    if (response.status === 403)
-      return yield* Effect.fail(
-        new Error("Todoist did not allow this action. Check your project permissions."),
-      );
-    if (response.status === 429)
-      return yield* Effect.fail(
-        new Error("Todoist is receiving too many requests. Wait a moment, then try again."),
-      );
-    if (response.status === 404)
-      return yield* Effect.fail(
-        new Error("This Todoist task or project no longer exists. Refresh and try again."),
-      );
-    if (response.status === 400)
-      return yield* Effect.fail(
-        new Error(
-          "Todoist could not accept this task. Check the task fields or filter expression.",
-        ),
-      );
-    return yield* Effect.fail(
-      new Error(`Todoist is unavailable (${response.status}). Try again shortly.`),
-    );
-  }
-  return response.value;
+  return yield* ask(token).pipe(
+    Effect.catchTag("ProviderSignedOut", (failure) =>
+      Effect.gen(function* () {
+        if (options.token) return yield* Effect.fail(failure);
+        const refreshed = yield* todoistAccessToken(token, owner);
+        yield* assertConnection(owner);
+        if (!refreshed) return yield* Effect.fail(failure);
+        return yield* ask(refreshed);
+      }),
+    ),
+  );
 });
 
 export const connectTodoist = Effect.fnUntraced(function* (token: unknown) {
@@ -135,7 +213,7 @@ export const connectTodoist = Effect.fnUntraced(function* (token: unknown) {
     return yield* Effect.fail(new Error("Enter a valid Todoist API token."));
   const cleaned = token.trim();
   const owner = connection();
-  yield* request(z.unknown(), "/projects?limit=1", { token: cleaned }, owner);
+  yield* request(readUnknown, "/projects?limit=1", { token: cleaned }, owner);
   yield* replaceCredential(cleaned, owner);
 });
 
@@ -143,7 +221,7 @@ export const disconnectTodoist = Effect.fnUntraced(function* () {
   yield* replaceCredential(null);
 });
 
-export const todoistProjects = () => allPages(named, "/projects");
+export const todoistProjects = () => allPages(readNamed, "/projects");
 
 export function todoistTasks(projectId?: string, cursor?: string, filter?: string) {
   const query = new URLSearchParams({ limit: "50" });
@@ -154,7 +232,7 @@ export function todoistTasks(projectId?: string, cursor?: string, filter?: strin
     query.set("query", filter);
     query.set("lang", "en");
   }
-  return request(pageOf(task), `/tasks${filter ? "/filter" : ""}?${query}`);
+  return request(readTasks, `/tasks${filter ? "/filter" : ""}?${query}`);
 }
 
 /** Sync command UUIDs make retries safe without custom headers (Todoist's CORS
@@ -172,7 +250,7 @@ const command = Effect.fnUntraced(function* (
   args: Record<string, unknown>,
 ) {
   const result = yield* request(
-    z.object({ sync_status: z.record(z.string(), z.unknown()).optional() }).nullish(),
+    readSync,
     "/sync",
     {
       form: new URLSearchParams({
@@ -194,7 +272,7 @@ const command = Effect.fnUntraced(function* (
 
 export const createTodoistTask = Effect.fnUntraced(function* (input: unknown) {
   const owner = connection();
-  const p = yield* evaluate(() => todoistTaskInput.parse(input));
+  const p = yield* readInput(input);
   let description = p.description;
   const email = p.email;
   if (email) {
@@ -224,7 +302,9 @@ export const completeTodoistTask = Effect.fnUntraced(function* (id: string, requ
 }, Effect.uninterruptible);
 
 const allPages = Effect.fnUntraced(function* <T>(
-  item: z.ZodType<T>,
+  decode: (
+    value: unknown,
+  ) => Effect.Effect<{ results: T[]; next_cursor: string | null }, S.SchemaError>,
   path: string,
   params: Record<string, string> = {},
 ) {
@@ -236,7 +316,7 @@ const allPages = Effect.fnUntraced(function* <T>(
     const query = new URLSearchParams({ ...params, limit: "200" });
     if (cursor) query.set("cursor", cursor);
     const page: { results: T[]; next_cursor: string | null } = yield* request(
-      pageOf(item),
+      decode,
       `${path}?${query}`,
       {},
       owner,
@@ -250,31 +330,21 @@ const allPages = Effect.fnUntraced(function* <T>(
   } while (cursor);
   return results;
 });
-export const todoistLabels = () => allPages(named, "/labels");
+export const todoistLabels = () => allPages(readNamed, "/labels");
 export const todoistSections = (projectId: string) =>
-  allPages(named.extend({ project_id: z.string().catch(projectId) }), "/sections", {
-    project_id: projectId,
-  });
+  allPages(readSections, "/sections", { project_id: projectId }).pipe(
+    Effect.map((sections) =>
+      sections.map((section) => ({ ...section, project_id: section.project_id ?? projectId })),
+    ),
+  );
 export const todoistCollaborators = (projectId: string) =>
-  allPages(
-    named.extend({ email: z.string().catch("") }),
-    `/projects/${encodeURIComponent(projectId)}/collaborators`,
-  );
+  allPages(readCollaborators, `/projects/${encodeURIComponent(projectId)}/collaborators`);
 export const todoistReminders = (taskId: string) =>
-  allPages(
-    z.object({
-      id: z.string(),
-      type: z.string().catch(""),
-      minute_offset: z.number().catch(0),
-      due: due.nullable().catch(null),
-    }),
-    "/reminders",
-    { task_id: taskId },
-  );
+  allPages(readReminders, "/reminders", { task_id: taskId });
 
 export const updateTodoistTask = Effect.fnUntraced(function* (input: unknown) {
   const owner = connection();
-  const p = yield* evaluate(() => todoistTaskUpdate.parse(input));
+  const p = yield* readUpdate(input);
   // Each operation has a stable UUID so a retry can finish a partially applied save.
   if (p.projectId || p.sectionId !== undefined) {
     if (!p.sectionId && !p.projectId)
@@ -299,7 +369,7 @@ export const updateTodoistTask = Effect.fnUntraced(function* (input: unknown) {
   broadcast("todoist:tasksChanged");
 }, Effect.uninterruptible);
 export const addTodoistReminder = Effect.fnUntraced(function* (input: unknown) {
-  const p = yield* evaluate(() => todoistReminderInput.parse(input));
+  const p = yield* readReminder(input);
   yield* command(connection(), "reminder_add", p.requestId, {
     item_id: p.itemId,
     type: "absolute",

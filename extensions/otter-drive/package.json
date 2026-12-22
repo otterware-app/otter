@@ -31,8 +31,7 @@
     "@tanstack/react-virtual": "^3.15.4",
     "effect": "catalog:",
     "lucide-react": "^0.542.0",
-    "react": "catalog:",
-    "zod": "^4.6.7"
+    "react": "catalog:"
   },
   "devDependencies": {
     "@expo/dom-webview": "catalog:",

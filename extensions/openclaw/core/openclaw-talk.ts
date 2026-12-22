@@ -1,7 +1,10 @@
-import { readableRows, rowSchema, ownValue } from "./rows.ts";
+import { decodeRow, optionalBoolean, optionalNumber, optionalString, ownValue } from "./rows.ts";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
 import * as Deferred from "effect/Deferred";
 import { read, type Request } from "./gateway.ts";
-import { z } from "zod";
+
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
@@ -11,10 +14,6 @@ import {
   type TalkEvent,
   type TalkStart,
 } from "@otter/core/extension-kit";
-
-const optionalBoolean = z.boolean().optional().catch(undefined);
-
-const optionalString = z.string().optional().catch(undefined);
 
 /** Adapted from OpenClaw (github.com/openclaw/openclaw, the Control UI's Gateway-relay Talk client; MIT, see THIRD_PARTY_NOTICES.md). */
 
@@ -41,7 +40,7 @@ type Talk = {
   settled: Set<string>;
 };
 
-const relayEventSchema = z.object({
+const relayEventSchema = S.Struct({
   relaySessionId: optionalString,
   type: optionalString,
   audioBase64: optionalString,
@@ -53,46 +52,46 @@ const relayEventSchema = z.object({
   reason: optionalString,
   callId: optionalString,
   name: optionalString,
-  args: z.unknown().optional(),
+  args: S.optional(S.Unknown),
   forced: optionalBoolean,
-  talkEvent: z
-    .object({
+  talkEvent: S.optional(
+    S.Struct({
       type: optionalString,
       final: optionalBoolean,
       turnId: optionalString,
-    })
-    .optional()
-    .catch(undefined),
+    }),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
-type RelayEvent = z.infer<typeof relayEventSchema>;
+type RelayEvent = typeof relayEventSchema.Type;
 
-const agentFrameSchema = z.object({
+const agentFrameSchema = S.Struct({
   sessionKey: optionalString,
   runId: optionalString,
   stream: optionalString,
-  data: z.object({ phase: optionalString }).optional().catch(undefined),
+  data: S.optional(S.Struct({ phase: optionalString })).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+  ),
 });
-type AgentFrame = z.infer<typeof agentFrameSchema>;
+type AgentFrame = typeof agentFrameSchema.Type;
 
-const chatFrameSchema = z.object({
+const chatFrameSchema = S.Struct({
   runId: optionalString,
   state: optionalString,
   errorMessage: optionalString,
-  message: z
-    .object({
-      content: readableRows(
-        z.object({
-          type: optionalString,
-          text: optionalString,
-        }),
-      )
-        .optional()
-        .catch(undefined),
-    })
-    .optional()
-    .catch(undefined),
+  message: S.optional(
+    S.Struct({
+      content: S.optional(
+        readableItems(
+          S.Struct({
+            type: optionalString,
+            text: optionalString,
+          }),
+        ),
+      ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+    }),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
-type ChatFrame = z.infer<typeof chatFrameSchema>;
+type ChatFrame = typeof chatFrameSchema.Type;
 
 /** The voice hands the agent a request. */
 const CONSULT = "openclaw_agent_consult";
@@ -108,29 +107,34 @@ const SILENT_MS = 15_000;
 const plain = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).replace(/^Error: /, "");
 
-const catalogSchema = z.object({
-  realtime: z
-    .object({
+const catalogSchema = S.Struct({
+  realtime: S.optional(
+    S.Struct({
       ready: optionalBoolean,
-      providers: readableRows(
-        z.object({
-          configured: optionalBoolean,
-          transports: z.array(z.string()).optional().catch(undefined),
-          brains: z.array(z.string()).optional().catch(undefined),
-        }),
-      )
-        .optional()
-        .catch(undefined),
-    })
-    .optional()
-    .catch(undefined),
+      providers: S.optional(
+        readableItems(
+          S.Struct({
+            configured: optionalBoolean,
+            transports: S.optional(S.mutable(S.Array(S.String))).pipe(
+              S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+            ),
+            brains: S.optional(S.mutable(S.Array(S.String))).pipe(
+              S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+            ),
+          }),
+        ),
+      ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+    }),
+  ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
+
+const readCatalog = read(catalogSchema);
 
 /** Whether the gateway has a realtime voice set up that streams through it and asks the agent. */
 export function talkReady(g: TalkGateway) {
   // A gateway that just started is still finding its voices.
   return g.request("talk.catalog", {}).pipe(
-    read(catalogSchema),
+    readCatalog,
     Effect.retry({
       schedule: Schedule.spaced(500),
       times: 10,
@@ -157,13 +161,43 @@ export function talkReady(g: TalkGateway) {
 }
 
 const parseArgs = (args: unknown): Record<string, unknown> => {
-  if (typeof args !== "string") return rowSchema.safeParse(args).data ?? {};
+  if (typeof args !== "string") return Option.getOrUndefined(decodeRow(args)) ?? {};
   try {
-    return args.trim() ? (rowSchema.safeParse(JSON.parse(args)).data ?? {}) : {};
+    return args.trim() ? (Option.getOrUndefined(decodeRow(JSON.parse(args))) ?? {}) : {};
   } catch {
     return { text: args.trim() };
   }
 };
+
+const readRelay = read(
+  S.Struct({
+    relaySessionId: optionalString,
+    sessionId: optionalString,
+    audio: S.optional(
+      S.Struct({
+        inputEncoding: S.String,
+        outputEncoding: S.String,
+        inputSampleRateHz: optionalNumber,
+        outputSampleRateHz: optionalNumber,
+      }),
+    ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  }),
+);
+
+const decodeAgentFrame = S.decodeUnknownSync(agentFrameSchema);
+
+const decodeChatFrame = S.decodeUnknownSync(chatFrameSchema);
+
+const decodeRelayEvent = S.decodeUnknownSync(relayEventSchema);
+
+const readRun = read(S.Struct({ runId: S.String }));
+
+const readCallStatus = read(
+  S.Struct({
+    status: optionalString,
+    error: optionalString,
+  }),
+);
 
 /** The calls with one agent: what its gateway relays goes to `onTalkFrame`. */
 export function createTalks(activity: AgentActivity) {
@@ -191,21 +225,7 @@ export function createTalks(activity: AgentActivity) {
         brain: "agent-consult",
       })
       .pipe(
-        read(
-          z.object({
-            relaySessionId: optionalString,
-            sessionId: optionalString,
-            audio: z
-              .object({
-                inputEncoding: z.string(),
-                outputEncoding: z.string(),
-                inputSampleRateHz: z.number().optional().catch(undefined),
-                outputSampleRateHz: z.number().optional().catch(undefined),
-              })
-              .optional()
-              .catch(undefined),
-          }),
-        ),
+        readRelay,
         Effect.mapError(
           (error) => new Error(`OpenClaw can't talk: ${plain(error)}`, { cause: error }),
         ),
@@ -409,9 +429,9 @@ export function createTalks(activity: AgentActivity) {
 
   function onTalkFrame(event: string, payload: unknown): void {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
-    if (event === "agent") trackCallWork(agentFrameSchema.parse(payload));
-    if (event === "chat") answered(chatFrameSchema.parse(payload));
-    if (event === "talk.event") relayed(relayEventSchema.parse(payload));
+    if (event === "agent") trackCallWork(decodeAgentFrame(payload));
+    if (event === "chat") answered(decodeChatFrame(payload));
+    if (event === "talk.event") relayed(decodeRelayEvent(payload));
   }
 
   /** Nothing more goes back for this call: the gateway cancelled or answered it. */
@@ -529,7 +549,7 @@ export function createTalks(activity: AgentActivity) {
             args: parseArgs(call.args),
             relaySessionId: talkId,
           })
-          .pipe(read(z.object({ runId: z.string() })));
+          .pipe(readRun);
         return yield* agentAnswer(talk, ack.runId);
       });
       const outcome = yield* Effect.raceFirst(Effect.result(response), Deferred.await(cancelled));
@@ -572,14 +592,7 @@ export function createTalks(activity: AgentActivity) {
                 runId,
                 timeoutMs: 0,
               })
-              .pipe(
-                read(
-                  z.object({
-                    status: optionalString,
-                    error: optionalString,
-                  }),
-                ),
-              )
+              .pipe(readCallStatus)
               .pipe(Effect.catch(() => Effect.succeed(undefined)));
             if (ended?.status === "error")
               return yield* Effect.fail(new Error(ended.error?.trim() || "OpenClaw's run failed."));

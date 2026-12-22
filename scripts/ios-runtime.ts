@@ -47,8 +47,10 @@ function fingerprint(app: IosApp): string {
       },
     },
   );
-  const hash = (JSON.parse(output.slice(output.indexOf("{"))) as { hash?: string }).hash;
-  if (!hash || !/^[0-9a-f]{40}$/.test(hash)) throw new Error("No fingerprint from expo-updates.");
+  const result: unknown = JSON.parse(output.slice(output.indexOf("{")));
+  const hash = result && typeof result === "object" && "hash" in result ? result.hash : undefined;
+  if (typeof hash !== "string" || !/^[0-9a-f]{40}$/.test(hash))
+    throw new Error("No fingerprint from expo-updates.");
   return hash;
 }
 

@@ -335,3 +335,22 @@ it("closes the transport directly if the SDK fails before releasing it", async (
   await closeMcpServer();
   expect(close).toHaveBeenCalledTimes(1);
 });
+
+it("publishes the supplied tool input JSON Schema unchanged", async () => {
+  fixture();
+  const input = {
+    type: "object" as const,
+    properties: {
+      size: { type: "integer", minimum: 1, maximum: 10, description: "Page size" },
+      mode: { enum: ["one", "all"] },
+    },
+    required: ["size"],
+    additionalProperties: false,
+  };
+  vi.mocked(agentTools).mockReturnValueOnce([
+    { name: "sample", title: "Sample", description: "Sample", input, run: () => Effect.void },
+  ]);
+  const chat = await Effect.runPromise(toolAccess(caller));
+  const answer = await (await invoke(chat.url, chat.headers)).json();
+  expect(answer.result.tools[0].inputSchema).toEqual(input);
+});

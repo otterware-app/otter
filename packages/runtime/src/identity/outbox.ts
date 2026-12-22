@@ -1,4 +1,5 @@
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import {
   AGENT_SYNC_BATCH,
@@ -12,17 +13,27 @@ import type { SqlDatabase } from "../platform.ts";
 import { state } from "./account-store.ts";
 import { openChange, type StoredMutation } from "./outbox-secrets.ts";
 
-const operation = z.object({ op: z.string() });
-const secret = z.looseObject({ op: z.literal("secret.set"), agent: z.string(), name: z.string() });
-const credential = secret.extend({ value: z.string().nullable() });
+const operation = S.Struct({ op: S.String });
+const secret = S.StructWithRest(
+  S.Struct({ op: S.Literal("secret.set"), agent: S.String, name: S.String }),
+  [S.Record(recordKey, S.Unknown)],
+);
+const credential = S.StructWithRest(
+  S.Struct({ ...secret.schema.fields, value: S.NullOr(S.String) }),
+  secret.records,
+);
+const isOperation = S.is(operation);
+const isCredential = S.is(credential);
 // Re-send the original mutation even if another version wrote fields or operations we don't know.
-export const mutationSchema = z.custom<AgentMutation>((value) => {
-  const parsed = operation.safeParse(value);
-  return parsed.success && (parsed.data.op !== "secret.set" || credential.safeParse(value).success);
+export const mutationSchema = S.declare((value): value is AgentMutation => {
+  return isOperation(value) && (value.op !== "secret.set" || isCredential(value));
 });
-export const storedMutation: z.ZodType<StoredMutation> = z.union([
+export const storedMutation: S.ConstraintDecoder<StoredMutation> = S.Union([
   mutationSchema,
-  secret.extend({ secretRef: z.string(), bytes: z.number() }),
+  S.StructWithRest(
+    S.Struct({ ...secret.schema.fields, secretRef: S.String, bytes: S.Finite }),
+    secret.records,
+  ),
 ]);
 type Queued = AgentSyncRequest["mutations"][number];
 const PART_BYTES = 1_000_000;
@@ -49,6 +60,7 @@ export function parts(mutation: AgentMutation): AgentMutation[] {
   out.push({ ...mutation, put: part });
   return out;
 }
+const readMutation = S.decodeUnknownSync(mutationSchema);
 
 // Never change an id once a request carrying it might have reached the relay.
 function joinable(db: SqlDatabase, mutation: AgentMutation): Queued | undefined {
@@ -81,8 +93,7 @@ function joinable(db: SqlDatabase, mutation: AgentMutation): Queued | undefined 
       `SELECT id, mutation FROM agent_outbox WHERE id > ? AND json_extract(mutation, '$.op') = ? AND ${where} ORDER BY id DESC LIMIT 1`,
     )
     .get(since, mutation.op, key);
-  if (row)
-    return { id: Number(row.id), mutation: mutationSchema.parse(JSON.parse(String(row.mutation))) };
+  if (row) return { id: Number(row.id), mutation: readMutation(JSON.parse(String(row.mutation))) };
 }
 
 function joined(queued: AgentMutation, mutation: AgentMutation): AgentMutation {
@@ -158,6 +169,7 @@ export function acknowledge(db: SqlDatabase, through: number) {
   db.prepare("DELETE FROM agent_outbox WHERE id <= ?").run(through);
   db.prepare("DELETE FROM agent_outbox_groups WHERE first_id <= ?").run(through);
 }
+const readStoredMutation = S.decodeUnknownSync(storedMutation);
 
 export function nextBatch(db: SqlDatabase, isolate: boolean, client: string, since: number) {
   const rows = db
@@ -187,7 +199,7 @@ export function nextBatch(db: SqlDatabase, isolate: boolean, client: string, sin
         .all(count)
         .map((row) => ({
           id: Number(row.id),
-          mutation: storedMutation.parse(JSON.parse(String(row.mutation))),
+          mutation: readStoredMutation(JSON.parse(String(row.mutation))),
         }))
     : [];
   return { mutations, groups };

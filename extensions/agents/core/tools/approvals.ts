@@ -1,4 +1,6 @@
-import { z } from "zod";
+import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { AccountChanged, activeAccountDataId } from "@otter/runtime/account-copy";
@@ -19,9 +21,12 @@ type Permission = { chat?: string; current: () => boolean; tools: Set<string> };
 const allowed = new WeakMap<ToolCaller, Permission>();
 
 const KEPT_CHATS = 500;
-const permissions = z.record(z.string(), z.array(z.string())).catch({});
-const approvals = localState<Record<string, string[]>>("tool-approvals.json", (value) =>
-  permissions.parse(value),
+const permissions = S.Record(recordKey, S.mutable(S.Array(S.String))).pipe(
+  S.catchDecoding(() => Effect.sync(() => Option.some({}))),
+);
+const approvals = localState<Record<string, string[]>>(
+  "tool-approvals.json",
+  S.decodeUnknownSync(permissions),
 );
 
 function allowForChat(chatId: string, key: string, check: () => void) {

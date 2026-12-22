@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as S from "effect/Schema";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
@@ -63,7 +64,7 @@ const update: ExtensionRelease = {
   }),
 };
 const connection = { id: crypto.randomUUID(), name: "Work", count: 1 };
-const installed = installedExtension.parse({
+const installed = S.decodeUnknownSync(installedExtension)({
   release: first,
   enabled: true,
   grants: first.otter.permissions,
@@ -128,23 +129,21 @@ function setup() {
   const events = new Map<string, Set<(data: unknown) => void>>();
   const list = vi.fn(async ({ owner }: { owner: string }) => ({ ...initial, owner }));
   const search = vi.fn(async () => [match]);
-  const change =
-    vi.fn<(request: ReturnType<typeof catalogRequest.change.parse>) => Promise<CatalogSnapshot>>();
-  const action =
-    vi.fn<(request: ReturnType<typeof catalogRequest.invoke.parse>) => Promise<CatalogResult>>();
+  const change = vi.fn<(request: typeof catalogRequest.change.Type) => Promise<CatalogSnapshot>>();
+  const action = vi.fn<(request: typeof catalogRequest.invoke.Type) => Promise<CatalogResult>>();
   const invoke = vi.fn(async (channel: string, params: unknown) => {
     switch (channel) {
       case "otter:getState":
         return account(initial.owner);
       case "catalog:list":
-        return list(catalogRequest.list.parse(params));
+        return list(S.decodeUnknownSync(catalogRequest.list)(params));
       case "catalog:search":
-        catalogRequest.search.parse(params);
+        S.decodeUnknownSync(catalogRequest.search)(params);
         return search();
       case "catalog:change":
-        return change(catalogRequest.change.parse(params));
+        return change(S.decodeUnknownSync(catalogRequest.change)(params));
       case "catalog:invoke":
-        return action(catalogRequest.invoke.parse(params));
+        return action(S.decodeUnknownSync(catalogRequest.invoke)(params));
       default:
         throw new Error("Unexpected request " + channel);
     }
@@ -747,7 +746,7 @@ it("shows granted and revoked tools separately and updates commands, search and 
       },
     }),
   };
-  const partial = installedExtension.parse({
+  const partial = S.decodeUnknownSync(installedExtension)({
     ...installed,
     release,
     grants: ["storage.local", "agent.read"],

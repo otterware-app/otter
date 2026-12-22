@@ -1,6 +1,8 @@
+import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/runtime/effects";
-import { z } from "zod";
+import * as S from "effect/Schema";
 import { storedChat, storedTurn } from "./chats.ts";
 import type { AgentMutation } from "@otter/contracts/agent-sync";
 
@@ -26,19 +28,35 @@ import { getOtterUser } from "@otter/runtime/identity/otter-account";
  * the account has newer keeps its own fields and takes the turns only this device had.
  */
 
-const localAgent = z.object({
-  id: z.string(),
-  kind: z.string(),
-  name: z.string().min(1),
-  avatar: z.string().nullish(),
-  settings: z.record(z.string(), z.unknown()).nullish(),
+const localAgent = S.Struct({
+  id: S.String,
+  kind: S.String,
+  name: S.String.check(S.isMinLength(1)),
+  avatar: S.optional(S.NullOr(S.String)),
+  settings: S.optional(S.NullOr(S.Record(recordKey, S.Unknown))),
 });
-const localSettings = z.object({
-  agents: z.array(localAgent.nullable().catch(null)).catch([]),
-  selected: z.string().nullish().catch(null),
-  removed: z.array(z.string().nullable().catch(null)).catch([]),
+const localSettings = S.Struct({
+  agents: S.Array(
+    S.NullOr(localAgent).pipe(S.catchDecoding(() => Effect.succeed(Option.some(null)))),
+  ).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+    S.withDecodingDefaultType(Effect.sync(() => [])),
+  ),
+  selected: S.optional(
+    S.NullishOr(S.String).pipe(S.catchDecoding(() => Effect.succeed(Option.some(null)))),
+  ),
+  removed: S.Array(
+    S.NullOr(S.String).pipe(S.catchDecoding(() => Effect.succeed(Option.some(null)))),
+  ).pipe(
+    S.catchDecoding(() => Effect.succeed(Option.some([]))),
+    S.withDecodingDefaultType(Effect.sync(() => [])),
+  ),
 });
-const localDevice = z.object({ id: z.string().optional() });
+const localDevice = S.Struct({ id: S.optional(S.String) });
+const readSettings = S.decodeUnknownEffect(S.fromJsonString(localSettings));
+const readDevice = S.decodeUnknownSync(S.fromJsonString(localDevice));
+const readChat = S.decodeUnknownSync(S.fromJsonString(storedChat));
+const readTurn = S.decodeUnknownSync(S.fromJsonString(storedTurn));
 
 const AGENTS_FILE = "agents.json";
 
@@ -47,7 +65,7 @@ const hasTable = (name: string) =>
   undefined;
 
 const agentMutations = Effect.fnUntraced(function* (
-  stored: z.infer<typeof localSettings>,
+  stored: typeof localSettings.Type,
   current: () => boolean,
 ): Effect.fn.Return<AgentMutation[], Error> {
   const device = yield* evaluate(deviceId);
@@ -91,11 +109,11 @@ function chatMutations(): AgentMutation[] {
   const mutations: AgentMutation[] = [];
   for (const row of db.prepare("SELECT id, chat FROM chats").all()) {
     const id = String(row.id);
-    const chat = storedChat.parse(JSON.parse(String(row.chat)));
+    const chat = readChat(String(row.chat));
     const turns = db
       .prepare("SELECT turn FROM chat_turns WHERE chatId = ? ORDER BY position")
       .all(id)
-      .map((t) => storedTurn.parse(JSON.parse(String(t.turn))));
+      .map((t) => readTurn(String(t.turn)));
     mutations.push({ op: "chat.set", chat, ifNewer: true });
     mutations.push({
       op: "turns",
@@ -118,11 +136,11 @@ export const importLocalAgentData = Effect.fnUntraced(function* (): Effect.fn.Re
   if (!current()) return;
   if (!file && !(yield* evaluate(() => hasTable("chats"))))
     return yield* evaluate(finishLocalAgentImport);
-  const stored = file && (yield* evaluate(() => localSettings.parse(JSON.parse(utf8Decode(file)))));
+  const stored = file && (yield* readSettings(utf8Decode(file)));
   yield* evaluate(() => {
     if (!hasTable("chat_state")) return;
     const saved = db.prepare("SELECT value FROM chat_state WHERE key = 'device'").get();
-    const id = saved && localDevice.parse(JSON.parse(String(saved.value))).id;
+    const id = saved && readDevice(String(saved.value)).id;
     if (typeof id === "string") keepDeviceId(id);
   });
   const agents = stored ? yield* agentMutations(stored, current) : [];

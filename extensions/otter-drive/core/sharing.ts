@@ -1,5 +1,5 @@
+import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import type { z } from "zod";
 import {
   peopleResponseSchema,
   type ShareRole,
@@ -15,8 +15,11 @@ import { ref } from "./documents.ts";
 import { documentAccess } from "./access.ts";
 import { forget } from "./cache.ts";
 
+const readPeople = S.decodeUnknownEffect(peopleResponseSchema);
+const readSharing = S.decodeUnknownEffect(sharingResponseSchema);
+const readChange = S.decodeUnknownEffect(S.NullishOr(sharingResponseSchema));
 const sharingCall = Effect.fnUntraced(function* <A>(
-  answer: z.ZodType<A>,
+  answer: (input: unknown) => Effect.Effect<A, S.SchemaError>,
   target: ShareTarget,
   rest: string,
   init?: RequestInit,
@@ -39,13 +42,13 @@ const sharingCall = Effect.fnUntraced(function* <A>(
 });
 
 export const sharing = (target: ShareTarget): Effect.Effect<Sharing, Error> =>
-  Effect.map(sharingCall(sharingResponseSchema, target, ""), ({ data }) => data);
+  Effect.map(sharingCall(readSharing, target, ""), ({ data }) => data);
 
 export const sharePeople = Effect.fnUntraced(function* (
   target: ShareTarget,
   input: { emails: string[]; role: ShareRole; notify: boolean; message?: string },
 ) {
-  const done = yield* sharingCall(sharingResponseSchema, target, "/people", {
+  const done = yield* sharingCall(readSharing, target, "/people", {
     method: "POST",
     body: JSON.stringify(input),
   });
@@ -60,7 +63,7 @@ export const setShareRole = Effect.fnUntraced(function* (
   role: ShareRole | null,
 ) {
   const done = yield* sharingCall(
-    sharingResponseSchema.nullish(),
+    readChange,
     target,
     `/people/${ref(entryId)}`,
     role ? { method: "PATCH", body: JSON.stringify({ role }) } : { method: "DELETE" },
@@ -76,7 +79,7 @@ export const setShareLink = Effect.fnUntraced(function* (
   role: ShareRole | null,
 ) {
   const done = yield* sharingCall(
-    sharingResponseSchema,
+    readSharing,
     target,
     "/link",
     role ? { method: "PUT", body: JSON.stringify({ role }) } : { method: "DELETE" },
@@ -89,11 +92,11 @@ export const setShareLink = Effect.fnUntraced(function* (
 export const suggestPeople = Effect.fnUntraced(function* (query: string) {
   const auth = yield* signedIn;
   const path = `${API}/people?q=${encodeURIComponent(query)}`;
-  return (yield* ask(peopleResponseSchema, path, { auth })).data;
+  return (yield* ask(readPeople, path, { auth })).data;
 });
 
 export const me = Effect.fnUntraced(function* () {
   const auth = yield* signedIn;
-  auth.cache.userId ??= (yield* ask(answers.me, `${API}/me`, { auth })).data.userId;
+  auth.cache.userId ??= (yield* ask(answers.readMe, `${API}/me`, { auth })).data.userId;
   return { userId: auth.cache.userId };
 });

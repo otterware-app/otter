@@ -1,3 +1,4 @@
+import * as S from "effect/Schema";
 import { attempt, evaluate } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import {
@@ -8,10 +9,13 @@ import {
 import { artifactAccess, roleRank } from "../access";
 import { folderSlug, type ArtifactRow } from "../artifacts/records";
 import { folderAccessOrNull, type AccessRole } from "../folders";
-import { HttpError, json, parseJson, parse } from "../http";
+import { HttpError, json, requestBody } from "../http";
 import type { AuthenticatedActor, Env } from "../types";
 import { assertCanShare, audit, type SharingChange } from "./permissions";
 import { resourceColumn } from "./target";
+
+const readAcceptLinkResponse = S.decodeUnknownEffect(acceptLinkResponseSchema, { errors: "all" });
+const readShareLinkInput = requestBody(shareLinkInputSchema);
 
 function newToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(18));
@@ -41,7 +45,7 @@ export const changeLink = Effect.fnUntraced(function* (request: Request, change:
     yield* audit(change, "link.disabled", {});
     return;
   }
-  const { role } = yield* parse(shareLinkInputSchema, yield* parseJson(request));
+  const { role } = yield* readShareLinkInput(request);
   yield* attempt(() =>
     env.DB.batch([
       env.DB.prepare(
@@ -146,7 +150,7 @@ export const acceptLink = Effect.fnUntraced(function* (
     );
   }
   return json(
-    yield* parse(acceptLinkResponseSchema, {
+    yield* readAcceptLinkResponse({
       data: {
         type: link.folder_id ? "folder" : "artifact",
         folderId: target.folderId,
