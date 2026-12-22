@@ -190,8 +190,8 @@ const inChats = Effect.fnUntraced(function* (
       if (d.watching) check(d);
       return;
     }
-    d.readAt.set(id, lastActive);
     showNewRows(d, w, id, chat, rows);
+    d.readAt.set(id, lastActive);
   }
 });
 
@@ -207,16 +207,17 @@ function showNewRows(
   const readTo = Math.max(readUpTo(chat), d.ownTo.get(id) ?? -1);
   if (readTo >= last) return;
   const added = readTo >= 0 ? rowsAfter(rows, readTo) : lastExchangeSince(rows, chat.since);
+  if (isDelivery(added)) {
+    logger.info("agent", "hermes wrote in a chat", { session: id });
+    w.started({
+      sessionId: id,
+      requestId: `${DELIVERED}${id}@${(added[0].id ?? 1) - 1}`,
+      deliveredAt: toMillis(added.at(-1)?.timestamp) || Date.now(),
+      delivery: { kind: "message", from: "Hermes" },
+    });
+  }
   w.read?.(id, String(last));
   chat.cursor = String(last);
-  if (!isDelivery(added)) return;
-  logger.info("agent", "hermes wrote in a chat", { session: id });
-  w.started({
-    sessionId: id,
-    requestId: `${DELIVERED}${id}@${(added[0].id ?? 1) - 1}`,
-    deliveredAt: toMillis(added.at(-1)?.timestamp) || Date.now(),
-    delivery: { kind: "message", from: "Hermes" },
-  });
 }
 
 const rowsAfter = (rows: RawMessage[], id: number) => rows.filter((row) => (row.id ?? 0) > id);

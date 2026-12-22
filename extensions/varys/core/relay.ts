@@ -35,10 +35,12 @@ export const registerRelay = Effect.fnUntraced(function* (
   if (!current()) return yield* discard;
   const set = yield* attempt(() => varys.relay.set({ address: relayUrl, token })).pipe(
     Effect.onError(() => discard),
+    Effect.mapError((error) => new Error(error.message.replaceAll(token, "[redacted]"))),
   );
   if (set.isErr() || !current()) {
     yield* discard;
-    if (set.isErr()) return yield* Effect.fail(new Error(set.error.message));
+    if (set.isErr())
+      return yield* Effect.fail(new Error(set.error.message.replaceAll(token, "[redacted]")));
     return;
   }
   logger.info("agent", "varys relay set");
@@ -52,9 +54,12 @@ export const removeRelay = Effect.fnUntraced(function* (
   settings: VarysSettings,
 ) {
   if (!current()) return;
-  const removed = varys ? yield* attempt(() => varys.relay.remove()) : undefined;
+  const removed = varys
+    ? yield* attempt(() => varys.relay.remove()).pipe(Effect.orElseSucceed(() => null))
+    : undefined;
   if (!current()) return;
-  if (removed?.isErr())
+  if (removed === null) logger.info("agent", "varys relay not removed");
+  else if (removed?.isErr())
     logger.info("agent", "varys relay not removed", { code: removed.error.code });
   const channel = settings.relayChannel;
   if (!channel) return;
@@ -73,10 +78,13 @@ export const revokeGrant = Effect.fnUntraced(function* (
   settings: VarysSettings,
 ) {
   if (!current()) return false;
-  const revoked = varys ? yield* attempt(() => varys.revoke()) : undefined;
+  const revoked = varys
+    ? yield* attempt(() => varys.revoke()).pipe(Effect.orElseSucceed(() => null))
+    : undefined;
   if (!current()) return false;
   const failure = revoked?.isErr() && revoked.error.code !== "UNAUTHORIZED" ? revoked.error : null;
-  if (failure) logger.info("agent", "varys grant not revoked", { code: failure.code });
+  if (revoked === null) logger.info("agent", "varys grant not revoked");
+  else if (failure) logger.info("agent", "varys grant not revoked", { code: failure.code });
   yield* removeRelay(current, null, settings);
-  return !failure;
+  return revoked !== null && !failure;
 }, Effect.uninterruptible);

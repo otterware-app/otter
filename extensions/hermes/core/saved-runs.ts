@@ -48,5 +48,5 @@ export const forgetRun = (agent: AgentId, requestId: string) =>
   });
 
 export function keptRun(agent: AgentId, requestId: string) {
-  return saved.read.pipe(Effect.map((all) => all[agent]?.[requestId]));
+  return saved.modify((all) => [all[agent]?.[requestId], all]);
 }

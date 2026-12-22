@@ -506,7 +506,10 @@ function createHermes(agent: AgentContext): ChatProvider<HermesSettings> {
               send,
               Deferred.await(cancel).pipe(Effect.as("cancelled")),
             );
-            if (message) emit({ requestId, type: "error", message });
+            if (message) {
+              logger.info("agent", "hermes turn failed", { requestId, message });
+              emit({ requestId, type: "error", message });
+            }
           } finally {
             responding.delete(requestId);
           }

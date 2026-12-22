@@ -211,28 +211,36 @@ const turnIn = (d: Deliveries, chat: WatchedSession) =>
   [...d.turns.following.values()].some(({ turn }) => turn.threadId === chat.id);
 
 /** What the agent wrote into a chat since it was read, when no message led to it. */
-const catchUp = Effect.fnUntraced(function* (d: Deliveries, w: Watching, chat: WatchedSession) {
-  if (turnIn(d, chat)) return;
-  const view = yield* answered(() => w.varys.threads.read(chat.id));
-  if (view.conversation.running || d.watching !== w || w.follows.has(chat.id)) return;
+const catchUp = Effect.fnUntraced(function* (d: Deliveries, w: Watching, watched: WatchedSession) {
+  if (turnIn(d, watched)) return;
+  const view = yield* answered(() => w.varys.threads.read(watched.id));
+  const chat = w.sessions.get(watched.id);
+  if (
+    !chat ||
+    view.conversation.running ||
+    d.watching !== w ||
+    turnIn(d, chat) ||
+    w.follows.has(chat.id)
+  )
+    return;
   const items = view.conversation.items;
   const from = chat.cursor
     ? items.findIndex((i) => placed(i) && Number(i.id) > Number(chat.cursor))
     : items.findIndex((i) => i.type !== "result" && i.at && Date.parse(i.at) > chat.since);
   const lastPlaced = items.findLast(placed)?.id;
-  if (lastPlaced) readTo(w, chat.id, lastPlaced);
-  if (from < 0) return;
-  const added = items.slice(from);
+  const added = from < 0 ? [] : items.slice(from);
   // A message of yours (from varys's own app) is a turn, not a delivery.
-  if (added.some((i) => i.type === "message") || !says(added)) return;
-  const before = items.slice(0, from).findLast(placed)?.id ?? "0";
-  logger.info("agent", "varys wrote in a chat", { thread: chat.id });
-  w.started({
-    sessionId: chat.id,
-    requestId: `${DELIVERED}${chat.id}@${before}`,
-    deliveredAt: saidAt(added),
-    delivery: deliveryOf(view.routine),
-  });
+  if (!added.some((i) => i.type === "message") && says(added)) {
+    const before = items.slice(0, from).findLast(placed)?.id ?? "0";
+    logger.info("agent", "varys wrote in a chat", { thread: chat.id });
+    w.started({
+      sessionId: chat.id,
+      requestId: `${DELIVERED}${chat.id}@${before}`,
+      deliveredAt: saidAt(added),
+      delivery: deliveryOf(view.routine),
+    });
+  }
+  if (lastPlaced) readTo(w, chat.id, lastPlaced);
 });
 
 function check(w: Watching, what: string, work: Effect.Effect<void, Error>) {

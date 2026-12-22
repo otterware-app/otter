@@ -43,7 +43,11 @@ export const requireReady = Effect.fnUntraced(function* (
 });
 
 export const request = (url: string, init: RequestInit) =>
-  attempt((signal) => fetch(url, { ...init, signal }));
+  attempt((signal) => fetch(url, { ...init, signal })).pipe(
+    Effect.mapError((error) =>
+      error.message.includes("Bearer ") ? new Error("Invalid authorization header.") : error,
+    ),
+  );
 
 export const answer = <A>(response: Response, schema: z.ZodType<A>) =>
   attempt((): Promise<unknown> => response.json()).pipe(

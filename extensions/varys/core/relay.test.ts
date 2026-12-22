@@ -75,10 +75,25 @@ describe("varys's relay", () => {
     expect(channels.deleted).toEqual(["ch-1"]);
   });
 
+  it("discards the channel once and hides its token if registration throws", async () => {
+    relay.set.mockRejectedValue(new Error("Rejected otter_ch_secret"));
+    await expect(Effect.runPromise(registerRelay(current, varys, "Otter"))).rejects.toThrow(
+      /^Rejected \[redacted\]$/,
+    );
+    expect(channels.deleted).toEqual(["ch-1"]);
+  });
+
   it("needs the Otter account", async () => {
     account.user = null;
     await Effect.runPromise(registerRelay(current, varys, "Otter on the web"));
     expect(channels.made).toEqual([]);
+  });
+
+  it("still deletes the channel if relay removal throws", async () => {
+    relay.remove.mockRejectedValue(new Error("offline"));
+    await Effect.runPromise(removeRelay(current, varys, settings));
+    expect(relay.remove).toHaveBeenCalledOnce();
+    expect(channels.deleted).toEqual(["ch-1"]);
   });
 
   it("stops varys telling the relay and deletes the channel when the account signs out", async () => {
@@ -95,6 +110,13 @@ describe("disconnecting", () => {
     expect(await Effect.runPromise(revokeGrant(current, varys, { ...settings }))).toBe(true);
     expect(revoke).toHaveBeenCalled();
     expect(relay.remove).not.toHaveBeenCalled();
+    expect(channels.deleted).toEqual(["ch-1"]);
+  });
+
+  it("still deletes the channel if revocation throws", async () => {
+    revoke.mockRejectedValue(new Error("offline"));
+    expect(await Effect.runPromise(revokeGrant(current, varys, settings))).toBe(false);
+    expect(revoke).toHaveBeenCalledOnce();
     expect(channels.deleted).toEqual(["ch-1"]);
   });
 

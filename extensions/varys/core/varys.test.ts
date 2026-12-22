@@ -725,13 +725,20 @@ describe("what varys does on its own", () => {
   function watch(sessions = [{ id: "t1", since: Date.parse("2026-11-09T10:00:00.000Z") }]) {
     const runs: AgentRun[] = [];
     const read: [string, string][] = [];
+    const order: string[] = [];
     varysProvider.watch!(
       settings,
       sessions,
-      (run) => runs.push(run),
-      (id, cursor) => read.push([id, cursor]),
+      (run) => {
+        order.push("started");
+        runs.push(run);
+      },
+      (id, cursor) => {
+        order.push("read");
+        read.push([id, cursor]);
+      },
     );
-    return { runs, read };
+    return { runs, read, order };
   }
 
   it("follows a run the agent starts in a chat, and shows it as the chat follows it", async () => {
@@ -825,12 +832,13 @@ describe("what varys does on its own", () => {
         },
       ]),
     );
-    const { runs, read } = watch();
+    const { runs, read, order } = watch();
     await fake.watching();
     fake.showThreads([{ id: "t1", status: "done", updatedAt: "2026-11-09T12:00:00.000Z" }]);
     await vi.waitFor(() => expect(runs).toHaveLength(1));
     expect(runs[0]).toMatchObject({ sessionId: "t1", requestId: "delivered:t1@2" });
     expect(read).toEqual([["t1", "3"]]);
+    expect(order).toEqual(["started", "read"]);
 
     const events: ChatEvent[] = [];
     await varysProvider.resume!({ requestId: "delivered:t1@2", sessionId: "t1" }, settings, (e) =>
