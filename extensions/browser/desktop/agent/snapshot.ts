@@ -1,4 +1,4 @@
-import { evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/shared/effects";
 import { z } from "zod";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";

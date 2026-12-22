@@ -18,7 +18,7 @@ import { backendCache } from "@otter/runtime/cache";
  */
 
 import { fetchImageAsDataUrl as fetchImage } from "@otter/runtime/images";
-import { fromBase64, sha256HexEffect } from "@otter/shared/bytes";
+import { fromBase64, sha256Hex } from "@otter/shared/bytes";
 import { logger } from "@otter/runtime/logger";
 import { platform } from "@otter/runtime/platform";
 import { findProvider } from "../providers/index.ts";
@@ -99,7 +99,7 @@ const fromPeopleApi = Effect.fnUntraced(function* (accountId: string, email: str
 });
 
 const fromGravatar = (email: string) =>
-  Effect.flatMap(sha256HexEffect(email), (hash) =>
+  Effect.flatMap(sha256Hex(email), (hash) =>
     fetchImage(`https://www.gravatar.com/avatar/${hash}?s=128&d=404`),
   );
 

@@ -7,7 +7,7 @@ import {
   commit,
   getOtterUser,
   platform,
-  sha256HexEffect,
+  sha256Hex,
   utf8Decode,
   utf8Encode,
 } from "@otter/core/extension-kit";
@@ -29,7 +29,7 @@ const readJson = (path: string): Effect.Effect<unknown> =>
 
 /** A list's file: by the Otter account too, so another account's never shows. */
 const listPath = (user: string, key: string) =>
-  Effect.map(sha256HexEffect(`${user}\n${key}`), (name) => `${LISTS}/${name}.json`);
+  Effect.map(sha256Hex(`${user}\n${key}`), (name) => `${LISTS}/${name}.json`);
 
 export const savedList = Effect.fnUntraced(function* <A>(
   list: z.ZodType<A>,
@@ -88,7 +88,7 @@ export const saveList = (user: string, key: string, data: unknown) =>
  */
 export type Kept = { user: string; folder: string | undefined; id: string; version: number };
 
-const keyOf = (k: Kept) => sha256HexEffect(`${k.user}\n${k.folder ?? ""}\n${k.id}\n${k.version}`);
+const keyOf = (k: Kept) => sha256Hex(`${k.user}\n${k.folder ?? ""}\n${k.id}\n${k.version}`);
 
 export const savedDocument = Effect.fnUntraced(function* (kept: Kept) {
   const saved = yield* readJson(`${DOCUMENTS}/${yield* keyOf(kept)}.json`);

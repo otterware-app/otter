@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
-import { attempt } from "@otter/runtime/effects";
+import { attempt } from "@otter/shared/effects";
 import {
   BrowserWindow,
   app,

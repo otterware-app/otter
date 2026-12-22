@@ -16,7 +16,7 @@ import {
   platform,
   readJson,
   commit,
-  sha256HexEffect,
+  sha256Hex,
 } from "@otter/core/extension-kit";
 
 const LISTS = "otter-accounting/lists";
@@ -27,7 +27,7 @@ const MAX_LISTS = 300;
 const SHAPE = 3;
 
 const listPath = (user: string, key: string) =>
-  sha256HexEffect(`${SHAPE}\n${user}\n${key}`).pipe(Effect.map((hash) => `${LISTS}/${hash}.json`));
+  sha256Hex(`${SHAPE}\n${user}\n${key}`).pipe(Effect.map((hash) => `${LISTS}/${hash}.json`));
 
 const cache = backendCache(() => ({ files: platform().files, lock: Semaphore.makeUnsafe(1) }));
 

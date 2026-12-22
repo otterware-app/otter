@@ -7,7 +7,7 @@ import {
 } from "@otter/runtime/connections/session";
 import { serialByKeys } from "@otter/runtime/serial";
 import { logger } from "@otter/runtime/logger";
-import { sha256HexEffect } from "@otter/shared/bytes";
+import { sha256Hex } from "@otter/shared/bytes";
 import { attachmentFingerprint } from "../outgoing.ts";
 import { getAccount } from "@otter/runtime/connections/account-store";
 import * as mailStore from "../storage/mail-store.ts";
@@ -91,7 +91,7 @@ export const draftFingerprint = (content: DraftContent) =>
       content.bodyHtml ?? "",
       attachments,
     ];
-    return yield* sha256HexEffect(JSON.stringify(parts));
+    return yield* sha256Hex(JSON.stringify(parts));
   });
 
 /**

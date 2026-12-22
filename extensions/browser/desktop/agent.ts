@@ -1,6 +1,6 @@
 import { z } from "zod";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { attempt, evaluate } from "@otter/shared/effects";
 /**
  * The agents' hands on the browser: Chrome's DevTools protocol on each tab, as Aside's agent and
  * Playwright drive Chromium. Pages are read frame by frame, cross-site ones (an extension's

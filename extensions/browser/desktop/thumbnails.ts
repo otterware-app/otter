@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
+import { attempt } from "@otter/shared/effects";
 import { handleBrowser } from "./ipc.ts";
 import { webContents, type WebContents } from "electron";
 

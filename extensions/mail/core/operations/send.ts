@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import { sha256HexEffect } from "@otter/shared/bytes";
+import { sha256Hex } from "@otter/shared/bytes";
 import { asError, evaluate, type Operations } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { logger, UserError } from "@otter/runtime/logger";
@@ -288,9 +288,7 @@ const submit = Effect.fn("Mail.submit")(function* (
   const submission: Submission = { ...message };
   if (key || draftId || provider.getDraftRevision) {
     const fingerprint = yield* draftFingerprint(mail);
-    const digest = yield* sha256HexEffect(
-      JSON.stringify([fingerprint, mail.threadId, replyTo, time]),
-    );
+    const digest = yield* sha256Hex(JSON.stringify([fingerprint, mail.threadId, replyTo, time]));
     yield* evaluate(owner.assertActive);
     const claim = yield* evaluate(() =>
       claimDelivery(accountId, key, draftId, digest, message.expectRevision),

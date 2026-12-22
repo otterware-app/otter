@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { z } from "zod";
 import type { ComposeAttachment } from "@otter/contracts/mail-model";
-import { fromBase64, sha256HexEffect, toBase64 } from "@otter/shared/bytes";
+import { fromBase64, sha256Hex, toBase64 } from "@otter/shared/bytes";
 import { UserError } from "@otter/runtime/logger";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
@@ -167,7 +167,7 @@ export const verifyUpload = Effect.fnUntraced(function* (
   for (const { id, file } of uploaded) {
     if (id && remaining.delete(id)) continue;
     const bytes = yield* evaluate(() => fromBase64(file.base64));
-    const digest = yield* sha256HexEffect(bytes);
+    const digest = yield* sha256Hex(bytes);
     unmatched.push({ name: file.name, size: bytes.length, digest });
   }
 
@@ -182,7 +182,7 @@ export const verifyUpload = Effect.fnUntraced(function* (
     const bytes = yield* askGraphBytes(accountId, path).pipe(
       Effect.catchIf(isNotFound, () => Effect.fail(new DraftChanged())),
     );
-    const digest = yield* sha256HexEffect(bytes);
+    const digest = yield* sha256Hex(bytes);
     const index = unmatched.findIndex((file) => matches(file) && digest === file.digest);
     if (index < 0) return yield* new DraftChanged();
     unmatched.splice(index, 1);

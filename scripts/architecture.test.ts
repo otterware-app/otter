@@ -245,7 +245,7 @@ const productServices = new Map([
   ["browser", new Set(["effects", "extensions", "platform", "preferences/preferences", "tools"])],
   [
     "translation",
-    new Set(["effects", "events", "extensions", "platform", "preferences/settings-store"]),
+    new Set(["cache", "effects", "events", "extensions", "platform", "preferences/settings-store"]),
   ],
 ]);
 

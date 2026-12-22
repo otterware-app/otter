@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { attempt } from "@otter/runtime/effects";
 import { splitAddressList } from "@otter/shared/mail-address";
-import { fromBase64, randomHex, sha256HexEffect, toBase64, utf8Encode } from "@otter/shared/bytes";
+import { fromBase64, randomHex, sha256Hex, toBase64, utf8Encode } from "@otter/shared/bytes";
 import { platform } from "@otter/runtime/platform";
 import {
   MAX_ATTACHMENT_TOTAL_BYTES,
@@ -212,11 +212,11 @@ export const attachmentFingerprint = Effect.fnUntraced(function* (
   for (const { name, mimeType, base64 } of attachments) {
     const chunks: string[] = [];
     for (let offset = 0; offset < base64.length; offset += chunkSize) {
-      chunks.push(yield* sha256HexEffect(base64.slice(offset, offset + chunkSize)));
+      chunks.push(yield* sha256Hex(base64.slice(offset, offset + chunkSize)));
     }
     parts.push([name, mimeType, chunks]);
   }
-  return yield* sha256HexEffect(JSON.stringify(parts));
+  return yield* sha256Hex(JSON.stringify(parts));
 });
 
 export const pickComposeAttachments = Effect.fnUntraced(function* (

@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { webContents, type WebContents } from "electron";
 
 import { getBrowserSession } from "../session.ts";

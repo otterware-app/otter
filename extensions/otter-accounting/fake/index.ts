@@ -34,7 +34,7 @@ import {
 } from "@otter/ledger";
 import {
   getOtterUser,
-  sha256HexEffect,
+  sha256Hex,
   utf8Decode,
   utf8Encode,
   type Platform,
@@ -420,7 +420,7 @@ async function seedReceipts(workspace: Listed, ledger: Ledger): Promise<void> {
     const bytes = utf8Encode(
       `<!doctype html><meta charset="utf-8"><title>${merchant}</title><h1>${merchant}</h1><p>Receipt of ${entry.bookedOn}</p><p>Total paid: € ${total}</p>`,
     );
-    const sha256 = await Effect.runPromise(sha256HexEffect(bytes));
+    const sha256 = await Effect.runPromise(sha256Hex(bytes));
     await platform.files.write(proofFile(workspace, sha256), bytes);
     const { data } = ledger.addProof(ROBIN, {
       name: `${merchant} receipt.html`,

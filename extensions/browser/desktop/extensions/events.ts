@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { attempt, evaluate } from "@otter/shared/effects";
 import type { ServiceWorkerMain, Session, WebContents } from "electron";
 
 import { getBrowserSession } from "../session.ts";

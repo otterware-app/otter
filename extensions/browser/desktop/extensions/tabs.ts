@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { asError } from "@otter/runtime/effects";
+import { asError } from "@otter/shared/effects";
 import { webFrameMain, type WebContents, type WebFrameMain } from "electron";
 
 import { isPageUrl } from "../navigation-policy.ts";

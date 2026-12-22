@@ -1,6 +1,6 @@
 import { z } from "zod";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { send, type Attached, type Session } from "./session.ts";
 
 /** A ref's element as a remote object in its frame. */

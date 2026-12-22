@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { attempt } from "@otter/runtime/effects";
+import { attempt } from "@otter/shared/effects";
 import { z } from "zod";
 import { handleBrowser } from "./ipc.ts";
 import { app, type WebContents } from "electron";

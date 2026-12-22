@@ -2,7 +2,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { attempt, evaluate } from "@otter/shared/effects";
 import { z } from "zod";
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
