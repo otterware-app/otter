@@ -1,6 +1,7 @@
 import { isDraftRow } from "../client/list-keys.ts";
 import { SearchField } from "@otter/ui/components/search-field";
 import type { MessageDay } from "../client/rows.ts";
+import type React from "react";
 import type { ReactNode } from "react";
 import {
   ChevronDownIcon,
@@ -74,24 +75,10 @@ export function ListHeader({
   empty,
   focusFirstVisible,
 }: HeaderProps) {
-  const { listName, mailboxTotal, mailboxUnread, listCapabilities } = labels;
-  const summary = formatMailboxSummary(mailboxTotal, mailboxUnread);
-  const {
-    filterOpen,
-    filterText,
-    setFilterText,
-    filterStarred,
-    setFilterStarred,
-    filterAttachments,
-    setFilterAttachments,
-    filterInputRef,
-    setMailboxMode,
-    unreadOnly,
-    trimmedFilterText,
-    viewFiltering,
-    openViewFilter,
-    closeViewFilter,
-  } = filter;
+  const { filterOpen, setMailboxMode, unreadOnly, viewFiltering, openViewFilter, closeViewFilter } =
+    filter;
+  const filterLabel = filterOpen ? "Hide filter" : `Filter ${filterPlace(labels)}`;
+  const unreadLabel = unreadOnly ? "Show all messages" : "Show unread only";
   const { firstSearchPage, localResultCount, remotePending, searchFailed, setCommittedQuery } =
     searchStatus;
   return (
@@ -119,7 +106,6 @@ export function ListHeader({
           headerTrailing={headerTrailing}
         />
       ) : null}
-      {/* Header */}
       <div
         className={cn(
           "drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-workspace pl-3 pr-(--workspace-gap) web:pl-(--workspace-gap)",
@@ -128,31 +114,12 @@ export function ListHeader({
       >
         {headerLeading}
         <div className="@container min-w-0 flex-1">
-          <div
-            className="glass-platter w-fit max-w-full truncate rounded-pill px-2 text-xs leading-8 text-muted-foreground @min-[5rem]:px-3"
-            title={listName ? `${listName} · ${summary}` : summary}
-          >
-            {listName ? (
-              <span className="text-md font-semibold text-foreground font-reading margin:font-medium">
-                {listName}
-              </span>
-            ) : null}
-            <span
-              className={
-                listName ? "ms-(--workspace-gap) hidden @min-[13.25rem]:inline" : undefined
-              }
-            >
-              {summary}
-            </span>
-          </div>
+          <ListTitle labels={labels} />
         </div>
         <div className="toolbar-group">
-          <HintTooltip
-            label={filterOpen ? "Hide filter" : `Filter ${listName || "this list"}`}
-            hint={<ShortcutText command="list.filter" />}
-          >
+          <HintTooltip label={filterLabel} hint={<ShortcutText command="list.filter" />}>
             <IconButton
-              label={filterOpen ? "Hide filter" : `Filter ${listName || "this list"}`}
+              label={filterLabel}
               className="rounded-pill aria-pressed:control-pressed"
               aria-pressed={filterOpen || viewFiltering}
               onClick={() => (filterOpen ? closeViewFilter() : openViewFilter())}
@@ -160,9 +127,9 @@ export function ListHeader({
               <ListFilterIcon className="size-4" />
             </IconButton>
           </HintTooltip>
-          <HintTooltip label={unreadOnly ? "Show all messages" : "Show unread only"}>
+          <HintTooltip label={unreadLabel}>
             <IconButton
-              label={unreadOnly ? "Show all messages" : "Show unread only"}
+              label={unreadLabel}
               className="rounded-pill aria-pressed:control-pressed"
               aria-pressed={unreadOnly}
               onClick={() => setMailboxMode(unreadOnly ? "all" : "unread")}
@@ -174,106 +141,158 @@ export function ListHeader({
         {headerTrailing}
       </div>
 
-      {/* Slim in-place view filter bar — 100% local, never leaves the current view. */}
       {!search && filterOpen ? (
-        <div className="flex shrink-0 flex-col gap-workspace border-b border-border/50 px-(--workspace-gap) pb-(--workspace-gap) pt-1">
-          <SearchField
-            ref={filterInputRef}
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            autoComplete="off"
-            value={filterText}
-            onChange={(e) => setFilterText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                filterInputRef.current?.blur();
-                focusFirstVisible();
-              } else if (e.key === "Enter") {
-                e.preventDefault();
-                if ((e.metaKey || e.ctrlKey) && trimmedFilterText) {
-                  onGlobalSearch?.(trimmedFilterText);
-                } else if (trimmedFilterText && empty) {
-                  onGlobalSearch?.(trimmedFilterText);
-                } else {
-                  filterInputRef.current?.blur();
-                  focusFirstVisible();
-                }
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                if (filterText || filterStarred || filterAttachments) {
-                  setFilterText("");
-                  setFilterStarred(false);
-                  setFilterAttachments(false);
-                } else {
-                  closeViewFilter();
-                }
-              }
-            }}
-            placeholder={`Filter ${listName || "this list"}…`}
-            aria-label={`Filter ${listName || "this list"}`}
-            clearLabel={filterText ? "Clear filter text" : "Close filter"}
-            onClear={
-              filterText
-                ? () => {
-                    setFilterText("");
-                    filterInputRef.current?.focus();
-                  }
-                : closeViewFilter
-            }
-          />
-          <div className="flex items-center gap-workspace">
-            <button
-              type="button"
-              onClick={() => setMailboxMode(unreadOnly ? "all" : "unread")}
-              aria-pressed={unreadOnly}
-              className={filterChip(unreadOnly)}
-            >
-              Unread
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterStarred((v) => !v)}
-              aria-pressed={filterStarred}
-              className={filterChip(filterStarred)}
-            >
-              {listCapabilities.stars ? (
-                <StarIcon className="size-3" />
-              ) : (
-                <FlagIcon className="size-3" />
-              )}
-              {listCapabilities.stars ? "Starred" : "Flagged"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterAttachments((v) => !v)}
-              aria-pressed={filterAttachments}
-              className={filterChip(filterAttachments)}
-            >
-              <PaperclipIcon className="size-3" />
-              Attachments
-            </button>
-          </div>
-          {trimmedFilterText && onGlobalSearch ? (
-            <button
-              type="button"
-              onClick={() => onGlobalSearch(trimmedFilterText)}
-              className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg bg-accent-surface/50 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent-surface hover:text-foreground"
-            >
-              <ArrowUpRightIcon className="size-3.5 shrink-0" />
-              <span className="min-w-0 flex-1 truncate">
-                Search all mail for{" "}
-                <span className="font-medium text-foreground">“{trimmedFilterText}”</span>
-              </span>
-            </button>
-          ) : null}
-        </div>
+        <ViewFilterBar
+          labels={labels}
+          filter={filter}
+          onGlobalSearch={onGlobalSearch}
+          empty={empty}
+          focusFirstVisible={focusFirstVisible}
+        />
       ) : null}
     </>
   );
 }
+
+const filterPlace = ({ listName }: ListLabels) => listName || "this list";
+
+function ListTitle({ labels: { listName, mailboxTotal, mailboxUnread } }: { labels: ListLabels }) {
+  const summary = formatMailboxSummary(mailboxTotal, mailboxUnread);
+  return (
+    <div
+      className="glass-platter w-fit max-w-full truncate rounded-pill px-2 text-xs leading-8 text-muted-foreground @min-[5rem]:px-3"
+      title={listName ? `${listName} · ${summary}` : summary}
+    >
+      {listName ? (
+        <span className="text-md font-semibold text-foreground font-reading margin:font-medium">
+          {listName}
+        </span>
+      ) : null}
+      <span className={listName ? "ms-(--workspace-gap) hidden @min-[13.25rem]:inline" : undefined}>
+        {summary}
+      </span>
+    </div>
+  );
+}
+
+function ViewFilterBar({
+  labels,
+  filter,
+  onGlobalSearch,
+  empty,
+  focusFirstVisible,
+}: Pick<HeaderProps, "labels" | "filter" | "onGlobalSearch" | "empty" | "focusFirstVisible">) {
+  const {
+    filterText,
+    setFilterText,
+    filterStarred,
+    setFilterStarred,
+    filterAttachments,
+    setFilterAttachments,
+    filterInputRef,
+    setMailboxMode,
+    unreadOnly,
+    trimmedFilterText,
+    closeViewFilter,
+  } = filter;
+  const placeName = filterPlace(labels);
+  const starred = labels.listCapabilities.stars
+    ? { label: "Starred", Icon: StarIcon }
+    : { label: "Flagged", Icon: FlagIcon };
+
+  const goToResults = () => {
+    filterInputRef.current?.blur();
+    focusFirstVisible();
+  };
+  const keyActions: Record<string, (event: React.KeyboardEvent) => void> = {
+    ArrowDown: goToResults,
+    Enter(event) {
+      const everywhere = event.metaKey || event.ctrlKey || empty;
+      if (trimmedFilterText && everywhere) onGlobalSearch?.(trimmedFilterText);
+      else goToResults();
+    },
+    Escape(event) {
+      event.stopPropagation();
+      if (!filterText && !filterStarred && !filterAttachments) return closeViewFilter();
+      setFilterText("");
+      setFilterStarred(false);
+      setFilterAttachments(false);
+    },
+  };
+  const clearText = () => {
+    setFilterText("");
+    filterInputRef.current?.focus();
+  };
+  return (
+    <div className="flex shrink-0 flex-col gap-workspace border-b border-border/50 px-(--workspace-gap) pb-(--workspace-gap) pt-1">
+      <SearchField
+        ref={filterInputRef}
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        autoComplete="off"
+        value={filterText}
+        onChange={(e) => setFilterText(e.target.value)}
+        onKeyDown={(event) => {
+          const act = keyActions[event.key];
+          if (!act) return;
+          event.preventDefault();
+          act(event);
+        }}
+        placeholder={`Filter ${placeName}…`}
+        aria-label={`Filter ${placeName}`}
+        clearLabel={filterText ? "Clear filter text" : "Close filter"}
+        onClear={filterText ? clearText : closeViewFilter}
+      />
+      <div className="flex items-center gap-workspace">
+        <FilterToggle
+          on={unreadOnly}
+          onToggle={() => setMailboxMode(unreadOnly ? "all" : "unread")}
+        >
+          Unread
+        </FilterToggle>
+        <FilterToggle on={filterStarred} onToggle={() => setFilterStarred((v) => !v)}>
+          <starred.Icon className="size-3" />
+          {starred.label}
+        </FilterToggle>
+        <FilterToggle on={filterAttachments} onToggle={() => setFilterAttachments((v) => !v)}>
+          <PaperclipIcon className="size-3" />
+          Attachments
+        </FilterToggle>
+      </div>
+      {trimmedFilterText && onGlobalSearch ? (
+        <button
+          type="button"
+          onClick={() => onGlobalSearch(trimmedFilterText)}
+          className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg bg-accent-surface/50 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent-surface hover:text-foreground"
+        >
+          <ArrowUpRightIcon className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">
+            Search all mail for{" "}
+            <span className="font-medium text-foreground">“{trimmedFilterText}”</span>
+          </span>
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function FilterToggle({
+  on,
+  onToggle,
+  children,
+}: {
+  on: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button type="button" onClick={onToggle} aria-pressed={on} className={filterChip(on)}>
+      {children}
+    </button>
+  );
+}
+
 const DAY_HEADER_FORMAT_SAME_YEAR = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
   month: "short",

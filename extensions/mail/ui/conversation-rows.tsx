@@ -21,7 +21,7 @@ import { decodeEntities } from "./text";
 import { parseAddressEntry, senderLabel, splitAddressList } from "../client/address.ts";
 import { formatDayLabel, formatFullDate, formatTime } from "../client/format.ts";
 import { ownMailboxes, type MailboxLabels } from "@otter/otter-web/extension-kit/mailboxes";
-import type { MessageSummary } from "../client/types.ts";
+import type { MessageDetail, MessageSummary } from "../client/types.ts";
 import { cn } from "@otter/ui/lib/utils";
 
 import { MessageBody } from "./message-body";
@@ -282,39 +282,27 @@ function FoldRow({
   );
 }
 
-function ExpandedRow({
-  accountId,
-  headerProps,
-  summary,
-  full = false,
-  onCollapse,
-  onTrash,
-  onDownload,
-  onQuoteText,
-  onComposeTo,
-  onSearchSender,
-  mailboxLabels,
-}: {
+type PeopleActions = {
+  onComposeTo?: (email: string) => void;
+  onSearchSender?: (email: string) => void;
+};
+
+type ExpandedRowProps = PeopleActions & {
   accountId: string;
   headerProps: HeaderProps;
   summary: MessageSummary;
-  /** Opened from its note: shown in full. */
   full?: boolean;
   mailboxLabels?: MailboxLabels;
   onCollapse?: () => void;
   onTrash?: () => void;
   onDownload: DownloadAttachment;
   onQuoteText?: (text: string) => void;
-  onComposeTo?: (email: string) => void;
-  onSearchSender?: (email: string) => void;
-}) {
-  const detailQuery = useMessage(accountId, summary.id);
-  const modifyMessage = useModifyMessage();
-  const modifyMessageRef = useLatest(modifyMessage);
+};
+
+function useMarkReadAfterDelay(accountId: string, summary: MessageSummary) {
+  const modifyMessageRef = useLatest(useModifyMessage());
   const markedRead = useRef(false);
   const markReadDelayMs = useInterfaceSetting(MARK_READ_DELAY);
-
-  // Keep the delay stable through incidental query refreshes while the user is browsing.
   useEffect(() => {
     if (markedRead.current || !summary.unread) return;
     const timer = setTimeout(() => {
@@ -327,15 +315,34 @@ function ExpandedRow({
     }, markReadDelayMs);
     return () => clearTimeout(timer);
   }, [summary.unread, summary.id, accountId, markReadDelayMs, modifyMessageRef]);
+}
 
-  const detail = detailQuery.data;
+function useMessageContents(accountId: string, messageId: string, detail?: MessageDetail) {
   const inlineImages = useMemo(
     () => matchInlineImages(detail?.bodyHtml ?? null, detail?.attachments ?? []),
     [detail],
   );
-  const body = useExtensionMessageBody(accountId, detail ?? undefined);
-  const bodyLinks = useExtensionBodyLinks(summary.id, detail ?? undefined);
-  const { note, pending } = useExtensionMessageNote(accountId, summary, detail ?? undefined);
+  const body = useExtensionMessageBody(accountId, detail);
+  const bodyLinks = useExtensionBodyLinks(messageId, detail);
+  return { inlineImages, body, bodyLinks };
+}
+
+function ExpandedRow({
+  headerProps,
+  full = false,
+  onCollapse,
+  onTrash,
+  onDownload,
+  onQuoteText,
+  ...people
+}: ExpandedRowProps) {
+  const { accountId, summary } = people;
+  const detailQuery = useMessage(accountId, summary.id);
+  useMarkReadAfterDelay(accountId, summary);
+
+  const detail = detailQuery.data ?? undefined;
+  const { inlineImages, body, bodyLinks } = useMessageContents(accountId, summary.id, detail);
+  const { note, pending } = useExtensionMessageNote(accountId, summary, detail);
   const [opened, setOpened] = useState(full);
 
   if (note && !opened) {
@@ -348,134 +355,16 @@ function ExpandedRow({
       />
     );
   }
-  const collapse = note ? () => setOpened(false) : onCollapse;
-  const sender = senderLabel(summary.fromName, summary.fromEmail, accountId);
-  const messageDetails = (
-    <dl className="mt-3 grid select-text border-t border-foreground/10 pt-3 grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-body [overflow-wrap:anywhere]">
-      <dt className="text-muted-foreground">From</dt>
-      <dd dir="auto">{summary.fromEmail || sender}</dd>
-      {summary.to ? (
-        <>
-          <dt className="text-muted-foreground">To</dt>
-          <dd dir="auto">{summary.to}</dd>
-        </>
-      ) : null}
-      {detail?.cc ? (
-        <>
-          <dt className="text-muted-foreground">Cc</dt>
-          <dd dir="auto">{detail.cc}</dd>
-        </>
-      ) : null}
-      <dt className="text-muted-foreground">Date</dt>
-      <dd>{formatFullDate(summary.date)}</dd>
-    </dl>
-  );
-  const attachments =
-    detail?.attachments.filter(
-      (a) => ![...inlineImages.values()].includes(a) && !body.hiddenAttachmentIds.has(a.id),
-    ) ?? [];
 
   return (
     <div className="group px-6 py-5">
       <div>
-        {/* Header: avatar in the gutter, sender + time, recipients */}
-        <div className="flex items-start gap-3">
-          <SenderHoverCard
-            name={summary.fromName}
-            email={summary.fromEmail}
-            accountId={accountId}
-            onCompose={onComposeTo}
-            onSearch={onSearchSender}
-          >
-            <SenderAvatar
-              name={summary.fromName}
-              email={summary.fromEmail}
-              accountId={accountId}
-              className="shrink-0"
-            />
-          </SenderHoverCard>
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-baseline gap-1.5">
-              {isDraft(summary) ? <DraftTag /> : null}
-              <SenderHoverCard
-                details={messageDetails}
-                name={summary.fromName}
-                email={summary.fromEmail}
-                accountId={accountId}
-                onCompose={onComposeTo}
-                onSearch={onSearchSender}
-              >
-                <span className="truncate text-md font-semibold leading-snug text-foreground">
-                  {sender}
-                </span>
-              </SenderHoverCard>
-              <button
-                {...headerProps}
-                type="button"
-                onClick={collapse}
-                disabled={!collapse}
-                className="group/message -my-1 -me-2 flex min-w-28 flex-1 items-center justify-between gap-3 rounded-lg py-1 pe-2 text-left outline-none enabled:cursor-pointer enabled:hover:bg-accent-surface/60"
-                aria-expanded={collapse ? true : undefined}
-                aria-label={
-                  collapse
-                    ? `Collapse message from ${sender} at ${formatTime(summary.date)}`
-                    : undefined
-                }
-              >
-                {summary.fromEmail && sender.toLowerCase() !== summary.fromEmail.toLowerCase() ? (
-                  <span
-                    className="min-w-0 select-text truncate text-xs text-muted-foreground"
-                    dir="auto"
-                  >
-                    {summary.fromEmail}
-                  </span>
-                ) : (
-                  <span />
-                )}
-                <MessageTime date={summary.date} expanded={collapse ? true : undefined} />
-              </button>
-            </div>
-            <div className="flex min-w-0 items-center">
-              <div className="min-w-0 truncate text-body text-muted-foreground">
-                {summary.to ? (
-                  <>
-                    to{" "}
-                    <RecipientList
-                      messageDetails={messageDetails}
-                      list={summary.to}
-                      accountId={accountId}
-                      mailboxLabels={mailboxLabels}
-                      onComposeTo={onComposeTo}
-                      onSearchSender={onSearchSender}
-                    />
-                  </>
-                ) : null}
-                {detail?.cc ? (
-                  <>
-                    {summary.to ? " · cc " : "cc "}
-                    <RecipientList
-                      messageDetails={messageDetails}
-                      list={detail.cc}
-                      accountId={accountId}
-                      mailboxLabels={mailboxLabels}
-                      onComposeTo={onComposeTo}
-                      onSearchSender={onSearchSender}
-                    />
-                  </>
-                ) : null}
-              </div>
-              <span className="flex-1" />
-              <UnsubscribeLink
-                accountId={accountId}
-                messageId={summary.id}
-                senderName={summary.fromName}
-                senderEmail={summary.fromEmail}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* The body takes the row's full width, not indented under the avatar. */}
+        <ExpandedHeader
+          {...people}
+          cc={detail?.cc}
+          headerProps={headerProps}
+          onCollapse={note ? () => setOpened(false) : onCollapse}
+        />
         <div className="mt-4 select-text">
           {detailQuery.isLoading || pending ? (
             <p className="animate-skeleton text-sm leading-6 text-muted-foreground">
@@ -502,22 +391,173 @@ function ExpandedRow({
                 onQuoteText={onQuoteText}
                 quietWhenEmpty={detail.attachments.length > 0}
               />
-              {/* Images already shown in the body aren't repeated as tiles. */}
               <AttachmentList
                 accountId={accountId}
                 messageId={summary.id}
-                attachments={attachments}
+                attachments={detail.attachments.filter(
+                  (a) =>
+                    ![...inlineImages.values()].includes(a) && !body.hiddenAttachmentIds.has(a.id),
+                )}
                 onDownload={onDownload}
               />
             </>
           ) : (
             <span className="text-sm text-muted-foreground">
-              {detail === null ? "This message was deleted." : "Could not load this message."}
+              {detailQuery.data === null
+                ? "This message was deleted."
+                : "Could not load this message."}
             </span>
           )}
         </div>
       </div>
     </div>
+  );
+}
+
+type ExpandedHeaderProps = PeopleActions & {
+  accountId: string;
+  summary: MessageSummary;
+  cc?: string;
+  mailboxLabels?: MailboxLabels;
+  headerProps: HeaderProps;
+  onCollapse?: () => void;
+};
+
+function ExpandedHeader({
+  accountId,
+  summary,
+  cc,
+  mailboxLabels,
+  onComposeTo,
+  onSearchSender,
+  headerProps,
+  onCollapse,
+}: ExpandedHeaderProps) {
+  const sender = senderLabel(summary.fromName, summary.fromEmail, accountId);
+  const messageDetails = <MessageDetails summary={summary} sender={sender} cc={cc} />;
+  const senderCard = {
+    name: summary.fromName,
+    email: summary.fromEmail,
+    accountId,
+    onCompose: onComposeTo,
+    onSearch: onSearchSender,
+  };
+  const recipientProps = { messageDetails, accountId, mailboxLabels, onComposeTo, onSearchSender };
+  return (
+    <div className="flex items-start gap-3">
+      <SenderHoverCard {...senderCard}>
+        <SenderAvatar
+          name={summary.fromName}
+          email={summary.fromEmail}
+          accountId={accountId}
+          className="shrink-0"
+        />
+      </SenderHoverCard>
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          {isDraft(summary) ? <DraftTag /> : null}
+          <SenderHoverCard {...senderCard} details={messageDetails}>
+            <span className="truncate text-md font-semibold leading-snug text-foreground">
+              {sender}
+            </span>
+          </SenderHoverCard>
+          <CollapseButton
+            headerProps={headerProps}
+            summary={summary}
+            sender={sender}
+            onCollapse={onCollapse}
+          />
+        </div>
+        <div className="flex min-w-0 items-center">
+          <div className="min-w-0 truncate text-body text-muted-foreground">
+            {summary.to ? (
+              <>
+                to <RecipientList {...recipientProps} list={summary.to} />
+              </>
+            ) : null}
+            {cc ? (
+              <>
+                {summary.to ? " · cc " : "cc "}
+                <RecipientList {...recipientProps} list={cc} />
+              </>
+            ) : null}
+          </div>
+          <span className="flex-1" />
+          <UnsubscribeLink
+            accountId={accountId}
+            messageId={summary.id}
+            senderName={summary.fromName}
+            senderEmail={summary.fromEmail}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CollapseButton({
+  headerProps,
+  summary,
+  sender,
+  onCollapse,
+}: {
+  headerProps: HeaderProps;
+  summary: MessageSummary;
+  sender: string;
+  onCollapse?: () => void;
+}) {
+  const expanded = onCollapse ? true : undefined;
+  const label = `Collapse message from ${sender} at ${formatTime(summary.date)}`;
+  const addsAddress =
+    !!summary.fromEmail && sender.toLowerCase() !== summary.fromEmail.toLowerCase();
+  return (
+    <button
+      {...headerProps}
+      type="button"
+      onClick={onCollapse}
+      disabled={!onCollapse}
+      className="group/message -my-1 -me-2 flex min-w-28 flex-1 items-center justify-between gap-3 rounded-lg py-1 pe-2 text-left outline-none enabled:cursor-pointer enabled:hover:bg-accent-surface/60"
+      aria-expanded={expanded}
+      aria-label={onCollapse ? label : undefined}
+    >
+      {addsAddress ? (
+        <span className="min-w-0 select-text truncate text-xs text-muted-foreground" dir="auto">
+          {summary.fromEmail}
+        </span>
+      ) : (
+        <span />
+      )}
+      <MessageTime date={summary.date} expanded={expanded} />
+    </button>
+  );
+}
+
+function MessageDetails({
+  summary,
+  sender,
+  cc,
+}: {
+  summary: MessageSummary;
+  sender: string;
+  cc?: string;
+}) {
+  return (
+    <dl className="mt-3 grid select-text border-t border-foreground/10 pt-3 grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-body [overflow-wrap:anywhere]">
+      <AddressDetail term="From" address={summary.fromEmail || sender} />
+      {summary.to ? <AddressDetail term="To" address={summary.to} /> : null}
+      {cc ? <AddressDetail term="Cc" address={cc} /> : null}
+      <dt className="text-muted-foreground">Date</dt>
+      <dd>{formatFullDate(summary.date)}</dd>
+    </dl>
+  );
+}
+
+function AddressDetail({ term, address }: { term: string; address: string }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{term}</dt>
+      <dd dir="auto">{address}</dd>
+    </>
   );
 }
 

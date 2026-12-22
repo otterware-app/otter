@@ -545,7 +545,7 @@ const keyListeners = new Set([
   "extensions/agents/ui/sidebar/pointer.ts",
   "extensions/agents/ui/web-presence.ts",
   "extensions/browser/ui/use-tab-switcher.ts",
-  "extensions/mail/ui/compose/use-composer.ts",
+  "extensions/mail/ui/compose/use-compose-window.ts",
   "extensions/otter-drive/ui/people-input.tsx",
 ]);
 

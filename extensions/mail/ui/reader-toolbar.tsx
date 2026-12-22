@@ -19,6 +19,7 @@ import {
   RotateCcwIcon,
   ShieldCheckIcon,
   Trash2Icon,
+  type LucideIcon,
 } from "lucide-react";
 import { AgentIcon } from "@otter/otter-web/extension-kit/shell/agent-icon";
 import { LabelPickerMenu, LabelSubmenu } from "./label-picker-menu";
@@ -36,6 +37,7 @@ import {
 } from "@otter/ui/components/dropdown-menu";
 import { type InlineMode } from "./compose/inline-composer";
 import type { ReaderActions } from "./use-reader-actions";
+import type { KeybindingCommand } from "@otter/otter-web/extension-kit/keybindings/commands";
 
 type ToolbarProps = {
   actions: ReaderActions;
@@ -46,137 +48,97 @@ type ToolbarProps = {
   menuItems: ReactNode;
 };
 
-export function ReaderToolbar({
-  actions,
-  compact,
-  onReply,
-  onDelete,
-  onOpenChat,
-  menuItems,
-}: ToolbarProps) {
-  const { extensionTarget, conversationId, from, isJunk, archiveSource, view, capabilities } =
-    actions;
-  const { accountId } = extensionTarget;
-  const { multipleLabels, foldersAndCategories } = capabilities;
-  const { isTrashed, isUnread, isFlagged, labelIds: conversationLabelIds } = view;
-  const junkShortcut = useShortcutLabel("message.junk");
-  const replyAllShortcut = useShortcutLabel("message.replyAll");
-  const forwardShortcut = useShortcutLabel("message.forward");
-  const flagShortcut = useShortcutLabel("message.star");
-  const handleReply = () => onReply("reply");
-  const handleReplyAll = () => onReply("replyAll");
-  const handleForward = () => onReply("forward");
+const RESTORE = {
+  label: "Restore from Trash",
+  command: "message.trash",
+  Icon: RotateCcwIcon,
+} as const;
+const ARCHIVE = { label: "Archive", command: "message.archive", Icon: ArchiveIcon } as const;
+const MOVE_TO_INBOX = {
+  label: "Move to Inbox",
+  command: "message.archive",
+  Icon: ArchiveRestoreIcon,
+} as const;
+
+export function ReaderToolbar(props: ToolbarProps) {
+  const { actions, compact, onReply } = props;
+  const { capabilities, conversationId, extensionTarget, from } = actions;
+  const { isTrashed, isFlagged, labelIds } = actions.view;
+  const reply = {
+    toSender: () => onReply("reply"),
+    toAll: () => onReply("replyAll"),
+    forward: () => onReply("forward"),
+  };
   useCommandHandlers({
-    "message.reply": handleReply,
-    "message.replyAll": handleReplyAll,
-    "message.forward": handleForward,
+    "message.reply": reply.toSender,
+    "message.replyAll": reply.toAll,
+    "message.forward": reply.forward,
   });
 
   return (
     <>
       <div className="toolbar-group">
-        <HintTooltip label="Reply" hint={<ShortcutText command="message.reply" />} side="bottom">
-          <IconButton label="Reply" onClick={handleReply}>
-            <ReplyIcon className="size-4" />
-          </IconButton>
-        </HintTooltip>
+        <ToolbarButton
+          label="Reply"
+          command="message.reply"
+          Icon={ReplyIcon}
+          onClick={reply.toSender}
+        />
         {compact ? null : (
           <>
-            <HintTooltip
+            <ToolbarButton
               label="Reply all"
-              hint={<ShortcutText command="message.replyAll" />}
-              side="bottom"
-            >
-              <IconButton label="Reply all" onClick={handleReplyAll}>
-                <ReplyAllIcon className="size-4" />
-              </IconButton>
-            </HintTooltip>
-            <HintTooltip
+              command="message.replyAll"
+              Icon={ReplyAllIcon}
+              onClick={reply.toAll}
+            />
+            <ToolbarButton
               label="Forward"
-              hint={<ShortcutText command="message.forward" />}
-              side="bottom"
-            >
-              <IconButton label="Forward" onClick={handleForward}>
-                <ForwardIcon className="size-4" />
-              </IconButton>
-            </HintTooltip>
+              command="message.forward"
+              Icon={ForwardIcon}
+              onClick={reply.forward}
+            />
           </>
         )}
       </div>
       <div className="toolbar-group">
-        {isTrashed ? (
-          <HintTooltip
-            label="Restore from Trash"
-            hint={<ShortcutText command="message.trash" />}
-            side="bottom"
-          >
-            <IconButton label="Restore from Trash" onClick={actions.restore}>
-              <RotateCcwIcon className="size-4" />
-            </IconButton>
-          </HintTooltip>
-        ) : archiveSource ? (
-          <HintTooltip
-            label="Archive"
-            hint={<ShortcutText command="message.archive" />}
-            side="bottom"
-          >
-            <IconButton label="Archive" onClick={actions.archive}>
-              <ArchiveIcon className="size-4" />
-            </IconButton>
-          </HintTooltip>
-        ) : (
-          <HintTooltip
-            label="Move to Inbox"
-            hint={<ShortcutText command="message.archive" />}
-            side="bottom"
-          >
-            <IconButton label="Move to Inbox" onClick={actions.archive}>
-              <ArchiveRestoreIcon className="size-4" />
-            </IconButton>
-          </HintTooltip>
-        )}
-        {!isTrashed && conversationLabelIds.includes("INBOX") && (
-          <SnoozeButton accountId={accountId} threadId={conversationId} onDone={actions.snoozed} />
-        )}
+        <ToolbarButton {...filingAction(actions)} />
+        {!isTrashed && labelIds.includes("INBOX") ? (
+          <SnoozeButton
+            accountId={extensionTarget.accountId}
+            threadId={conversationId}
+            onDone={actions.snoozed}
+          />
+        ) : null}
         {isTrashed ? null : (
-          <HintTooltip
+          <ToolbarButton
             label="Move to Trash"
-            hint={<ShortcutText command="message.trash" />}
-            side="bottom"
-          >
-            <IconButton label="Move to Trash" onClick={actions.trash}>
-              <Trash2Icon className="size-4" />
-            </IconButton>
-          </HintTooltip>
+            command="message.trash"
+            Icon={Trash2Icon}
+            onClick={actions.trash}
+          />
         )}
         {compact ? null : (
           <>
             <LabelPickerMenu
-              accountId={accountId}
+              accountId={extensionTarget.accountId}
               threadId={conversationId}
-              labelIds={conversationLabelIds}
+              labelIds={labelIds}
               from={from}
             >
-              <IconButton
-                label={
-                  foldersAndCategories ? "Categorize" : multipleLabels ? "Label" : "Move to folder"
-                }
-              >
+              <IconButton label={labelPickerName(capabilities)}>
                 <FolderIcon className="size-4" />
               </IconButton>
             </LabelPickerMenu>
-            <HintTooltip
-              label={isFlagged ? "Unflag" : "Flag"}
-              hint={<ShortcutText command="message.star" />}
-              side="bottom"
-            >
-              <IconButton label={isFlagged ? "Unflag" : "Flag"} onClick={actions.toggleFlag}>
-                <FlagIcon className={cn("size-4", isFlagged ? "fill-current text-(--red)" : "")} />
-              </IconButton>
-            </HintTooltip>
+            <ToolbarButton
+              label={flagLabel(actions)}
+              command="message.star"
+              Icon={FlagIcon}
+              iconClassName={isFlagged ? "fill-current text-(--red)" : undefined}
+              onClick={actions.toggleFlag}
+            />
           </>
         )}
-
         <ExtensionToolbarActions target={extensionTarget} />
         <DropdownMenu>
           <DropdownMenuTrigger render={<IconButton label="More actions" />}>
@@ -184,85 +146,126 @@ export function ReaderToolbar({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {compact ? (
-              <>
-                <DropdownMenuItem
-                  icon={<ReplyAllIcon />}
-                  accelerator={replyAllShortcut}
-                  onClick={handleReplyAll}
-                >
-                  Reply all
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  icon={<ForwardIcon />}
-                  accelerator={forwardShortcut}
-                  onClick={handleForward}
-                >
-                  Forward
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <LabelSubmenu
-                  accountId={accountId}
-                  threadId={conversationId}
-                  labelIds={conversationLabelIds}
-                />
-                {foldersAndCategories ? (
-                  <LabelSubmenu
-                    accountId={accountId}
-                    threadId={conversationId}
-                    labelIds={conversationLabelIds}
-                    folders
-                    from={from}
-                  />
-                ) : null}
-                <DropdownMenuItem
-                  icon={<FlagIcon />}
-                  accelerator={flagShortcut}
-                  onClick={actions.toggleFlag}
-                >
-                  {isFlagged ? "Unflag" : "Flag"}
-                </DropdownMenuItem>
-              </>
+              <CompactMenuItems
+                actions={actions}
+                onReplyAll={reply.toAll}
+                onForward={reply.forward}
+              />
             ) : null}
-            <DropdownMenuItem
-              icon={isUnread ? <MailOpenIcon /> : <MailIcon />}
-              onClick={actions.toggleRead}
-            >
-              {isUnread ? "Mark as read" : "Mark as unread"}
-            </DropdownMenuItem>
-            {menuItems}
-            {isJunk ? (
-              <DropdownMenuItem
-                icon={<ShieldCheckIcon />}
-                accelerator={junkShortcut}
-                onClick={actions.toggleJunk}
-              >
-                Not junk
-              </DropdownMenuItem>
-            ) : isTrashed ? null : (
-              <DropdownMenuItem
-                icon={<ArchiveXIcon />}
-                accelerator={junkShortcut}
-                onClick={actions.toggleJunk}
-              >
-                Move to junk
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem icon={<AgentIcon />} onClick={() => onOpenChat?.()}>
-              Chat about this with the agent
-            </DropdownMenuItem>
-            <ExtensionMenuActions target={extensionTarget} />
-            {isTrashed || isJunk ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem icon={<Trash2Icon />} variant="destructive" onClick={onDelete}>
-                  Delete forever…
-                </DropdownMenuItem>
-              </>
-            ) : null}
+            <MoreMenuItems {...props} />
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+    </>
+  );
+}
+
+function ToolbarButton({
+  label,
+  command,
+  Icon,
+  iconClassName,
+  onClick,
+}: {
+  label: string;
+  command: KeybindingCommand;
+  Icon: LucideIcon;
+  iconClassName?: string;
+  onClick: () => void;
+}) {
+  return (
+    <HintTooltip label={label} hint={<ShortcutText command={command} />} side="bottom">
+      <IconButton label={label} onClick={onClick}>
+        <Icon className={cn("size-4", iconClassName)} />
+      </IconButton>
+    </HintTooltip>
+  );
+}
+
+function filingAction({ view, archiveSource, restore, archive }: ReaderActions) {
+  if (view.isTrashed) return { ...RESTORE, onClick: restore };
+  return { ...(archiveSource ? ARCHIVE : MOVE_TO_INBOX), onClick: archive };
+}
+
+function labelPickerName({ foldersAndCategories, multipleLabels }: ReaderActions["capabilities"]) {
+  if (foldersAndCategories) return "Categorize";
+  return multipleLabels ? "Label" : "Move to folder";
+}
+
+const flagLabel = ({ view }: ReaderActions) => (view.isFlagged ? "Unflag" : "Flag");
+
+function CompactMenuItems({
+  actions,
+  onReplyAll,
+  onForward,
+}: {
+  actions: ReaderActions;
+  onReplyAll: () => void;
+  onForward: () => void;
+}) {
+  const replyAllShortcut = useShortcutLabel("message.replyAll");
+  const forwardShortcut = useShortcutLabel("message.forward");
+  const flagShortcut = useShortcutLabel("message.star");
+  const conversation = {
+    accountId: actions.extensionTarget.accountId,
+    threadId: actions.conversationId,
+    labelIds: actions.view.labelIds,
+  };
+  return (
+    <>
+      <DropdownMenuItem icon={<ReplyAllIcon />} accelerator={replyAllShortcut} onClick={onReplyAll}>
+        Reply all
+      </DropdownMenuItem>
+      <DropdownMenuItem icon={<ForwardIcon />} accelerator={forwardShortcut} onClick={onForward}>
+        Forward
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <LabelSubmenu {...conversation} />
+      {actions.capabilities.foldersAndCategories ? (
+        <LabelSubmenu {...conversation} folders from={actions.from} />
+      ) : null}
+      <DropdownMenuItem icon={<FlagIcon />} accelerator={flagShortcut} onClick={actions.toggleFlag}>
+        {flagLabel(actions)}
+      </DropdownMenuItem>
+    </>
+  );
+}
+
+function MoreMenuItems({ actions, menuItems, onOpenChat, onDelete }: ToolbarProps) {
+  const { isJunk, extensionTarget } = actions;
+  const { isTrashed, isUnread } = actions.view;
+  const junkShortcut = useShortcutLabel("message.junk");
+  return (
+    <>
+      <DropdownMenuItem
+        icon={isUnread ? <MailOpenIcon /> : <MailIcon />}
+        onClick={actions.toggleRead}
+      >
+        {isUnread ? "Mark as read" : "Mark as unread"}
+      </DropdownMenuItem>
+      {menuItems}
+      {isJunk || !isTrashed ? (
+        <DropdownMenuItem
+          icon={isJunk ? <ShieldCheckIcon /> : <ArchiveXIcon />}
+          accelerator={junkShortcut}
+          onClick={actions.toggleJunk}
+        >
+          {isJunk ? "Not junk" : "Move to junk"}
+        </DropdownMenuItem>
+      ) : null}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem icon={<AgentIcon />} onClick={() => onOpenChat?.()}>
+        Chat about this with the agent
+      </DropdownMenuItem>
+      <ExtensionMenuActions target={extensionTarget} />
+      {isTrashed || isJunk ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem icon={<Trash2Icon />} variant="destructive" onClick={onDelete}>
+            Delete forever…
+          </DropdownMenuItem>
+        </>
+      ) : null}
     </>
   );
 }

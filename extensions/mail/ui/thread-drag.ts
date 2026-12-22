@@ -1,3 +1,7 @@
+import type React from "react";
+import { senderLabel } from "../client/address.ts";
+import { isDraftRow } from "../client/list-keys.ts";
+import type { MessageSummary } from "../client/types.ts";
 import { ALL_MAIL_LABEL_ID, ARCHIVE_LABEL_ID } from "../client/label-names.ts";
 
 export const THREAD_DRAG_MIME = "application/x-ottermail-threads";
@@ -49,7 +53,36 @@ export function isMoveSourceLabel(
   );
 }
 
-export function setThreadDragImage(
+export function startThreadDrag(
+  event: React.DragEvent,
+  rows: MessageSummary[],
+  accountId: string,
+  fromLabelId: string | null,
+): void {
+  if (rows.some(isDraftRow)) {
+    event.preventDefault();
+    return;
+  }
+  writeThreadDrag(event.dataTransfer, {
+    threads: rows.map((row) => ({
+      accountId: row.accountId ?? accountId,
+      threadId: row.threadId || row.id,
+    })),
+    fromLabelId,
+  });
+  const [row] = rows;
+  setThreadDragImage(
+    event.dataTransfer,
+    rows.length > 1
+      ? { title: `${rows.length} conversations` }
+      : {
+          title: senderLabel(row.fromName, row.fromEmail, row.accountId ?? accountId),
+          subtitle: row.subject || "(no subject)",
+        },
+  );
+}
+
+function setThreadDragImage(
   dataTransfer: DataTransfer,
   preview: { title: string; subtitle?: string },
 ): void {

@@ -1,6 +1,6 @@
 import { draftRecipients, senderFirstName, senderLabel } from "../client/address.ts";
 import type { MessageSummary } from "../client/types.ts";
-import { UNREAD_STYLE_KEY, unreadStyle } from "../client/unread-style.ts";
+import { UNREAD_STYLE_KEY, unreadStyle, type UnreadStyle } from "../client/unread-style.ts";
 import { Icon } from "@otter/ui-native/components/icon";
 import { SwipeRow, type SwipeAction } from "@otter/ui-native/components/swipe-row";
 import { Text } from "@otter/ui-native/components/text";
@@ -22,9 +22,110 @@ import { shortMailDate } from "./format-date.ts";
 import { SenderAvatar } from "./sender-avatar.tsx";
 import { useVerificationCode } from "./verification-code.ts";
 
-function writersText(names: string[]): string {
-  const writers = [...new Set(names)];
-  return (writers.length > 3 ? [writers[0], "…", ...writers.slice(-2)] : writers).join(", ");
+type UnreadLook = {
+  marker: "dot" | "bar" | null;
+  weight: "semibold" | "bold";
+  subjectColor?: "primary";
+  time: { color: "primary" | "foreground"; weight: "medium" | "semibold" | "bold" };
+  mutesRead: boolean;
+  readShade: number;
+};
+
+const UNREAD_LOOKS: Record<UnreadStyle, UnreadLook> = {
+  dot: {
+    marker: "dot",
+    weight: "semibold",
+    time: { color: "primary", weight: "medium" },
+    mutesRead: true,
+    readShade: 0,
+  },
+  bar: {
+    marker: "bar",
+    weight: "semibold",
+    time: { color: "foreground", weight: "semibold" },
+    mutesRead: true,
+    readShade: 0,
+  },
+  color: {
+    marker: "dot",
+    weight: "semibold",
+    subjectColor: "primary",
+    time: { color: "primary", weight: "semibold" },
+    mutesRead: false,
+    readShade: 0,
+  },
+  shade: {
+    marker: null,
+    weight: "bold",
+    time: { color: "foreground", weight: "bold" },
+    mutesRead: false,
+    readShade: 0.05,
+  },
+};
+
+const READ_TIME = { color: "mutedForeground", weight: "regular" } as const;
+const SELECTED_SHADE = 0.14;
+
+function rowLook(style: UnreadStyle, unread: boolean, draft: boolean) {
+  const look = UNREAD_LOOKS[style];
+  const marked = unread && !draft;
+  const muted = !unread && look.mutesRead;
+  return {
+    marker: marked ? look.marker : null,
+    sender: {
+      weight: unread ? look.weight : "regular",
+      color: muted ? "mutedForeground" : "foreground",
+    },
+    subject: {
+      weight: marked ? look.weight : "regular",
+      color: marked ? look.subjectColor : undefined,
+    },
+    dimsSubject: muted,
+    time: marked ? look.time : READ_TIME,
+    shade: unread ? 0 : look.readShade,
+  } as const;
+}
+
+type Writer = { name: string; email: string };
+
+function draftTitle(to: string) {
+  const { label } = draftRecipients(to);
+  return label ? "Draft to " + label : "Draft";
+}
+
+function writersTitle(writers: Writer[], own: string[] = []) {
+  const isMine = (email: string) =>
+    own.some((address) => address.toLowerCase() === email.toLowerCase());
+  if (writers.length === 1) {
+    const [{ name, email }] = writers;
+    return isMine(email) ? "me" : senderLabel(name, email);
+  }
+  const names = writers.map(({ name, email }) =>
+    isMine(email) ? "me" : senderFirstName(name, email),
+  );
+  const distinct = [...new Set(names)];
+  const firstAndLatest = distinct.length > 3 ? [distinct[0], "…", ...distinct.slice(-2)] : distinct;
+  return firstAndLatest.join(", ");
+}
+
+function writersOf(message: MessageSummary): Writer[] {
+  return message.threadSenders?.length
+    ? message.threadSenders
+    : [{ email: message.fromEmail, name: message.fromName }];
+}
+
+function rowText(message: MessageSummary, unread: boolean, draft: boolean, own?: string[]) {
+  const writers = writersOf(message);
+  const from = draft ? draftTitle(message.to) : writersTitle(writers, own);
+  const subject = message.subject || "(No subject)";
+  const snippet = decodeEntities(message.snippet);
+  return {
+    from,
+    subject,
+    snippet,
+    lastWriter: writers.at(-1)!,
+    spoken: [unread ? "Unread" : "", from, subject, snippet].filter(Boolean).join(", "),
+  };
 }
 
 type RowProps = {
@@ -83,33 +184,11 @@ function Row({
   const router = useRouter();
   const unread = message.threadUnread ?? message.unread;
   const draft = message.labelIds.includes("DRAFT") && label === "DRAFT";
-  // How unread mail stands out (Settings → Message list → Unread mail), as on the Mac and web.
-  const style = unreadStyle(usePreference(UNREAD_STYLE_KEY));
-  const marked = unread && !draft;
-  const bold = style === "shade" ? "bold" : "semibold";
-  const quiet = style === "dot" || style === "bar";
-  const blue = marked && (style === "dot" || style === "color");
-  const senders = message.threadSenders;
-  const mine = (email: string) =>
-    own?.some((address) => address.toLowerCase() === email.toLowerCase());
-  const lastSender = senders?.at(-1) ?? { email: message.fromEmail, name: message.fromName };
-  const draftTo = draft && draftRecipients(message.to).label;
-  const from = draft
-    ? draftTo
-      ? "Draft to " + draftTo
-      : "Draft"
-    : senders && senders.length > 1
-      ? writersText(
-          senders.map(({ name, email }) => (mine(email) ? "me" : senderFirstName(name, email))),
-        )
-      : mine(lastSender.email)
-        ? "me"
-        : senderLabel(lastSender.name, lastSender.email);
-  const subject = message.subject || "(No subject)";
-  const snippet = decodeEntities(message.snippet);
+  const look = rowLook(unreadStyle(usePreference(UNREAD_STYLE_KEY)), unread, draft);
+  const text = rowText(message, unread, draft, own);
   const selecting = selected !== undefined;
-  const spoken = [unread ? "Unread" : "", from, subject, snippet].filter(Boolean).join(", ");
   const href = mailHref(account, label, message, route);
+  const zoomWouldBlankSheet = route !== undefined;
   const swipes = [leading, trailing].flatMap((action) =>
     action ? [{ name: action.title, run: action.onPerform }] : [],
   );
@@ -124,74 +203,16 @@ function Row({
           />
         </View>
       )}
-      <View style={styles.lines}>
-        {/* The Mac and web app's row: who it's from is a small picture on the name's line. */}
-        <View style={styles.top}>
-          <View style={styles.avatar}>
-            {blue && <View style={[styles.dot, { backgroundColor: theme.colors.primary }]} />}
-            {draft ? (
-              <View
-                style={[styles.draft, { backgroundColor: alpha(theme.colors.foreground, 0.06) }]}
-              >
-                <Icon name="square.and.pencil" size={11} color="mutedForeground" />
-              </View>
-            ) : (
-              <SenderAvatar
-                account={message.accountId ?? account}
-                email={lastSender.email}
-                name={lastSender.name}
-                size={AVATAR}
-              />
-            )}
-          </View>
-          <Text
-            style={styles.sender}
-            size="sm"
-            weight={unread ? bold : "regular"}
-            color={unread || !quiet ? "foreground" : "mutedForeground"}
-            numberOfLines={1}
-          >
-            {from}
-          </Text>
-          {(message.threadStarred ?? message.starred) && (
-            <Icon name={flagged ? "flag.fill" : "star.fill"} size={11} />
-          )}
-          {message.hasAttachments && <Icon name="paperclip" size={11} color="mutedForeground" />}
-          {(message.threadCount ?? 0) > 1 && (
-            <Text size="body" color="mutedForeground" tabular>
-              {message.threadCount}
-            </Text>
-          )}
-          {mailbox ? (
-            <View
-              accessibilityLabel={`In ${mailbox.name}`}
-              style={[styles.mailbox, { backgroundColor: mailbox.color }]}
-            />
-          ) : null}
-          <Text
-            size="body"
-            color={blue ? "primary" : marked ? "foreground" : "mutedForeground"}
-            weight={marked ? (style === "dot" ? "medium" : bold) : "regular"}
-            tabular
-          >
-            {shortMailDate(message.date)}
-          </Text>
-        </View>
-        <Text
-          size="base"
-          weight={marked ? bold : "regular"}
-          color={marked && style === "color" ? "primary" : undefined}
-          style={!unread && quiet && { color: alpha(theme.colors.foreground, 0.7) }}
-          numberOfLines={1}
-        >
-          {subject}
-        </Text>
-        {snippet && !code ? (
-          <Text size="sm" color="mutedForeground" numberOfLines={1}>
-            {snippet}
-          </Text>
-        ) : null}
-      </View>
+      <RowLines
+        message={message}
+        account={account}
+        draft={draft}
+        look={look}
+        text={text}
+        showsSnippet={!code}
+        flagged={flagged}
+        mailbox={mailbox}
+      />
     </>
   );
 
@@ -208,34 +229,19 @@ function Row({
           { backgroundColor: theme.colors.canvas, borderBottomColor: theme.colors.border },
         ]}
       >
-        <View
-          pointerEvents="none"
-          style={[
-            styles.rowShade,
-            fullWidth && styles.fullShade,
-            {
-              backgroundColor: alpha(
-                theme.colors.foreground,
-                selected ? 0.14 : !unread && style === "shade" ? 0.05 : 0,
-              ),
-            },
-          ]}
+        <RowBackground
+          fullWidth={fullWidth}
+          shade={selected ? SELECTED_SHADE : look.shade}
+          bar={look.marker === "bar"}
         />
-        {marked && style === "bar" && (
-          <View
-            pointerEvents="none"
-            style={[styles.bar, { backgroundColor: theme.colors.primary }]}
-          />
-        )}
         {selecting ? (
-          <RowButton label={spoken} selected={selected} onPress={onSelect}>
+          <RowButton label={text.spoken} selected={selected} onPress={onSelect}>
             {content}
           </RowButton>
         ) : (
-          <HeldRow label={spoken} open={() => router.push(href)} actions={swipes}>
+          <HeldRow label={text.spoken} open={() => router.push(href)} actions={swipes}>
             <Link href={href} asChild>
-              {/* Zooming into a stack inside a sheet (Search's) leaves the sheet blank on iOS. */}
-              <Link.Trigger withAppleZoom={!route && !opensInCompose(label, message)}>
+              <Link.Trigger withAppleZoom={!zoomWouldBlankSheet && !opensInCompose(label, message)}>
                 <RowButton>{content}</RowButton>
               </Link.Trigger>
               {menu}
@@ -249,6 +255,124 @@ function Row({
         ) : null}
       </View>
     </SwipeRow>
+  );
+}
+
+function RowLines({
+  message,
+  account,
+  draft,
+  look,
+  text,
+  showsSnippet,
+  flagged,
+  mailbox,
+}: Pick<RowProps, "message" | "account" | "flagged" | "mailbox"> & {
+  draft: boolean;
+  look: ReturnType<typeof rowLook>;
+  text: ReturnType<typeof rowText>;
+  showsSnippet: boolean;
+}) {
+  const theme = useTheme();
+  return (
+    <View style={styles.lines}>
+      <View style={styles.top}>
+        <View style={styles.avatar}>
+          {look.marker === "dot" && (
+            <View style={[styles.dot, { backgroundColor: theme.colors.primary }]} />
+          )}
+          {draft ? (
+            <View style={[styles.draft, { backgroundColor: alpha(theme.colors.foreground, 0.06) }]}>
+              <Icon name="square.and.pencil" size={11} color="mutedForeground" />
+            </View>
+          ) : (
+            <SenderAvatar
+              account={message.accountId ?? account}
+              email={text.lastWriter.email}
+              name={text.lastWriter.name}
+              size={AVATAR}
+            />
+          )}
+        </View>
+        <Text style={styles.sender} size="sm" {...look.sender} numberOfLines={1}>
+          {text.from}
+        </Text>
+        <RowMarks message={message} flagged={flagged} mailbox={mailbox} />
+        <Text size="body" {...look.time} tabular>
+          {shortMailDate(message.date)}
+        </Text>
+      </View>
+      <Text
+        size="base"
+        {...look.subject}
+        style={look.dimsSubject && { color: alpha(theme.colors.foreground, 0.7) }}
+        numberOfLines={1}
+      >
+        {text.subject}
+      </Text>
+      {showsSnippet && text.snippet ? (
+        <Text size="sm" color="mutedForeground" numberOfLines={1}>
+          {text.snippet}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function RowMarks({
+  message,
+  flagged,
+  mailbox,
+}: Pick<RowProps, "message" | "flagged" | "mailbox">) {
+  const { threadCount = 0 } = message;
+  return (
+    <>
+      {(message.threadStarred ?? message.starred) && (
+        <Icon name={flagged ? "flag.fill" : "star.fill"} size={11} />
+      )}
+      {message.hasAttachments && <Icon name="paperclip" size={11} color="mutedForeground" />}
+      {threadCount > 1 && (
+        <Text size="body" color="mutedForeground" tabular>
+          {threadCount}
+        </Text>
+      )}
+      {mailbox ? (
+        <View
+          accessibilityLabel={`In ${mailbox.name}`}
+          style={[styles.mailbox, { backgroundColor: mailbox.color }]}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function RowBackground({
+  fullWidth,
+  shade,
+  bar,
+}: {
+  fullWidth?: boolean;
+  shade: number;
+  bar: boolean;
+}) {
+  const theme = useTheme();
+  return (
+    <>
+      <View
+        pointerEvents="none"
+        style={[
+          styles.rowShade,
+          fullWidth && styles.fullShade,
+          { backgroundColor: alpha(theme.colors.foreground, shade) },
+        ]}
+      />
+      {bar && (
+        <View
+          pointerEvents="none"
+          style={[styles.bar, { backgroundColor: theme.colors.primary }]}
+        />
+      )}
+    </>
   );
 }
 

@@ -63,6 +63,64 @@ export function replaceSignature(body: string, previous: string, next: string, q
   return body.slice(0, body.length - previous.length - quote.length) + next + quote;
 }
 
+type Answer = {
+  from: string;
+  fields: Partial<Pick<DraftFields, "to" | "cc" | "subject">>;
+  quote: string;
+  replyTo?: MessageDetail;
+  forwarding: boolean;
+};
+
+function answerTo(
+  { account, alias }: Mailbox,
+  { mode, replyTo }: ComposeRoute,
+  source: MessageDetail | null,
+  formatDate: (timestamp: number) => string,
+): Answer {
+  const from = alias ?? account.email;
+  if (source && mode === "forward")
+    return {
+      from,
+      fields: { subject: prefixSubject("Fwd", source.subject) },
+      quote: forwardBlock(source, htmlToPlain, formatDate),
+      forwarding: true,
+    };
+  if (source && replyTo) {
+    const recipients = mode === "replyAll" ? computeReplyAll : computeReply;
+    return {
+      from: replyAddress(account, source, alias),
+      fields: {
+        ...recipients(source, addressesOf(account)),
+        subject: prefixSubject("Re", source.subject),
+      },
+      quote: replyBlock(source, htmlToPlain, formatDate),
+      replyTo: source,
+      forwarding: false,
+    };
+  }
+  return { from, fields: {}, quote: "", forwarding: false };
+}
+
+function savedVersion(restored: RecoveryDraft | undefined, draft: MessageDetail | null) {
+  if (restored)
+    return {
+      address: restored.sender.address,
+      fields: restored.fields,
+      html: restored.bodyHtml ?? draft?.bodyHtml,
+    };
+  return draft && { address: draft.fromEmail, fields: fieldsOf(draft), html: draft.bodyHtml };
+}
+
+function newFields(params: ComposeRoute, answer: Answer, signatureText: string): DraftFields {
+  return {
+    to: answer.fields.to ?? params.to ?? "",
+    cc: answer.fields.cc ?? params.cc ?? "",
+    bcc: params.bcc ?? "",
+    subject: answer.fields.subject ?? params.subject ?? "",
+    body: (params.body ?? "") + signatureText + answer.quote,
+  };
+}
+
 export function initialMessage(
   mailbox: Mailbox,
   params: ComposeRoute,
@@ -70,50 +128,23 @@ export function initialMessage(
   restored: RecoveryDraft | undefined,
   formatDate: (timestamp: number) => string,
 ) {
-  const { account, alias } = mailbox;
+  const { account } = mailbox;
+  const answer = answerTo(mailbox, params, source, formatDate);
+  const { replyTo } = answer;
   const draft = params.draft ? source : null;
-  const replyTo = params.replyTo && params.mode !== "forward" ? source : null;
-  const forward = params.mode === "forward" ? source : null;
-  const address =
-    restored?.sender.address ??
-    draft?.fromEmail ??
-    (replyTo ? replyAddress(account, replyTo, alias) : (alias ?? account.email));
-  const reply = replyTo
-    ? (params.mode === "replyAll" ? computeReplyAll : computeReply)(replyTo, addressesOf(account))
-    : undefined;
-  const quote = forward
-    ? forwardBlock(forward, htmlToPlain, formatDate)
-    : replyTo
-      ? replyBlock(replyTo, htmlToPlain, formatDate)
-      : "";
-  const fields: DraftFields =
-    restored?.fields ??
-    (draft
-      ? fieldsOf(draft)
-      : {
-          to: reply?.to ?? params.to ?? "",
-          cc: reply?.cc ?? params.cc ?? "",
-          bcc: params.bcc ?? "",
-          subject: replyTo
-            ? prefixSubject("Re", replyTo.subject)
-            : forward
-              ? prefixSubject("Fwd", forward.subject)
-              : (params.subject ?? ""),
-          body: (params.body ?? "") + signature(account, address) + quote,
-        });
+  const saved = savedVersion(restored, draft);
+  const address = saved?.address ?? answer.from;
+  const sourceThreadId = replyTo || draft ? (params.thread ?? source?.threadId) : undefined;
   return {
-    fields,
+    fields: saved?.fields ?? newFields(params, answer, signature(account, address)),
     sender: { id: account.id, address },
-    html: restored?.bodyHtml ?? draft?.bodyHtml,
-    quote,
-    editing: Boolean(restored || draft),
+    html: saved?.html,
+    quote: answer.quote,
+    editing: Boolean(saved),
     replying: Boolean(replyTo),
-    forwarding: Boolean(forward),
-    threadId:
-      restored?.anchor.threadId ??
-      (replyTo || draft ? (params.thread ?? source?.threadId) : undefined),
-    reply:
-      restored?.reply ?? (replyTo ? { id: replyTo.id, threadId: replyTo.threadId } : undefined),
+    forwarding: answer.forwarding,
+    threadId: restored?.anchor.threadId ?? sourceThreadId,
+    reply: restored?.reply ?? (replyTo && { id: replyTo.id, threadId: replyTo.threadId }),
   };
 }
 

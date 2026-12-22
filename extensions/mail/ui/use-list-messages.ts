@@ -211,7 +211,7 @@ export function useListMessages({
     filteredMessages,
     scope,
     isLoading,
-    liveSearchQuery,
+    awaitingQuery: search?.query.trim() === "",
     remoteSearch: results.remote,
     messagesQuery,
     searchStatus: results.status,
