@@ -205,12 +205,14 @@ const store = oauthFile<StoredTokens>("outlook", {
       > {
         const response = yield* tokenRequest(
           { grant_type: "refresh_token", refresh_token: stored.refreshToken ?? "" },
-          stored.scope,
+          stored.scope ?? undefined,
         );
         return {
           tokens: {
             ...stored,
-            ...(yield* evaluate(() => toStored(response, stored.refreshToken, stored.scope))),
+            ...(yield* evaluate(() =>
+              toStored(response, stored.refreshToken ?? undefined, stored.scope ?? undefined),
+            )),
           },
           idToken: response.id_token,
         };

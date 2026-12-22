@@ -258,36 +258,42 @@ it("never resubmits a spent authorization code on a server failure", async () =>
     exchanges++;
     return Response.json({ error: "server_error" }, { status: 500 });
   });
-  await expect(googleAuth.addAccount("me@example.com")).rejects.toThrow(GOOGLE_UNAVAILABLE_MESSAGE);
+  await expect(googleAuth.addAccount("me@example.com")).rejects.toThrow(
+    `Google OAuth authorization failed: Error: ${GOOGLE_UNAVAILABLE_MESSAGE} (server_error)`,
+  );
   expect(exchanges).toBe(1);
   expect(saved).toHaveLength(0);
 });
 
-it("keeps unfamiliar grant and file fields when another mailbox is removed", async () => {
-  const grant = {
-    clientId: "client",
-    accessToken: "cached",
-    refreshToken: "refresh",
-    expiresAt: Date.now() + 3600_000,
-    future: { value: true },
-  };
-  const file = path.join(stateDir.path, "google-tokens.json");
-  const header = { version: 1, source: "newer" };
-  await fs.writeFile(
-    file,
-    JSON.stringify({
-      ...header,
-      accounts: { keep: JSON.stringify(grant), remove: JSON.stringify(grant) },
-    }),
-  );
-  requestMain.mockImplementation(
-    async (kind: string, params: { items?: string[]; text?: string }) =>
-      kind === "unsealMany" ? params.items : params.text,
-  );
-  await googleAuth.load();
-  await googleAuth.removeTokens("remove");
-  const stored = JSON.parse(await fs.readFile(file, "utf8"));
-  expect(stored).toMatchObject(header);
-  expect(Object.keys(stored.accounts)).toEqual(["keep"]);
-  expect(JSON.parse(stored.accounts.keep)).toEqual(grant);
-});
+it.each(["refresh", null])(
+  "keeps unfamiliar grant and file fields with refresh token %s when another mailbox is removed",
+  async (refreshToken) => {
+    const grant = {
+      clientId: "client",
+      accessToken: "cached",
+      refreshToken,
+      ...(refreshToken === null ? { scope: null } : {}),
+      expiresAt: Date.now() + 3600_000,
+      future: { value: true },
+    };
+    const file = path.join(stateDir.path, "google-tokens.json");
+    const header = { version: 1, source: "newer" };
+    await fs.writeFile(
+      file,
+      JSON.stringify({
+        ...header,
+        accounts: { keep: JSON.stringify(grant), remove: JSON.stringify(grant) },
+      }),
+    );
+    requestMain.mockImplementation(
+      async (kind: string, params: { items?: string[]; text?: string }) =>
+        kind === "unsealMany" ? params.items : params.text,
+    );
+    await googleAuth.load();
+    await googleAuth.removeTokens("remove");
+    const stored = JSON.parse(await fs.readFile(file, "utf8"));
+    expect(stored).toMatchObject(header);
+    expect(Object.keys(stored.accounts)).toEqual(["keep"]);
+    expect(JSON.parse(stored.accounts.keep)).toEqual(grant);
+  },
+);

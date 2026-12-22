@@ -31,19 +31,23 @@ const connections = backendCache(() => ({
   writes: new Set<Fiber.Fiber<void, Error>>(),
 }));
 
-const stored = localState<StoredAgent[]>(
+function readAgents(records: unknown[]) {
+  const known: StoredAgent[] = [];
+  const unknown: unknown[] = [];
+  for (const record of records) {
+    const parsed = storedAgent.safeParse(record);
+    if (parsed.success) known.push(parsed.data);
+    else unknown.push(record);
+  }
+  return { known, unknown };
+}
+
+const stored = localState<unknown[]>(
   "connected-agents.json",
-  (agents) =>
-    z
-      .array(z.unknown())
-      .parse(agents ?? [])
-      .flatMap((record) => {
-        const parsed = storedAgent.safeParse(record);
-        return parsed.success ? [parsed.data] : [];
-      }),
+  (agents) => z.array(z.unknown()).parse(agents ?? []),
   (agents) => {
     const state = connections();
-    state.byHash = new Map(agents.map((agent) => [agent.hash, agent]));
+    state.byHash = new Map(readAgents(agents).known.map((agent) => [agent.hash, agent]));
     for (const [hash, grant] of state.callers) {
       const current = state.byHash.get(hash);
       if (!current) {
@@ -63,7 +67,11 @@ const stored = localState<StoredAgent[]>(
 const change = Effect.fnUntraced(function* (edit: (agents: StoredAgent[]) => StoredAgent[]) {
   const { writes } = connections();
   const write = yield* Effect.forkDetach(
-    stored.modify((agents) => [undefined, edit(agents)]),
+    stored.modify((records) => {
+      const { known, unknown } = readAgents(records);
+      const next = edit(known);
+      return [undefined, next === known ? records : [...next, ...unknown]];
+    }),
     { startImmediately: true },
   );
   writes.add(write);
@@ -72,7 +80,7 @@ const change = Effect.fnUntraced(function* (edit: (agents: StoredAgent[]) => Sto
 });
 
 export const listAgents = Effect.gen(function* () {
-  return (yield* stored.read).map(
+  return readAgents(yield* stored.read).known.map(
     ({ id, name, access, createdAt, lastUsedAt }): ConnectedAgent => ({
       id,
       name,

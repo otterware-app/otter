@@ -30,7 +30,7 @@ export function desktopSupportDiagnostics(): Promise<{
   );
   return Effect.runPromise(
     read.pipe(
-      Effect.orElseSucceed(() => undefined),
+      Effect.catchCause(() => Effect.succeed(undefined)),
       Effect.map((errors) => ({ environment, errors })),
     ),
   );

@@ -12,9 +12,9 @@ import { sealSecret, unsealMany } from "./keychain.ts";
 const tokenFile = z.looseObject({ accounts: z.record(z.string(), z.unknown()) });
 export const storedTokens = z.looseObject({
   accessToken: z.string(),
-  refreshToken: z.string().optional(),
+  refreshToken: z.string().nullish(),
   expiresAt: z.number(),
-  scope: z.string().optional(),
+  scope: z.string().nullish(),
 });
 export const tokenResponse = z.object({
   access_token: z.string(),
@@ -29,7 +29,9 @@ export const tokenFailure = z
     error_description: z.string().optional().catch(undefined),
   })
   .catch({});
-export class SignInExpired extends Data.TaggedError("SignInExpired")<{ message: string }> {}
+export class SignInExpired extends Data.TaggedError("SignInExpired")<{ message: string }> {
+  override readonly name = "Error";
+}
 
 export function oauthFile<T extends { accessToken: string; expiresAt: number }>(
   provider: "gmail" | "outlook",

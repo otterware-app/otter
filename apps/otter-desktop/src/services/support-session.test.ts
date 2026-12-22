@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { MAX_SUPPORT_BODY, type SupportSession } from "@otter/shared/support";
 import {
   forgetSupportSession,
@@ -12,6 +12,10 @@ import {
   resumeSupportSession,
   supportDirectory,
 } from "./support-session.ts";
+
+vi.mock("node:fs/promises", async (original) => ({
+  ...(await original<typeof import("node:fs/promises")>()),
+}));
 
 let home: string;
 let session: SupportSession;
@@ -96,4 +100,20 @@ describe("agent draft return", () => {
       "Invalid support session",
     );
   });
+});
+
+it("treats a failed file close as an unavailable support session", async () => {
+  await Effect.runPromise(rememberSupportSession(home, session));
+  const handle = await fs.open(path.join(home, "support", "active.json"), "r");
+  const close = handle.close.bind(handle);
+  vi.spyOn(handle, "close").mockImplementationOnce(async () => {
+    await close();
+    throw new Error("close failed");
+  });
+  const spy = vi.spyOn(fs, "open").mockResolvedValueOnce(handle);
+  try {
+    expect(await Effect.runPromise(resumeSupportSession(home))).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
 });

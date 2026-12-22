@@ -30,10 +30,10 @@ const extensionSettings = z
   .object({
     location: z.number().optional(),
     from_webstore: z.boolean().optional(),
-    was_installed_by_default: z.boolean().optional(),
-    disable_reasons: z.array(z.number()).optional(),
-    state: z.number().optional(),
-    manifest: z.object({ name }).optional(),
+    was_installed_by_default: z.boolean().nullish(),
+    disable_reasons: z.array(z.unknown()).nullish(),
+    state: z.number().nullish(),
+    manifest: z.object({ name }).optional().catch(undefined),
   })
   .catch({});
 const localState = z.object({

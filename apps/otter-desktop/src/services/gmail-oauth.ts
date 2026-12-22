@@ -38,7 +38,9 @@ const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
 const IDENTITY_SCOPES = ["openid", "email", "profile"];
 
 const schema = storedTokens.extend({ clientId: z.string().optional() });
-class GoogleUnavailable extends Data.TaggedError("GoogleUnavailable")<{ message: string }> {}
+class GoogleUnavailable extends Data.TaggedError("GoogleUnavailable")<{ message: string }> {
+  override readonly name = "Error";
+}
 const UNAVAILABLE_ERRORS = new Set(["internal_failure", "server_error", "temporarily_unavailable"]);
 type StoredTokens = z.infer<typeof schema>;
 type TokenResponse = z.infer<typeof tokenResponse>;
@@ -162,7 +164,10 @@ const addAccount = Effect.fnUntraced(function* (
   if (wantsMail && tokens.scope && !tokens.scope.split(" ").includes(GMAIL_MAIL_SCOPE)) {
     return yield* Effect.fail(new Error(GMAIL_ACCESS_MISSING_MESSAGE));
   }
-  return { ...(yield* saveAccount(tokens, check)), granted: grantedServices(tokens.scope) };
+  return {
+    ...(yield* saveAccount(tokens, check)),
+    granted: grantedServices(tokens.scope ?? undefined),
+  };
 });
 
 const addDemoAccount = Effect.fnUntraced(function* (
@@ -273,7 +278,9 @@ const store = oauthFile<StoredTokens>("gmail", {
         return {
           tokens: {
             ...stored,
-            ...(yield* evaluate(() => toStored(clientId, response, stored.refreshToken))),
+            ...(yield* evaluate(() =>
+              toStored(clientId, response, stored.refreshToken ?? undefined),
+            )),
           },
           idToken: response.id_token,
         };

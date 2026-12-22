@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 
+import { agentTokenHash } from "@otter/contracts/agent-tokens";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import {
   addAgent,
@@ -142,16 +143,14 @@ it("retains unfamiliar fields on disk without exposing them or granting unknown 
     lastUsedAt: null,
     hash: "hash",
   };
-  const { data } = host(
-    JSON.stringify([
-      { ...agent, access: "newer", id: "2" },
-      { ...agent, privateField: "local" },
-    ]),
-  );
+  const newer = { ...agent, access: "newer", id: "2", hash: await agentTokenHash("newer") };
+  const { data } = host(JSON.stringify([newer, { ...agent, privateField: "local" }]));
+  expect(await Effect.runPromise(agentCaller("newer"))).toBeNull();
   expect(await Effect.runPromise(listAgents)).toEqual([
     { id: "1", name: "Editor", access: "safe", createdAt: 1, lastUsedAt: null },
   ]);
   await Effect.runPromise(setAgentAccess("1", "read-only"));
+  expect(JSON.parse(data()!)).toContainEqual(newer);
   expect(JSON.parse(data()!)).toContainEqual({
     ...agent,
     access: "read-only",

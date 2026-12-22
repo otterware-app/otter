@@ -102,7 +102,7 @@ export const resumeSupportSession = (home: string) =>
     );
     const session = yield* evaluate(() => sessionFile.parse(JSON.parse(text)));
     return session.id === id ? session : null;
-  }).pipe(Effect.orElseSucceed(() => null));
+  }).pipe(Effect.catchCause(() => Effect.succeed(null)));
 
 export const readSupportDraft = Effect.fnUntraced(function* (
   home: string,
