@@ -77,7 +77,9 @@ async function loadScheduler() {
 
 beforeEach(async () => {
   vi.resetAllMocks();
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   vi.setSystemTime(new Date("2026-10-02T12:00:00Z"));
   database = new DatabaseSync(":memory:");
   await loadScheduler();

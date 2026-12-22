@@ -11,7 +11,7 @@ import { providerFor } from "./providers/index.ts";
 import type { MailProvider, Opened } from "./providers/provider.ts";
 import { CurrentLane } from "@otter/runtime/connections/requests";
 import { mailboxState, type MailboxSession } from "@otter/runtime/connections/session";
-import { mailActivity } from "./activity.ts";
+import { readFor, mailActivity } from "./activity.ts";
 import * as mailStore from "./storage/mail-store.ts";
 import { forgetMessage } from "./sync/mail-sync.ts";
 
@@ -26,14 +26,14 @@ export const openMessage = Effect.fn("Mail.openMessage")(function* (
   messageId: string,
   options?: { prefetch?: boolean },
 ) {
+  const session = mailActivity(accountId);
   const provider = yield* evaluate(() => providerFor(accountId));
   const id = provider.currentMessageId?.(accountId, messageId) ?? messageId;
-  const cached = yield* mailStore.getMessageDetail(accountId, id);
+  const cached = yield* readFor(session, mailStore.getMessageDetail(accountId, id));
   if (cached) return cached;
   const prefetch = options?.prefetch === true;
   if (prefetch && provider.kind === "imap") return null;
 
-  const session = mailActivity(accountId);
   const pending = reads(session);
   let request = pending.get(id);
   // A click must jump the quota queue and supersede any speculative result, even a late 404.

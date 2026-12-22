@@ -1,4 +1,3 @@
-import { atomic } from "../../storage/database.ts";
 /**
  * Changing mail on the server. Read and starred are flags (\Seen,
  * \Flagged); every other label is a folder, so applying one moves the
@@ -14,6 +13,8 @@ import { atomic } from "../../storage/database.ts";
 import * as Effect from "effect/Effect";
 import { inThreadChange } from "@otter/contracts";
 
+import { atomic } from "../../storage/database.ts";
+import { captureMailbox } from "@otter/runtime/connections/account-store";
 import { evaluate } from "@otter/runtime/effects";
 import * as store from "../../storage/mail-store.ts";
 import type { ImapClient } from "../../protocols/index.ts";
@@ -100,6 +101,7 @@ const moveMessages = Effect.fnUntraced(function* (
   folders: Folders,
   moves: Map<string, Folder>,
 ) {
+  const owner = captureMailbox(accountId);
   const moved = new Map<string, string>();
   const lost: { from: string; dest: Folder }[] = [];
   const byDest = new Map<Folder, string[]>();
@@ -131,10 +133,14 @@ const moveMessages = Effect.fnUntraced(function* (
     const mailbox = yield* selectFolder(client, dest.path);
     const uids = header ? yield* findByMessageId(client, header) : [];
     if (uids.length > 0) moved.set(from, messageId(mailbox.uidValidity, uids.at(-1)!, dest.path));
-    else yield* store.deleteMessage(accountId, from);
+    else
+      yield* atomic(
+        Effect.andThen(evaluate(owner.assertActive), store.deleteMessage(accountId, from)),
+      );
   }
   yield* atomic(
     Effect.gen(function* () {
+      yield* evaluate(owner.assertActive);
       for (const [from, to] of moved) {
         const labels = (yield* store.getMessageLabelIds(accountId, from)) ?? [];
         const dest = folders.get(parseMessageId(to).path);
@@ -192,7 +198,9 @@ const changeLabels = Effect.fnUntraced(function* (
   change: LabelChange,
   wholeThread: boolean,
 ) {
+  const owner = captureMailbox(accountId);
   const rows = yield* readRows();
+  yield* evaluate(owner.assertActive);
   return yield* useImapClient(accountId, (client) =>
     Effect.gen(function* () {
       const folders = yield* foldersOf(accountId, client);
@@ -203,6 +211,7 @@ const changeLabels = Effect.fnUntraced(function* (
       const moved = yield* moveMessages(accountId, client, now, moves);
       yield* atomic(
         Effect.gen(function* () {
+          yield* evaluate(owner.assertActive);
           yield* settleRows(accountId, folders, rows, moved);
           yield* editTrashedFrom(accountId, (origins) => {
             for (const [from, to] of moved) {
@@ -263,6 +272,7 @@ export const markRead = (accountId: string, ids: string[]) =>
   ).pipe(Effect.asVoid);
 
 export const deleteForever = Effect.fnUntraced(function* (accountId: string, ids: string[]) {
+  const owner = captureMailbox(accountId);
   yield* useImapClient(accountId, (client) =>
     Effect.gen(function* () {
       const folders = yield* evaluate(() => byFolder(ids.map((id) => currentId(accountId, id))));
@@ -274,9 +284,14 @@ export const deleteForever = Effect.fnUntraced(function* (accountId: string, ids
       }
     }),
   );
-  yield* editTrashedFrom(accountId, (origins) => {
-    for (const id of ids) delete origins[currentId(accountId, id)];
-  });
+  yield* atomic(
+    Effect.andThen(
+      evaluate(owner.assertActive),
+      editTrashedFrom(accountId, (origins) => {
+        for (const id of ids) delete origins[currentId(accountId, id)];
+      }),
+    ),
+  );
 });
 
 export const emptyFolder = Effect.fnUntraced(function* (
@@ -285,6 +300,7 @@ export const emptyFolder = Effect.fnUntraced(function* (
   cachedIds: string[],
 ) {
   const ids = new Set(cachedIds);
+  const owner = captureMailbox(accountId);
   yield* useImapClient(accountId, (client) =>
     Effect.gen(function* () {
       const folder = (yield* foldersOf(accountId, client)).forLabel(labelId);
@@ -298,7 +314,8 @@ export const emptyFolder = Effect.fnUntraced(function* (
       yield* client.expunge();
     }),
   );
-  if (labelId === "TRASH") yield* forgetTrashedFrom(accountId);
+  if (labelId === "TRASH")
+    yield* atomic(Effect.andThen(evaluate(owner.assertActive), forgetTrashedFrom(accountId)));
   return [...ids];
 });
 

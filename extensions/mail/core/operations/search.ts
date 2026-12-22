@@ -8,7 +8,7 @@ import { providerFor } from "../providers/index.ts";
 import { resolveMailbox } from "../accounts/alias-mailboxes.ts";
 import { type MailboxSession } from "@otter/runtime/connections/session";
 import { mailEnabled, assertMailEnabled } from "../visibility.ts";
-import { mailActivity } from "../activity.ts";
+import { readFor, mailActivity } from "../activity.ts";
 import * as mailStore from "../storage/mail-store.ts";
 import type { AliasScope } from "../storage/mail-store.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
@@ -34,10 +34,12 @@ const searchAccount = Effect.fn("Mail.searchAccount")(function* (
     return { owner, ...(yield* searchLocal(owner, q, alias, cursor)) };
 
   const page = yield* provider.search(accountId, q, cursor, PAGE_SIZE);
-  yield* evaluate(owner.assertActive);
-  const unknown = yield* mailStore.filterUnknownIds(
-    accountId,
-    page.refs.map((r) => r.id),
+  const unknown = yield* readFor(
+    owner,
+    mailStore.filterUnknownIds(
+      accountId,
+      page.refs.map((r) => r.id),
+    ),
   );
   if (unknown.length > 0) {
     const fresh = yield* provider.getSummaries(accountId, unknown);
@@ -53,10 +55,12 @@ const searchAccount = Effect.fn("Mail.searchAccount")(function* (
     );
   }
   const threadIds = [...new Set(page.refs.map((r) => r.threadId))];
-  const rows = (yield* mailStore.getThreadSummaries(accountId, threadIds)).map((m) => ({
-    ...m,
-    accountId,
-  }));
+  const rows = (yield* readFor(owner, mailStore.getThreadSummaries(accountId, threadIds))).map(
+    (m) => ({
+      ...m,
+      accountId,
+    }),
+  );
   return { owner, rows, next: page.nextPageToken ?? null, estimate: page.resultSizeEstimate };
 });
 
@@ -75,7 +79,7 @@ const searchLocal = Effect.fn("Mail.searchLocal")(function* (
   const { accountId } = owner;
   const ops = operatorsOf(q);
   const labels = ops.some((op) => op.key === "in" || op.key === "label")
-    ? yield* mailStore.getLabels(accountId)
+    ? yield* readFor(owner, mailStore.getLabels(accountId))
     : [];
   const labelId = ops
     .filter((op) => !op.negated)
@@ -123,11 +127,9 @@ const searchLocal = Effect.fn("Mail.searchLocal")(function* (
   // The cursor counts candidates consumed, including skipped rows. Look one match ahead
   // so a sparse filter never creates an empty final page.
   while (true) {
-    const page = yield* atomic(
-      Effect.gen(function* () {
-        yield* evaluate(owner.assertActive);
-        return yield* mailStore.searchMessages(text, accountId, offset, 500, scope);
-      }),
+    const page = yield* readFor(
+      owner,
+      mailStore.searchMessages(text, accountId, offset, 500, scope),
     );
     for (const message of page.messages) {
       if (ops.every((op) => matches(accountId, message, op, labels) !== op.negated)) {

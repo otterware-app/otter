@@ -697,6 +697,7 @@ const repairRegularIds = Effect.fnUntraced(function* (
 });
 
 const dropSkippedFolderMail = Effect.fnUntraced(function* (accountId: string, ctx: SyncContext) {
+  yield* evaluate(ctx.assertActive);
   const ids = (yield* Effect.forEach(skippedFolderIds(accountId), (folderId) =>
     store.getMessageIdsForLabel(accountId, `${FOLDER_PREFIX}${folderId}`),
   )).flat();
@@ -706,4 +707,4 @@ const dropSkippedFolderMail = Effect.fnUntraced(function* (accountId: string, ct
     ids.map((id) => ({ kind: "deleted" as const, id })),
   );
   ctx.bumpRevision();
-});
+}, atomic);

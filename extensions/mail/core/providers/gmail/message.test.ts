@@ -126,7 +126,9 @@ describe("Gmail getMessage", () => {
   });
 
   it("aborts a 429 retry delay immediately and clears the retry timer", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
     const fetchMock = vi.fn(
       async () =>
         new Response(JSON.stringify({ error: { code: 429, message: "Rate Limit Exceeded" } }), {

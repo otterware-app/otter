@@ -81,10 +81,13 @@ export function settleLabelWrite(
   // The snapshot and rollback belong inside the reservation. A second edit must
   // see the first edit's outcome even when both were made before the first reply.
   const apply = (affected: string[], operation: Write) =>
-    Effect.acquireUseRelease(
-      preview(owner, affected, add, remove, landing),
-      () => operation,
-      (finish, exit) => Effect.orDie(finish(Exit.isSuccess(exit))),
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const finish = yield* preview(owner, affected, add, remove, landing);
+        const exit = yield* Effect.exit(restore(operation));
+        yield* finish(Exit.isSuccess(exit));
+        return yield* exit;
+      }),
     );
 
   const work =

@@ -1,3 +1,5 @@
+import { undisturbed } from "@otter/runtime/sql-client";
+import { evaluate } from "@otter/runtime/effects";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -64,3 +66,8 @@ export const duringActivity = Effect.fnUntraced(function* <A, E>(
     return yield* Effect.fail(new SyncCancelled(owner.accountId));
   return yield* result;
 });
+
+export const readFor = <A, E>(
+  owner: Pick<MailboxSession, "assertActive">,
+  read: Effect.Effect<A, E>,
+) => undisturbed(Effect.andThen(evaluate(owner.assertActive), read));

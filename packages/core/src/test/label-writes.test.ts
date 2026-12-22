@@ -8,8 +8,11 @@ import { attempt } from "@otter/runtime/effects";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { settleLabelWrite } from "@otter/extension-mail/core/operations/label-writes";
 import { closeMailbox, closeMailboxes } from "@otter/runtime/connections/session";
+import { labels } from "@otter/extension-mail/core/operations/labels";
 import { changes } from "@otter/extension-mail/core/operations/changes";
 import {
+  getLabels,
+  putLabel,
   getMessageLabelIds,
   upsertMessages,
   applyLabelChanges,
@@ -20,7 +23,12 @@ import {
   hasPendingLabelWrites,
 } from "@otter/extension-mail/core/storage/pending-label-writes";
 
-const provider = vi.hoisted(() => ({ trashMessage: vi.fn(), getSummaries: vi.fn() }));
+const provider = vi.hoisted(() => ({
+  trashMessage: vi.fn(),
+  getSummaries: vi.fn(),
+  updateLabel: vi.fn(),
+  listLabels: vi.fn(),
+}));
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
   capabilitiesOf: () => ({}),
   providerFor: () => mailProvider(provider),
@@ -196,3 +204,34 @@ it("doesn't refresh metadata from a replacement mailbox after trashing", async (
   await trash;
   expect(provider.getSummaries).not.toHaveBeenCalled();
 });
+
+it.each(["refused", "accepted"])(
+  "does not apply an old label rename (%s) after reconnect",
+  async (outcome) => {
+    const started = gate(),
+      release = gate();
+    const label = { id: "folder", name: "Original", type: "user" as const, unread: 0, total: 0 };
+    await Effect.runPromise(putLabel("me", label));
+    provider.updateLabel.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      if (outcome === "refused") throw new Error("Old account refused");
+    });
+    provider.listLabels.mockResolvedValue([{ ...label, name: "Renamed" }]);
+    const rename = Effect.runPromiseExit(
+      labels.updateLabel({ accountId: "me", labelId: label.id, name: "Renamed" }),
+    );
+    await started.promise;
+    expect(await Effect.runPromise(getLabels("me"))).toContainEqual(
+      expect.objectContaining({ name: "Renamed" }),
+    );
+    await Effect.runPromise(closeMailbox("me"));
+    await Effect.runPromise(removeAccountData("me"));
+    await Effect.runPromise(putLabel("me", { ...label, name: "New account" }));
+    release.resolve();
+    await rename;
+    expect(await Effect.runPromise(getLabels("me"))).toContainEqual(
+      expect.objectContaining({ name: "New account" }),
+    );
+  },
+);

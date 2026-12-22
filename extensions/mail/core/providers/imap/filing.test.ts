@@ -46,7 +46,9 @@ vi.mock("./folders.ts", async (actual) => ({
 }));
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   vi.clearAllMocks();
   fake.withImap.mockImplementation(async (_id, run) => run({ append: answering(fake.append) }));
   setPlatform({ log: vi.fn() } as unknown as Platform);
