@@ -2,6 +2,7 @@ import { cacheFor, releaseCache, current, type DriveCache } from "./cache.ts";
 import * as local from "./local.ts";
 import * as Effect from "effect/Effect";
 import {
+  attempt,
   broadcast,
   getOtterUser,
   platform,
@@ -26,16 +27,13 @@ export const SHARED = "shared";
 /** The drives turned off here: kept apart from the session, which changes. */
 export const HIDDEN = "otter-drive-hidden";
 
-export async function readHidden(): Promise<string[]> {
-  try {
-    const value: unknown = JSON.parse((await platform().secrets.get(HIDDEN)) ?? "[]");
-    return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
-  } catch {
-    return [];
-  }
-}
+export const readHidden: Effect.Effect<string[]> = attempt(async () => {
+  const value: unknown = JSON.parse((await platform().secrets.get(HIDDEN)) ?? "[]");
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}).pipe(Effect.catch(() => Effect.succeed([])));
 
 export const SIGN_IN = "Sign in to Otter to use Otter Drive.";
+export const signedOut = Effect.suspend(() => Effect.fail(new Error(SIGN_IN)));
 
 export const credentials = serviceSession({
   key: SECRET,
@@ -44,25 +42,23 @@ export const credentials = serviceSession({
   exchange: () => relayRequest<DriveSessionResponse>("POST", "/v1/drive/session"),
 });
 
-export async function signedIn(): Promise<Session> {
-  const { token, user } = await Effect.runPromise(credentials.get());
-  const hidden = await readHidden();
-  if (getOtterUser()?.id !== user) throw new Error(SIGN_IN);
-  return { token, user, hidden, cache: cacheFor(user) };
-}
+export const signedIn = Effect.gen(function* () {
+  const { token, user } = yield* credentials.get();
+  const hidden = yield* readHidden;
+  if (getOtterUser()?.id !== user) return yield* signedOut;
+  return { token, user, hidden, cache: cacheFor(user) } satisfies Session;
+});
 
 /** Drive is there while you're signed in to Otter. */
-export async function driveStatus(): Promise<{ connected: boolean; hidden: string[] }> {
-  return { connected: getOtterUser() !== null, hidden: await readHidden() };
-}
+export const driveStatus = () =>
+  Effect.map(readHidden, (hidden) => ({ connected: getOtterUser() !== null, hidden }));
 
-export function assertCurrent(auth: Session) {
-  if (!current(auth.cache)) throw new Error(SIGN_IN);
-}
+export const assertCurrent = (auth: Session) =>
+  Effect.suspend(() => (current(auth.cache) ? Effect.void : signedOut));
 
-export async function accountChanged() {
-  if (!(await Effect.runPromise(credentials.clearIfChanged))) return;
+export const accountChanged = Effect.gen(function* () {
+  if (!(yield* credentials.clearIfChanged)) return;
   releaseCache();
-  await local.forgetAll();
+  yield* local.forgetAll;
   broadcast("otterDrive:account", null);
-}
+});

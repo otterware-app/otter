@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { UserError, attempt, utf8Encode } from "@otter/core/extension-kit";
 import { documentAccess } from "./access.ts";
-import { call } from "./transport.ts";
+import { download } from "./transport.ts";
 import { API } from "./account.ts";
 import { ref } from "./documents.ts";
 import { uploadVersion } from "./upload.ts";
@@ -37,7 +37,7 @@ export const saveEdit = Effect.fn("Drive.saveEdit")(function* (
   edit: DriveEdit,
   source: { version: number; count: number },
 ) {
-  const { auth, folder, raw } = yield* attempt(() => documentAccess(id, folderId));
+  const { auth, folder, raw } = yield* documentAccess(id, folderId);
   const current = raw.currentVersion;
   if (!current) return yield* Effect.fail(new Error("This document has no version to edit."));
   if (current.number !== source.version || raw.versionCount !== source.count)
@@ -62,18 +62,13 @@ export const saveEdit = Effect.fn("Drive.saveEdit")(function* (
     contentType = extension === "tsv" ? "text/tab-separated-values" : "text/csv";
     bytes = utf8Encode(delimited(edit.sheets[0]?.rows ?? [], extension === "tsv" ? "\t" : ","));
   } else if (extension === "xlsx") {
-    const response = yield* attempt((signal) =>
-      call(
-        `${API}/artifacts/${ref(id)}/content?${new URLSearchParams({ path, version: String(current.number) })}`,
-        { headers: { accept: "*/*" }, signal },
-        auth,
-        folder,
-      ),
+    const original = yield* download(
+      `${API}/artifacts/${ref(id)}/content?${new URLSearchParams({ path, version: String(current.number) })}`,
+      "*/*",
+      { auth, folder },
     );
     contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-    bytes = yield* attempt(async () =>
-      patchWorkbook(new Uint8Array(await response.arrayBuffer()), edit.sheets),
-    );
+    bytes = yield* attempt(() => patchWorkbook(original.bytes, edit.sheets));
   } else {
     return yield* Effect.fail(new Error("This kind of document can't be edited here."));
   }

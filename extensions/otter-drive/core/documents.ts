@@ -1,5 +1,5 @@
-import { type Artifact, type ArtifactVersion } from "@otter/contracts/drive";
 import type { DriveArtifact, DriveVersion } from "../shared/operations.ts";
+import type { Artifact, ArtifactVersion } from "./answers.ts";
 
 export const version = (v: ArtifactVersion): DriveVersion => ({
   number: v.number,

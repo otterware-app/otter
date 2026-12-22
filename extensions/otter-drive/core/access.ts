@@ -1,9 +1,7 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/core/extension-kit";
-import { type ApiSuccess, type Artifact, type ArtifactVersion } from "@otter/contracts/drive";
-import type { DriveArtifact, DriveVersion } from "../shared/operations.ts";
-import { assertCurrent, type Session, signedIn, API } from "./account.ts";
-import { request } from "./transport.ts";
+import * as answers from "./answers.ts";
+import { assertCurrent, signedIn, API } from "./account.ts";
+import { ask } from "./transport.ts";
 import { ref, artifact, version } from "./documents.ts";
 import { allFolders, refusal } from "./folders.ts";
 
@@ -13,39 +11,31 @@ import { allFolders, refusal } from "./folders.ts";
  * only a hint: the check is on where the document is. Gives the folder to
  * name in later calls (none for a document shared with you on its own).
  */
-export async function documentAccess(
-  id: string,
-  hint: string | undefined,
-): Promise<{ auth: Session; folder: string | undefined; raw: Artifact }> {
-  const auth = await signedIn();
+export const documentAccess = Effect.fnUntraced(function* (id: string, hint: string | undefined) {
+  const auth = yield* signedIn;
   const lookup = auth.cache.documents.get(
     id,
-    attempt(
-      async () =>
-        (await request<ApiSuccess<Artifact>>(`${API}/artifacts/${ref(id)}`, {}, auth, hint)).data,
+    Effect.map(
+      ask(answers.artifact, `${API}/artifacts/${ref(id)}`, { auth, folder: hint }),
+      ({ data }) => data,
     ),
   );
-  const [raw, list] = await Effect.runPromise(
-    Effect.all([lookup, attempt(() => allFolders(auth))], { concurrency: 2 }),
-  );
-  assertCurrent(auth);
-  const home = raw.folderId ?? raw.organizationId;
+  const [raw, list] = yield* Effect.all([lookup, allFolders(auth)], { concurrency: 2 });
+  yield* assertCurrent(auth);
+  const home = raw.folderId || raw.organizationId;
   const refused = refusal(home ? list : [], auth, home);
-  if (refused) throw new Error(refused);
+  if (refused) return yield* Effect.fail(new Error(refused));
   return { auth, folder: list.some((f) => f.id === home) ? home : undefined, raw };
-}
+});
 
-export async function getArtifact(id: string, folderId?: string): Promise<DriveArtifact> {
-  return artifact((await documentAccess(id, folderId)).raw);
-}
+export const getArtifact = (id: string, folderId?: string) =>
+  Effect.map(documentAccess(id, folderId), ({ raw }) => artifact(raw));
 
-export async function versions(id: string, folderId?: string): Promise<DriveVersion[]> {
-  const { auth, folder } = await documentAccess(id, folderId);
-  const result = await request<ApiSuccess<ArtifactVersion[]>>(
-    `${API}/artifacts/${ref(id)}/versions`,
-    {},
+export const versions = Effect.fnUntraced(function* (id: string, folderId?: string) {
+  const { auth, folder } = yield* documentAccess(id, folderId);
+  const { data } = yield* ask(answers.versions, `${API}/artifacts/${ref(id)}/versions`, {
     auth,
     folder,
-  );
-  return result.data.map(version);
-}
+  });
+  return data.map(version);
+});

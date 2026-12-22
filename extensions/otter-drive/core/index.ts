@@ -1,9 +1,7 @@
-import { prefetchFolder } from "./prefetch.ts";
 import { releaseCache } from "./cache.ts";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import {
-  attempt,
   background,
   evaluate,
   interactionsFor,
@@ -85,70 +83,70 @@ const strings = (value: unknown) =>
 const validated = <A>(make: () => Effect.Effect<A, Error>) => Effect.flatten(evaluate(make));
 
 const operations = {
-  "otterDrive:status": () => attempt(() => drive.driveStatus()),
-  "otterDrive:drives": () => attempt(() => drive.drives()),
-  "otterDrive:folders": () => attempt(() => drive.folders()),
+  "otterDrive:status": () => validated(() => drive.driveStatus()),
+  "otterDrive:drives": () => validated(() => drive.drives()),
+  "otterDrive:folders": () => validated(() => drive.folders()),
   "otterDrive:setDriveHidden": (p) =>
-    attempt(() => {
+    validated(() => {
       const value = text(p?.id, 200);
       if (!value) throw new Error("Invalid drive.");
       return drive.setDriveHidden(value, p?.hidden === true);
     }),
   "otterDrive:saved": (p) =>
-    attempt(() => {
+    validated(() => {
       const what = p?.what;
       if (what !== "folders" && what !== "artifacts" && what !== "shared")
         throw new Error("Invalid Otter Drive list.");
       return drive.saved(what, folder(p));
     }),
   "otterDrive:artifacts": (p) =>
-    attempt(() => drive.artifacts(needFolder(p), p?.archived === true)),
-  "otterDrive:shared": () => attempt(() => drive.sharedWithMe()),
-  "otterDrive:search": (p) => attempt(() => drive.search(text(p?.query, 200) ?? "")),
-  "otterDrive:artifact": (p) => attempt(() => drive.getArtifact(id(p), folder(p))),
-  "otterDrive:versions": (p) => attempt(() => drive.versions(id(p), folder(p))),
-  "otterDrive:preview": (p) => attempt(() => drive.preview(id(p), folder(p), versionOf(p))),
-  "otterDrive:stream": (p) => attempt(() => drive.stream(id(p), folder(p), versionOf(p))),
+    validated(() => drive.artifacts(needFolder(p), p?.archived === true)),
+  "otterDrive:shared": () => validated(() => drive.sharedWithMe()),
+  "otterDrive:search": (p) => validated(() => drive.search(text(p?.query, 200) ?? "")),
+  "otterDrive:artifact": (p) => validated(() => drive.getArtifact(id(p), folder(p))),
+  "otterDrive:versions": (p) => validated(() => drive.versions(id(p), folder(p))),
+  "otterDrive:preview": (p) => validated(() => drive.preview(id(p), folder(p), versionOf(p))),
+  "otterDrive:stream": (p) => validated(() => drive.stream(id(p), folder(p), versionOf(p))),
   "otterDrive:prefetch": (params) =>
     Effect.gen(function* () {
       const value = yield* evaluate(() => folder(params));
-      if (value) yield* background("Drive.prefetch", prefetchFolder(value));
+      if (value) yield* background("Drive.prefetch", drive.prefetch(value));
     }),
   "otterDrive:rename": (p) =>
-    attempt(() => {
+    validated(() => {
       const title = text(p?.title, 200);
       if (!title) throw new Error("Give it a title.");
       return drive.rename(id(p), folder(p), title);
     }),
   "otterDrive:setArchived": (p) =>
-    attempt(() => drive.setArchived(id(p), folder(p), p?.archived === true)),
-  "otterDrive:thumbnail": (p) => attempt(() => drive.thumbnail(id(p), folder(p))),
+    validated(() => drive.setArchived(id(p), folder(p), p?.archived === true)),
+  "otterDrive:thumbnail": (p) => validated(() => drive.thumbnail(id(p), folder(p))),
   "otterDrive:download": (p, origin) =>
-    attempt(() =>
+    validated(() =>
       drive.download(id(p), folder(p), versionOf(p), interactionsFor(origin).userFiles),
     ),
   "otterDrive:uploadVersion": (p, origin) =>
     validated(() => drive.uploadNewVersion(id(p), folder(p), interactionsFor(origin).userFiles)),
   "otterDrive:move": (p) =>
-    attempt(() => {
+    validated(() => {
       const to = text(p?.destination, 200);
       if (!to) throw new Error("Choose a folder.");
       return drive.move(id(p), folder(p), to);
     }),
-  "otterDrive:deletePermanently": (p) => attempt(() => drive.deletePermanently(id(p), folder(p))),
-  "otterDrive:createFolder": (p) => attempt(() => drive.createFolder(needFolder(p), name(p))),
+  "otterDrive:deletePermanently": (p) => validated(() => drive.deletePermanently(id(p), folder(p))),
+  "otterDrive:createFolder": (p) => validated(() => drive.createFolder(needFolder(p), name(p))),
   "otterDrive:updateFolder": (p) =>
-    attempt(() => {
+    validated(() => {
       const parentId = p?.parentId === undefined ? undefined : text(p.parentId, 200);
       return drive.updateFolder(needFolder(p), {
         ...(p?.name === undefined ? {} : { name: name(p) }),
         ...(parentId ? { parentId } : {}),
       });
     }),
-  "otterDrive:deleteFolder": (p) => attempt(() => drive.deleteFolder(needFolder(p))),
-  "otterDrive:sharing": (p) => attempt(() => drive.sharing(target(p))),
+  "otterDrive:deleteFolder": (p) => validated(() => drive.deleteFolder(needFolder(p))),
+  "otterDrive:sharing": (p) => validated(() => drive.sharing(target(p))),
   "otterDrive:sharePeople": (p) =>
-    attempt(() => {
+    validated(() => {
       const emails = Array.isArray(p?.emails)
         ? p.emails.filter((e): e is string => typeof e === "string" && e.length <= 254)
         : [];
@@ -163,32 +161,32 @@ const operations = {
       });
     }),
   "otterDrive:setShareRole": (p) =>
-    attempt(() => {
+    validated(() => {
       const entry = text(p?.entryId, 200);
       if (!entry) throw new Error("Invalid Otter Drive sharing request.");
       return drive.setShareRole(target(p), entry, role(p?.role));
     }),
-  "otterDrive:setShareLink": (p) => attempt(() => drive.setShareLink(target(p), role(p?.role))),
-  "otterDrive:people": (p) => attempt(() => drive.suggestPeople(text(p?.query, 200) ?? "")),
-  "otterDrive:me": () => attempt(() => drive.me()),
+  "otterDrive:setShareLink": (p) => validated(() => drive.setShareLink(target(p), role(p?.role))),
+  "otterDrive:people": (p) => validated(() => drive.suggestPeople(text(p?.query, 200) ?? "")),
+  "otterDrive:me": () => validated(() => drive.me()),
   "otterDrive:resolveLink": (p) =>
-    attempt(() => {
+    validated(() => {
       const href = text(p?.href, 2_000);
-      return href ? drive.resolveLink(href) : Promise.resolve(null);
+      return href ? drive.resolveLink(href) : Effect.succeed(null);
     }),
-  "otterDrive:createDrive": (p) => attempt(() => drive.createDrive(name(p))),
-  "otterDrive:renameDrive": (p) => attempt(() => drive.renameDrive(driveId(p), name(p))),
-  "otterDrive:deleteDrive": (p) => attempt(() => drive.deleteDrive(driveId(p))),
-  "otterDrive:driveMembers": (p) => attempt(() => drive.driveMembers(driveId(p))),
+  "otterDrive:createDrive": (p) => validated(() => drive.createDrive(name(p))),
+  "otterDrive:renameDrive": (p) => validated(() => drive.renameDrive(driveId(p), name(p))),
+  "otterDrive:deleteDrive": (p) => validated(() => drive.deleteDrive(driveId(p))),
+  "otterDrive:driveMembers": (p) => validated(() => drive.driveMembers(driveId(p))),
   "otterDrive:transferDrive": (p) =>
-    attempt(() => {
+    validated(() => {
       const userId = text(p?.userId, 200);
       if (!userId) throw new Error("Choose a member.");
       return drive.transferDrive(driveId(p), userId);
     }),
-  "otterDrive:storage": (p) => attempt(() => drive.storage(driveId(p))),
+  "otterDrive:storage": (p) => validated(() => drive.storage(driveId(p))),
   "otterDrive:changeStorage": (p) =>
-    attempt(() => {
+    validated(() => {
       const id = driveId(p);
       switch (p?.action) {
         case "connect":
@@ -211,10 +209,10 @@ const operations = {
           throw new Error("Invalid storage change.");
       }
     }),
-  "otterDrive:apiKeys": () => attempt(() => drive.apiKeys()),
-  "otterDrive:createApiKey": (p) => attempt(() => drive.createApiKey(name(p))),
+  "otterDrive:apiKeys": () => validated(() => drive.apiKeys()),
+  "otterDrive:createApiKey": (p) => validated(() => drive.createApiKey(name(p))),
   "otterDrive:revokeApiKey": (p) =>
-    attempt(() => {
+    validated(() => {
       const keyId = text(p?.keyId, 200);
       if (!keyId) throw new Error("Invalid key.");
       return drive.revokeApiKey(keyId);
@@ -256,7 +254,7 @@ const operations = {
       );
     }),
   "otterDrive:promoteVersion": (p) =>
-    attempt(() => {
+    validated(() => {
       const number = versionOf(p);
       if (!number) throw new Error("Choose a version.");
       return drive.promoteVersion(id(p), folder(p), number);
@@ -291,7 +289,7 @@ export default {
     Effect.gen(function* () {
       const run = yield* FiberSet.makeRuntime();
       yield* subscribe(() =>
-        onOtterAccountChange(() => run(supervised("Drive.account", attempt(drive.accountChanged)))),
+        onOtterAccountChange(() => run(supervised("Drive.account", drive.accountChanged))),
       );
     }),
   start: Effect.gen(function* () {

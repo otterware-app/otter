@@ -1,10 +1,12 @@
-import { getOtterUser, platform, utf8Decode } from "@otter/core/extension-kit";
-import { DEFAULT_API_URL, type ApiSuccess, type ArtifactVersion } from "@otter/contracts/drive";
-import type { DriveFolder, DrivePreview } from "../shared/operations.ts";
+import * as Effect from "effect/Effect";
+import { attempt, getOtterUser, platform, utf8Decode } from "@otter/core/extension-kit";
+import { DEFAULT_API_URL } from "@otter/contracts/drive";
+import type { DrivePreview } from "../shared/operations.ts";
+import * as answers from "./answers.ts";
 import * as local from "./local.ts";
 import { documentAccess } from "./access.ts";
 
-import { request, call } from "./transport.ts";
+import { ask, download } from "./transport.ts";
 import { API, readHidden, type Session } from "./account.ts";
 import { ref } from "./documents.ts";
 import { refusal } from "./folders.ts";
@@ -43,55 +45,53 @@ export function documentKind(contentType: string, entryPath: string): DrivePrevi
 }
 
 type OpenDocument = { auth: Session; folder: string | undefined; id: string };
-type VersionFile = Pick<ArtifactVersion, "number" | "entryPath" | "byteSize">;
-type DrivePage = {
-  url: string;
-  expiresAt?: string;
-  contentType: string;
-  version: VersionFile;
-};
+type VersionFile = Pick<answers.ArtifactVersion, "number" | "entryPath" | "byteSize">;
 
-export async function preview(
+export const preview = Effect.fnUntraced(function* (
   id: string,
   folderId?: string,
   versionNumber?: number,
-): Promise<DrivePreview> {
-  const shownBefore = await keptWithoutAsking(id, folderId, versionNumber);
+) {
+  const shownBefore = yield* keptWithoutAsking(id, folderId, versionNumber);
   if (shownBefore) return shownBefore;
-  const { auth, folder, raw } = await documentAccess(id, folderId);
+  const { auth, folder, raw } = yield* documentAccess(id, folderId);
   const document = { auth, folder, id };
   const current = raw.currentVersion;
   const number = versionNumber ?? current?.number;
-  const keptBefore = number ? await kept(keptVersion(document, number)) : null;
+  const keptBefore = number ? yield* kept(keptVersion(document, number)) : null;
   if (keptBefore) return keptBefore;
 
   const known = current && current.number === number ? current : null;
-  return openFromDrive(document, known, versionNumber);
-}
+  return yield* openFromDrive(document, known, versionNumber);
+});
 
-async function openFromDrive(
+const openFromDrive = Effect.fnUntraced(function* (
   document: OpenDocument,
   known: VersionFile | null,
   versionNumber: number | undefined,
-): Promise<DrivePreview> {
-  if (known && readsContent(known)) return draw(document, known, "");
+) {
+  if (known && readsContent(known)) return yield* draw(document, known, "");
   const keepsKnown = known !== null && keepsVersion(known, "");
-  const keptKnown = keepsKnown ? await keep(document, known) : null;
+  const keptKnown = keepsKnown ? yield* keep(document, known) : null;
   if (keptKnown) return keptKnown;
 
-  const page = await drivePage(document, known, versionNumber);
+  const page = yield* drivePage(document, known, versionNumber);
   const keptPage =
     !keepsKnown && keepsVersion(page.version, page.contentType)
-      ? await keep(document, page.version)
+      ? yield* keep(document, page.version)
       : null;
-  return keptPage ?? drawnByDrive(page) ?? draw(document, page.version, page.contentType);
-}
+  return keptPage ?? drawnByDrive(page) ?? (yield* draw(document, page.version, page.contentType));
+});
 
-async function keptWithoutAsking(id: string, folder?: string, version?: number) {
+const keptWithoutAsking = Effect.fnUntraced(function* (
+  id: string,
+  folder?: string,
+  version?: number,
+) {
   const user = getOtterUser()?.id;
-  if (!version || !user || (await refusedHere(user, folder))) return null;
-  return kept({ user, folder, id, version });
-}
+  if (!version || !user || (yield* refusedHere(user, folder))) return null;
+  return yield* kept({ user, folder, id, version });
+});
 
 const keptVersion = ({ auth, folder, id }: OpenDocument, version: number): local.Kept => ({
   user: auth.user,
@@ -109,7 +109,7 @@ function readsContent({ entryPath, byteSize }: VersionFile) {
 const keepsVersion = ({ entryPath, byteSize }: VersionFile, contentType: string) =>
   keeps(documentKind(contentType, entryPath), entryPath, contentType, byteSize);
 
-function drawnByDrive({ url, expiresAt, contentType, version }: DrivePage): DrivePreview | null {
+function drawnByDrive({ url, expiresAt, contentType, version }: answers.Page): DrivePreview | null {
   const kind = documentKind(contentType, version.entryPath);
   const until = expiresAt ? { expiresAt } : {};
   if (kind === "video" || kind === "image" || kind === "frame") return { kind, url, ...until };
@@ -118,52 +118,50 @@ function drawnByDrive({ url, expiresAt, contentType, version }: DrivePage): Driv
   return null;
 }
 
-async function drivePage(
+function drivePage(
   document: OpenDocument,
   known: VersionFile | null,
   versionNumber: number | undefined,
 ) {
-  return (known && listedPage(document, known)) ?? askForPage(document, versionNumber);
+  const listed = known && listedPage(document, known);
+  return listed ? Effect.succeed(listed) : askForPage(document, versionNumber);
 }
 
-function listedPage({ auth, id }: OpenDocument, version: VersionFile): DrivePage | null {
+function listedPage({ auth, id }: OpenDocument, version: VersionFile): answers.Page | null {
   const link = auth.cache.links.get(id);
   if (link?.version !== version.number) return null;
   const lastsAMinute = Date.parse(link.expiresAt) > Date.now() + 60_000;
   return lastsAMinute ? { ...link, version } : null;
 }
 
-async function askForPage({ auth, folder, id }: OpenDocument, version?: number) {
-  const { data } = await request<ApiSuccess<DrivePage>>(
-    `${API}/artifacts/${ref(id)}/preview${version ? `?version=${version}` : ""}`,
-    {},
-    auth,
-    folder,
+const askForPage = ({ auth, folder, id }: OpenDocument, version?: number) =>
+  Effect.map(
+    ask(
+      answers.page,
+      `${API}/artifacts/${ref(id)}/preview${version ? `?version=${version}` : ""}`,
+      { auth, folder },
+    ),
+    ({ data }) => data,
   );
-  return data;
-}
 
 const contentOf = ({ auth, folder, id }: OpenDocument, { number, entryPath }: VersionFile) =>
-  call(
+  download(
     `${API}/artifacts/${ref(id)}/content?${new URLSearchParams({ path: entryPath, version: String(number) })}`,
-    { headers: { accept: "*/*" } },
-    auth,
-    folder,
+    "*/*",
+    { auth, folder },
   );
 
-async function draw(
+const draw = Effect.fnUntraced(function* (
   document: OpenDocument,
   version: VersionFile,
   listedType: string,
-): Promise<DrivePreview> {
+) {
   const since = local.keeping();
-  const response = await contentOf(document, version);
-  const contentType = listedType || (response.headers.get("content-type") ?? "");
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  const shown = await drawContent(bytes, contentType, version.entryPath);
-  local.saveDocument(keptVersion(document, version.number), shown, since);
+  const { type, bytes } = yield* contentOf(document, version);
+  const shown = yield* attempt(() => drawContent(bytes, listedType || type, version.entryPath));
+  yield* local.saveDocument(keptVersion(document, version.number), shown, since);
   return shown;
-}
+});
 
 async function drawContent(
   bytes: Uint8Array,
@@ -185,11 +183,11 @@ async function drawContent(
  * Whether the folder's drive (Shared with me, with none) is off, by what this device last saw:
  * a folder it hasn't seen is left to Drive.
  */
-async function refusedHere(user: string, folderId: string | undefined): Promise<boolean> {
-  const list = (await local.savedList<DriveFolder[]>(user, "folders"))?.data ?? [];
+const refusedHere = Effect.fnUntraced(function* (user: string, folderId: string | undefined) {
+  const list = (yield* local.savedList(answers.keptFolders, user, "folders"))?.data ?? [];
   if (folderId && !list.some((f) => f.id === folderId)) return true;
-  return refusal(list, { hidden: await readHidden() }, folderId) !== null;
-}
+  return refusal(list, { hidden: yield* readHidden }, folderId) !== null;
+});
 
 const MAX_KEPT = 50 * 1024 * 1024;
 
@@ -211,33 +209,37 @@ export const keeps = (
   byteSize <= MAX_KEPT &&
   (kind === "image" || (kind === "frame" && isPdf(entryPath, contentType)));
 
-export async function kept(version: local.Kept): Promise<DrivePreview | null> {
-  const shown = await local.savedDocument<DrivePreview>(version);
+export const kept = Effect.fnUntraced(function* (version: local.Kept) {
+  const shown = yield* local.savedDocument(version);
   if (shown) return shown;
   const uri = platform().files.uri;
-  const file = uri ? await local.keptFile(version) : null;
-  return file && uri ? { kind: file.endsWith(".pdf") ? "frame" : "image", url: uri(file) } : null;
-}
+  const file = uri ? yield* local.keptFile(version) : null;
+  return file && uri ? fileAt(uri(file), file.endsWith(".pdf")) : null;
+});
+
+const fileAt = (url: string, pdf: boolean): DrivePreview => ({
+  kind: pdf ? "frame" : "image",
+  url,
+});
 
 /**
  * Keeps the version's file and gives where it is, or null when it isn't what it said: a "PDF"
  * that isn't one stays on Drive's host, as the app's web view would read any file it's given.
  */
-async function keep(document: OpenDocument, version: VersionFile): Promise<DrivePreview | null> {
+const keep = Effect.fnUntraced(function* (document: OpenDocument, version: VersionFile) {
   const { entryPath } = version;
   const since = local.keeping();
-  const response = await contentOf(document, version);
-  const pdf = isPdf(entryPath, response.headers.get("content-type") ?? "");
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const { type, bytes } = yield* contentOf(document, version);
+  const pdf = isPdf(entryPath, type);
   if (pdf && utf8Decode(bytes.subarray(0, 5)) !== "%PDF-") return null;
-  const path = await local.keepFile(
+  const path = yield* local.keepFile(
     keptVersion(document, version.number),
     pdf ? "pdf" : imageExtension(entryPath),
     bytes,
     since,
   );
-  return { kind: pdf ? "frame" : "image", url: platform().files.uri!(path) };
-}
+  return fileAt(platform().files.uri!(path), pdf);
+});
 
 function imageExtension(entryPath: string) {
   const extension = extensionOf(entryPath);
@@ -249,23 +251,24 @@ function imageExtension(entryPath: string) {
  * time, with your Drive session to send. Only the iPhone asks; the desktop's and the web's pages
  * play Drive's link (`preview`) and never hold the session.
  */
-export async function stream(
+export const stream = Effect.fnUntraced(function* (
   id: string,
   folderId?: string,
   versionNumber?: number,
-): Promise<{ url: string; headers: Record<string, string> }> {
-  if (platform().kind !== "mobile") throw new Error("Only the iPhone app plays videos itself.");
-  const { auth, folder, raw } = await documentAccess(id, folderId);
+) {
+  if (platform().kind !== "mobile")
+    return yield* Effect.fail(new Error("Only the iPhone app plays videos itself."));
+  const { auth, folder, raw } = yield* documentAccess(id, folderId);
   const number = versionNumber ?? raw.currentVersion?.number;
-  if (!number) throw new Error("This document has no version yet.");
+  if (!number) return yield* Effect.fail(new Error("This document has no version yet."));
   return {
     url: `${DEFAULT_API_URL}${API}/artifacts/${ref(id)}/content?version=${number}`,
     headers: {
       authorization: `Bearer ${auth.token}`,
       ...(folder ? { "x-otterdrive-folder": folder } : {}),
-    },
+    } as Record<string, string>,
   };
-}
+});
 
 async function workbook(bytes: Uint8Array): Promise<DrivePreview> {
   const XLSX = await import("@e965/xlsx");

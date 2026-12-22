@@ -5,8 +5,11 @@ import { drainWrites, setPlatform, writesUnderway } from "@otter/core/testing";
 import { utf8Encode } from "@otter/core/extension-kit";
 
 import * as drive from "./drive.ts";
+import { keptArtifacts } from "./answers.ts";
 import * as local from "./local.ts";
 import { call } from "./transport.ts";
+
+const run = Effect.runPromise;
 
 // Drive is the Otter account's: its session comes from the relay for the account signed in.
 let user: string | null = null;
@@ -208,20 +211,20 @@ beforeEach(() => {
   });
 });
 afterEach(async () => {
-  await Effect.runPromise(drainWrites);
+  await run(drainWrites);
   vi.unstubAllGlobals();
 });
 
 describe("what this device keeps", () => {
   it("opens a listed document with one request, and again with none", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     asked = [];
     const shown = { kind: "markdown", text: "# Hello", truncated: false };
-    expect(await drive.preview("a1", "f1")).toEqual(shown);
+    expect(await run(drive.preview("a1", "f1"))).toEqual(shown);
     expect(asked).toEqual(["/api/v1/artifacts/a1/content"]);
-    await Effect.runPromise(drainWrites);
+    await run(drainWrites);
     asked = [];
-    expect(await drive.preview("a1", "f1")).toEqual(shown);
+    expect(await run(drive.preview("a1", "f1"))).toEqual(shown);
     expect(asked).toEqual([]);
   });
 
@@ -235,28 +238,36 @@ describe("what this device keeps", () => {
       }
       return original(input, init);
     });
-    await expect(drive.folders()).rejects.toThrow("503");
-    await Promise.all([drive.folders(), drive.folders(), drive.getArtifact("a1", "f1")]);
+    await expect(run(drive.folders())).rejects.toThrow("503");
+    await Promise.all([
+      run(drive.folders()),
+      run(drive.folders()),
+      run(drive.getArtifact("a1", "f1")),
+    ]);
     expect(asked.filter((path) => path === "/api/v1/folders")).toHaveLength(1);
   });
 
   it("keeps thumbnail grants off disk and ignores old grants when reading a saved list", async () => {
     const thumbnailUrl = THUMBNAIL + "fresh";
     listing = [{ ...notes, thumbnailUrl }];
-    const live = await drive.artifacts("f1");
+    const live = await run(drive.artifacts("f1"));
     expect(live[0]?.thumbnailUrl).toBe(thumbnailUrl);
-    await Effect.runPromise(drainWrites);
+    await run(drainWrites);
     const key = "artifacts\nf1";
-    expect((await local.savedList(user!, key))?.data).toMatchObject([{ thumbnailUrl: null }]);
-    local.saveList(user!, key, [{ ...live[0], thumbnailUrl: THUMBNAIL + "old" }]);
-    await Effect.runPromise(drainWrites);
-    expect((await drive.saved("artifacts", "f1"))?.data).toMatchObject([{ thumbnailUrl: null }]);
+    expect((await run(local.savedList(keptArtifacts, user!, key)))?.data).toMatchObject([
+      { thumbnailUrl: null },
+    ]);
+    await run(local.saveList(user!, key, [{ ...live[0], thumbnailUrl: THUMBNAIL + "old" }]));
+    await run(drainWrites);
+    expect((await run(drive.saved("artifacts", "f1")))?.data).toMatchObject([
+      { thumbnailUrl: null },
+    ]);
     const raw = vi.fn(
       async (_url: string, _init: RequestInit) =>
         new Response("abc", { headers: { "content-type": "image/jpeg" } }),
     );
     vi.stubGlobal("fetch", raw);
-    expect(await drive.thumbnail("a1", "f1")).toBe("data:image/jpeg;base64,YWJj");
+    expect(await run(drive.thumbnail("a1", "f1"))).toBe("data:image/jpeg;base64,YWJj");
     expect(raw).toHaveBeenCalledExactlyOnceWith(
       thumbnailUrl,
       expect.objectContaining({ credentials: "omit" }),
@@ -271,11 +282,11 @@ describe("what this device keeps", () => {
     "drops a missing thumbnail (%i, %s) without renewing the account",
     async (status, code) => {
       listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "gone" }];
-      await drive.artifacts("f1");
+      await run(drive.artifacts("f1"));
       const raw = vi.fn(async () => Response.json({ error: { code } }, { status }));
       vi.stubGlobal("fetch", raw);
-      expect(await drive.thumbnail("a1", "f1")).toBeNull();
-      expect(await drive.thumbnail("a1", "f1")).toBeNull();
+      expect(await run(drive.thumbnail("a1", "f1"))).toBeNull();
+      expect(await run(drive.thumbnail("a1", "f1"))).toBeNull();
       expect(raw).toHaveBeenCalledOnce();
       expect(exchanged).toHaveLength(1);
     },
@@ -283,45 +294,47 @@ describe("what this device keeps", () => {
 
   it("reports invalid thumbnail signatures even though they also return 401", async () => {
     listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "invalid" }];
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     vi.stubGlobal("fetch", async () =>
       Response.json(
         { error: { code: "invalid_grant", message: "Invalid thumbnail grant." } },
         { status: 401 },
       ),
     );
-    await expect(drive.thumbnail("a1", "f1")).rejects.toThrow("Invalid thumbnail grant.");
+    await expect(run(drive.thumbnail("a1", "f1"))).rejects.toThrow("Invalid thumbnail grant.");
   });
 
   it("does not discard a newer listing when a previous thumbnail expires in flight", async () => {
     listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "old" }];
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     const original = globalThis.fetch;
     vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
       if (input === THUMBNAIL + "old") {
         listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "new" }];
-        await drive.artifacts("f1");
+        await run(drive.artifacts("f1"));
         return Response.json({ error: { code: "expired_grant" } }, { status: 401 });
       }
       if (input === THUMBNAIL + "new")
         return new Response("abc", { headers: { "content-type": "image/jpeg" } });
       return original(input, init);
     });
-    expect(await drive.thumbnail("a1", "f1")).toBeNull();
-    expect(await drive.thumbnail("a1", "f1")).toBe("data:image/jpeg;base64,YWJj");
+    expect(await run(drive.thumbnail("a1", "f1"))).toBeNull();
+    expect(await run(drive.thumbnail("a1", "f1"))).toBe("data:image/jpeg;base64,YWJj");
   });
 
   it("still reports an account refused while checking a thumbnail's document", async () => {
     vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
-    await expect(drive.thumbnail("a1", "f1")).rejects.toThrow("didn't accept your Otter account");
+    await expect(run(drive.thumbnail("a1", "f1"))).rejects.toThrow(
+      "didn't accept your Otter account",
+    );
   });
 
   it("cannot reuse a listing's thumbnail after the account changes", async () => {
     listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "first" }];
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     user = crypto.randomUUID();
-    await drive.accountChanged();
-    expect(await drive.thumbnail("a1", "f1")).toBeNull();
+    await run(drive.accountChanged);
+    expect(await run(drive.thumbnail("a1", "f1"))).toBeNull();
     expect(asked).not.toContain("/raw/thumbnail/first");
   });
 
@@ -335,14 +348,14 @@ describe("what this device keeps", () => {
       }
       return original(input, init);
     });
-    await expect(drive.artifacts("f1")).rejects.toThrow("repeated a page");
+    await expect(run(drive.artifacts("f1"))).rejects.toThrow("repeated a page");
     expect(pages).toBe(2);
   });
 
   it("releases the response reader after the last chunk", async () => {
     const response = Response.json({ data: [folder] });
     vi.stubGlobal("fetch", async () => response);
-    expect(await drive.folders()).toHaveLength(1);
+    expect(await run(drive.folders())).toHaveLength(1);
     expect(response.body?.locked).toBe(false);
   });
 
@@ -350,7 +363,7 @@ describe("what this device keeps", () => {
     const cancel = vi.fn();
     const source = new ReadableStream<Uint8Array>({ cancel });
     vi.stubGlobal("fetch", async () => new Response(source));
-    const response = await call("/api/v1/artifacts/a1/download");
+    const response = await run(call("/api/v1/artifacts/a1/download", {}));
     const reader = response.body!.getReader();
     const pending = reader.read();
     await reader.cancel("stopped");
@@ -364,11 +377,11 @@ describe("what this device keeps", () => {
     const reading = vi.fn();
     const source = new ReadableStream<Uint8Array>({ pull: reading, cancel });
     vi.stubGlobal("fetch", async () => new Response(source));
-    const opening = drive.folders();
+    const opening = run(drive.folders());
     const rejected = expect(opening).rejects.toThrow("Sign in to Otter");
     await vi.waitFor(() => expect(reading).toHaveBeenCalled());
     user = null;
-    await drive.accountChanged();
+    await run(drive.accountChanged);
     await rejected;
     expect(cancel).toHaveBeenCalledOnce();
     expect(source.locked).toBe(false);
@@ -387,7 +400,7 @@ describe("what this device keeps", () => {
         return original(url, init);
       });
       vi.stubGlobal("fetch", fetch);
-      const folders = drive.folders();
+      const folders = run(drive.folders());
       await vi.advanceTimersByTimeAsync(0);
       expect(first?.aborted).toBe(false);
       setActive(false);
@@ -406,9 +419,9 @@ describe("what this device keeps", () => {
   it("waits to list documents when the phone left just after loading folders", async () => {
     vi.useFakeTimers();
     try {
-      await drive.folders();
+      await run(drive.folders());
       setActive(false);
-      const documents = drive.artifacts("f1");
+      const documents = run(drive.artifacts("f1"));
       await vi.advanceTimersByTimeAsync(60_001);
       expect(asked).toEqual(["/api/v1/folders"]);
       setActive(true);
@@ -425,11 +438,11 @@ describe("what this device keeps", () => {
     try {
       const fetch = vi.fn(globalThis.fetch).mockImplementationOnce(() => new Promise(() => {}));
       vi.stubGlobal("fetch", fetch);
-      const rejected = expect(drive.folders()).rejects.toThrow("stopped answering");
+      const rejected = expect(run(drive.folders())).rejects.toThrow("stopped answering");
       await vi.advanceTimersByTimeAsync(60_001);
       await rejected;
       expect(fetch).toHaveBeenCalledOnce();
-      expect(await drive.folders()).toEqual([folder]);
+      expect(await run(drive.folders())).toEqual([folder]);
       expect(presence.size).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -438,11 +451,11 @@ describe("what this device keeps", () => {
 
   it("releases a paused listing on sign-out without fetching for the next account", async () => {
     setActive(false);
-    const folders = drive.folders();
+    const folders = run(drive.folders());
     const rejected = expect(folders).rejects.toThrow("Sign in to Otter");
     await vi.waitFor(() => expect(presence.size).toBe(1));
     user = null;
-    await drive.accountChanged();
+    await run(drive.accountChanged);
     await rejected;
     expect(presence.size).toBe(0);
     setActive(true);
@@ -455,7 +468,7 @@ describe("what this device keeps", () => {
       const cancel = vi.fn();
       const source = new ReadableStream<Uint8Array>({ cancel });
       vi.stubGlobal("fetch", async () => new Response(source));
-      const waiting = drive.folders();
+      const waiting = run(drive.folders());
       const rejected = expect(waiting).rejects.toThrow("stopped answering");
       await vi.advanceTimersByTimeAsync(60_001);
       await rejected;
@@ -467,27 +480,27 @@ describe("what this device keeps", () => {
   });
 
   it("keeps the lists, and leaves out a drive turned off", async () => {
-    await drive.artifacts("f1");
-    await Effect.runPromise(drainWrites);
-    expect((await drive.saved("artifacts", "f1"))?.data).toMatchObject([{ id: "a1" }]);
-    expect((await drive.saved("folders"))?.data).toMatchObject([{ id: "f1" }]);
-    await drive.setDriveHidden("f1", true);
-    expect(await drive.saved("artifacts", "f1")).toBeNull();
-    expect((await drive.saved("folders"))?.data).toEqual([]);
+    await run(drive.artifacts("f1"));
+    await run(drainWrites);
+    expect((await run(drive.saved("artifacts", "f1")))?.data).toMatchObject([{ id: "a1" }]);
+    expect((await run(drive.saved("folders")))?.data).toMatchObject([{ id: "f1" }]);
+    await run(drive.setDriveHidden("f1", true));
+    expect(await run(drive.saved("artifacts", "f1"))).toBeNull();
+    expect((await run(drive.saved("folders")))?.data).toEqual([]);
   });
 
   it("asks the relay for Drive's session once, and again when Drive turns it away", async () => {
-    await Promise.all([drive.artifacts("f1"), drive.folders()]);
+    await Promise.all([run(drive.artifacts("f1")), run(drive.folders())]);
     expect(exchanged).toEqual(["POST /v1/drive/session"]);
     tokens.clear();
-    expect(await drive.artifacts("f1")).toMatchObject([{ id: "a1" }]);
+    expect(await run(drive.artifacts("f1"))).toMatchObject([{ id: "a1" }]);
     expect(exchanged).toHaveLength(2);
   });
 
   it("keeps no Drive session for an account signed out of while it was asked for", async () => {
     let answer = () => {};
     relayAnswers = new Promise((resolve) => (answer = resolve));
-    const asking = drive.folders();
+    const asking = run(drive.folders());
     user = crypto.randomUUID();
     answer();
     relayAnswers = null;
@@ -499,31 +512,31 @@ describe("what this device keeps", () => {
     let release!: () => void;
     writesHeld = new Promise((resolve) => (release = resolve));
     try {
-      expect(await drive.artifacts("f1")).toMatchObject([{ id: "a1" }]);
+      expect(await run(drive.artifacts("f1"))).toMatchObject([{ id: "a1" }]);
       expect(files.size).toBe(0);
       expect(writesUnderway()).toBe(true);
     } finally {
       release();
       writesHeld = undefined;
     }
-    await Effect.runPromise(drainWrites);
+    await run(drainWrites);
     expect(writesUnderway()).toBe(false);
     secrets.delete("otter-drive");
     exchanged = [];
     asked = [];
-    expect((await drive.saved("artifacts", "f1"))?.data).toMatchObject([{ id: "a1" }]);
+    expect((await run(drive.saved("artifacts", "f1")))?.data).toMatchObject([{ id: "a1" }]);
     expect([...exchanged, ...asked]).toEqual([]);
   });
 
   it("forgets it all on signing out of Otter", async () => {
-    await drive.artifacts("f1");
-    await drive.preview("a1", "f1");
-    await Effect.runPromise(drainWrites);
+    await run(drive.artifacts("f1"));
+    await run(drive.preview("a1", "f1"));
+    await run(drainWrites);
     user = null;
-    await drive.accountChanged();
+    await run(drive.accountChanged);
     expect(files.size).toBe(0);
     expect(secrets.has("otter-drive")).toBe(false);
-    expect(await drive.driveStatus()).toMatchObject({ connected: false });
+    expect(await run(drive.driveStatus())).toMatchObject({ connected: false });
   });
 });
 
@@ -533,32 +546,32 @@ describe("opening a document in place", () => {
   });
 
   it("keeps a PDF whole, and opens it again with nothing asked of Drive or the relay", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     asked = [];
-    const shown = await drive.preview("a2", "f1", 3);
+    const shown = await run(drive.preview("a2", "f1", 3));
     expect(shown).toMatchObject({ kind: "frame" });
     expect("url" in shown && shown.url).toMatch(/^file:\/\/\/app\/otter-drive\/files\/\w+\.pdf$/);
     expect(asked).toEqual(["/api/v1/artifacts/a2/content"]);
     secrets.delete("otter-drive");
     exchanged = [];
     asked = [];
-    expect(await drive.preview("a2", "f1", 3)).toEqual(shown);
+    expect(await run(drive.preview("a2", "f1", 3))).toEqual(shown);
     expect([...exchanged, ...asked]).toEqual([]);
   });
 
   it("opens a listed page by the link the list came with, while it has a minute left", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     asked = [];
-    expect(await drive.preview("a3", "f1", 3)).toEqual({
+    expect(await run(drive.preview("a3", "f1", 3))).toEqual({
       kind: "frame",
       url: LINK,
       expiresAt: page.preview!.expiresAt,
     });
     expect(asked).toEqual([]);
     page.preview!.expiresAt = new Date(Date.now() + 30_000).toISOString();
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     asked = [];
-    expect(await drive.preview("a3", "f1", 3)).toMatchObject({
+    expect(await run(drive.preview("a3", "f1", 3))).toMatchObject({
       kind: "frame",
       url: `${LINK}-asked`,
     });
@@ -566,8 +579,8 @@ describe("opening a document in place", () => {
   });
 
   it("hands the iPhone's player the video's file and the session to stream it with", async () => {
-    await drive.artifacts("f1");
-    const source = await drive.stream("a4", "f1");
+    await run(drive.artifacts("f1"));
+    const source = await run(drive.stream("a4", "f1"));
     expect(source.url).toBe("https://drive.otterware.app/api/v1/artifacts/a4/content?version=3");
     expect(source.headers["x-otterdrive-folder"]).toBe("f1");
     expect(tokens.has(source.headers.authorization!.slice(7))).toBe(true);
@@ -576,7 +589,7 @@ describe("opening a document in place", () => {
   it("looks a document up and lists the folders at once", async () => {
     foldersWanted = new Promise((resolve) => (foldersAsked = resolve));
     try {
-      expect(await drive.getArtifact("a1", "f1")).toMatchObject({ id: "a1" });
+      expect(await run(drive.getArtifact("a1", "f1"))).toMatchObject({ id: "a1" });
     } finally {
       foldersWanted = Promise.resolve();
       foldersAsked = () => {};
@@ -584,22 +597,22 @@ describe("opening a document in place", () => {
   });
 
   it("shows nothing kept from a drive turned off, or for another account", async () => {
-    await drive.artifacts("f1");
-    await drive.preview("a2", "f1", 3);
-    await drive.setDriveHidden("f1", true);
-    await expect(drive.preview("a2", "f1", 3)).rejects.toThrow("turned off");
-    await drive.setDriveHidden("f1", false);
+    await run(drive.artifacts("f1"));
+    await run(drive.preview("a2", "f1", 3));
+    await run(drive.setDriveHidden("f1", true));
+    await expect(run(drive.preview("a2", "f1", 3))).rejects.toThrow("turned off");
+    await run(drive.setDriveHidden("f1", false));
     user = crypto.randomUUID();
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     asked = [];
-    await drive.preview("a2", "f1", 3);
+    await run(drive.preview("a2", "f1", 3));
     expect(asked).toEqual(["/api/v1/artifacts/a2/content"]);
   });
 
   it("keeps nothing a download finished after signing out", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     const { answer, held } = holdContent();
-    const opening = drive.preview("a2", "f1", 3);
+    const opening = run(drive.preview("a2", "f1", 3));
     await held;
     user = null;
     answer();
@@ -609,52 +622,52 @@ describe("opening a document in place", () => {
   });
 
   it("leaves a PDF that isn't one on Drive's host", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     asked = [];
-    expect(await drive.preview("a5", "f1", 3)).toMatchObject({ kind: "frame", url: LINK });
+    expect(await run(drive.preview("a5", "f1", 3))).toMatchObject({ kind: "frame", url: LINK });
     expect(asked).toEqual(["/api/v1/artifacts/a5/content", "/api/v1/artifacts/a5/preview"]);
     expect([...files.keys()].filter((path) => path.startsWith("otter-drive/files/"))).toEqual([]);
   });
 
   it("leaves a workbook too big to read on Drive's host", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     asked = [];
-    expect(await drive.preview("a6", "f1")).toEqual({ kind: "frame", url: LINK });
+    expect(await run(drive.preview("a6", "f1"))).toEqual({ kind: "frame", url: LINK });
     expect(asked).toEqual(["/api/v1/artifacts/a6/preview"]);
   });
 
   it("asks Drive what an earlier version is before it reads it, and keeps it under its own number", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     asked = [];
     const shown = { kind: "table", delimiter: "\t", text: "a\tb", truncated: false };
-    expect(await drive.preview("a7", "f1", 2)).toEqual(shown);
+    expect(await run(drive.preview("a7", "f1", 2))).toEqual(shown);
     expect(asked).toEqual(["/api/v1/artifacts/a7/preview", "/api/v1/artifacts/a7/content"]);
     asked = [];
-    expect(await drive.preview("a7", "f1", 2)).toEqual(shown);
+    expect(await run(drive.preview("a7", "f1", 2))).toEqual(shown);
     expect(asked).toEqual([]);
   });
 
   it("asks Drive for a kept copy whose folder this device no longer has", async () => {
-    await drive.artifacts("f1");
-    await drive.preview("a2", "f1", 3);
-    local.saveList(user!, "folders", []);
-    await Effect.runPromise(drainWrites);
+    await run(drive.artifacts("f1"));
+    await run(drive.preview("a2", "f1", 3));
+    await run(local.saveList(user!, "folders", []));
+    await run(drainWrites);
     secrets.delete("otter-drive");
     exchanged = [];
-    expect(await drive.preview("a2", "f1", 3)).toMatchObject({ kind: "frame" });
+    expect(await run(drive.preview("a2", "f1", 3))).toMatchObject({ kind: "frame" });
     expect(exchanged).toEqual(["POST /v1/drive/session"]);
   });
 
   it("keeps no text a download finished after signing out", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     const { answer, held } = holdContent();
-    const opening = drive.preview("a1", "f1", 3);
+    const opening = run(drive.preview("a1", "f1", 3));
     await held;
     user = null;
     answer();
     contentAnswers = null;
     await expect(opening).rejects.toThrow("Sign in to Otter");
-    await Effect.runPromise(drainWrites);
+    await run(drainWrites);
     expect([...files.keys()].filter((path) => path.startsWith("otter-drive/documents/"))).toEqual(
       [],
     );
@@ -662,12 +675,12 @@ describe("opening a document in place", () => {
 
   it("looks a document up again after a minute, and still opens it by its list's link", async () => {
     page.preview!.expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     const later = Date.now() + 2 * 60_000;
     vi.spyOn(Date, "now").mockReturnValue(later);
     try {
       asked = [];
-      expect(await drive.preview("a3", "f1", 3)).toMatchObject({ kind: "frame", url: LINK });
+      expect(await run(drive.preview("a3", "f1", 3))).toMatchObject({ kind: "frame", url: LINK });
       expect(asked).toEqual(["/api/v1/artifacts/a3", "/api/v1/folders"]);
     } finally {
       vi.restoreAllMocks();
@@ -675,13 +688,13 @@ describe("opening a document in place", () => {
   });
 
   it("keeps nothing a download finished after signing out and back in", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     const { answer, held } = holdContent();
-    const rejected = expect(drive.preview("a2", "f1", 3)).rejects.toThrow("Sign in to Otter");
+    const rejected = expect(run(drive.preview("a2", "f1", 3))).rejects.toThrow("Sign in to Otter");
     await held;
     const signedIn = user;
     user = null;
-    await drive.accountChanged();
+    await run(drive.accountChanged);
     user = signedIn;
     answer();
     contentAnswers = null;
@@ -690,31 +703,31 @@ describe("opening a document in place", () => {
   });
 
   it("leaves the copy a later download kept when an earlier one finishes", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     const { answer, held } = holdContent();
-    const earlier = expect(drive.preview("a2", "f1", 3)).rejects.toThrow("Sign in to Otter");
+    const earlier = expect(run(drive.preview("a2", "f1", 3))).rejects.toThrow("Sign in to Otter");
     await held;
     const signedIn = user;
     user = null;
-    await drive.accountChanged();
+    await run(drive.accountChanged);
     user = signedIn;
     contentAnswers = null;
-    const later = await drive.preview("a2", "f1", 3);
+    const later = await run(drive.preview("a2", "f1", 3));
     answer();
     await earlier;
     expect([...files.keys()].filter((path) => path.startsWith("otter-drive/files/"))).toHaveLength(
       1,
     );
-    expect(await drive.preview("a2", "f1", 3)).toEqual(later);
+    expect(await run(drive.preview("a2", "f1", 3))).toEqual(later);
   });
 });
 
 describe("keeping up with Drive", () => {
   it("keeps a folder's newest small documents ahead, but not its pages or videos", async () => {
     listing = [notes, report, page, clip];
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     // At once, as the iPhone asks when the list comes in: before its copy on disk is written.
-    await drive.prefetch("f1");
+    await run(drive.prefetch("f1"));
     const kept = [...files.keys()].filter(
       (path) => path.startsWith("otter-drive/files/") || path.startsWith("otter-drive/documents/"),
     );
@@ -723,18 +736,82 @@ describe("keeping up with Drive", () => {
     expect(asked).not.toContain("/api/v1/artifacts/a3/preview");
     expect(asked).not.toContain("/api/v1/artifacts/a4/content");
     asked = [];
-    expect(await drive.preview("a1", "f1", 3)).toMatchObject({ kind: "markdown" });
-    expect(await drive.preview("a2", "f1", 3)).toMatchObject({ kind: "frame" });
+    expect(await run(drive.preview("a1", "f1", 3))).toMatchObject({ kind: "markdown" });
+    expect(await run(drive.preview("a2", "f1", 3))).toMatchObject({ kind: "frame" });
     expect(asked).toEqual([]);
   });
 
   it("tells the screens when Drive changed elsewhere, and looks documents up again", async () => {
-    await drive.artifacts("f1");
+    await run(drive.artifacts("f1"));
     broadcasts.length = 0;
     drive.changedElsewhere();
     expect(broadcasts).toEqual(["otterDrive:changed"]);
     asked = [];
-    await drive.getArtifact("a1", "f1");
+    await run(drive.getArtifact("a1", "f1"));
     expect(asked).toContain("/api/v1/artifacts/a1");
+  });
+});
+
+describe("reading what Drive answers", () => {
+  const answering = (path: string, answer: () => Response) => {
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+      new URL(input).pathname === path ? answer() : original(input, init),
+    );
+  };
+
+  it("takes fields it doesn't know, and leaves them out", async () => {
+    answering("/api/v1/folders", () => Response.json({ data: [{ ...folder, color: "red" }] }));
+    expect(await run(drive.folders())).toEqual([folder]);
+  });
+
+  it("refuses an answer missing what it needs, keeps nothing of it, and asks again", async () => {
+    let answer: unknown = { data: [{ id: "f1" }] };
+    answering("/api/v1/folders", () => Response.json(answer));
+    await expect(run(drive.folders())).rejects.toThrow("doesn't understand");
+    await run(drainWrites);
+    expect(files.size).toBe(0);
+    answer = { data: [folder] };
+    expect(await run(drive.folders())).toEqual([folder]);
+  });
+
+  it("ignores a kept list it can't read", async () => {
+    await run(local.saveList(user!, "folders", [{ id: "f1" }]));
+    await run(drainWrites);
+    expect(files.size).toBe(1);
+    expect(await run(drive.saved("folders"))).toBeNull();
+  });
+
+  it("gives the bucket just connected, whose name Settings shows", async () => {
+    const backend = {
+      id: "b1",
+      name: "Archive",
+      location: { provider: "gcs", bucket: "archive", prefix: "" },
+      isDefault: true,
+      fileCount: 0,
+      byteSize: 0,
+      createdAt: "2026-11-01T00:00:00Z",
+      verifiedAt: null,
+    };
+    answering("/api/v1/folders/f1/storage", () => Response.json({ data: backend }));
+    const change = { action: "connect", input: { provider: "gcs" } } as const;
+    expect(await run(drive.changeStorage("f1", change))).toEqual(backend);
+  });
+
+  it("stops the download when the caller gives up", async () => {
+    await run(drive.artifacts("f1"));
+    const cancel = vi.fn();
+    const reading = vi.fn();
+    answering(
+      "/api/v1/artifacts/a1/content",
+      () => new Response(new ReadableStream<Uint8Array>({ pull: reading, cancel })),
+    );
+    const caller = new AbortController();
+    const opening = run(drive.preview("a1", "f1"), { signal: caller.signal });
+    const stopped = expect(opening).rejects.toThrow();
+    await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+    caller.abort();
+    await stopped;
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
   });
 });

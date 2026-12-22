@@ -1731,6 +1731,9 @@ importers:
       react:
         specifier: 'catalog:'
         version: 19.3.0
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
     devDependencies:
       '@expo/dom-webview':
         specifier: 'catalog:'

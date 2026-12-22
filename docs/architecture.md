@@ -127,8 +127,9 @@ the whole flow, not a function in its middle.
   callback, the platform. Backend code calling backend code yields the Effect.
 - **Named failures.** A failure some caller treats differently is a `Data.TaggedError`, kept in the
   Effect's type and handled with `catchTag`. `attempt` and `evaluate` type a failure as `Error`:
-  right when every caller only reports it, otherwise map it where it happens. Turning a class that
-  extends `Error` into a tagged one keeps its message, and every `instanceof` that relies on it.
+  right when every caller only reports it, otherwise map it where it happens. Declare it in the
+  function's return type (`Error | DriveRefused`): inferred beside `Error`, TypeScript folds it away.
+  [Drive's transport](../extensions/otter-drive/core/transport.ts) is an example.
 
 A type has one owner:
 

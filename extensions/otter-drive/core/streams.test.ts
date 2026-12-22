@@ -1,8 +1,11 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform } from "@otter/core/testing";
 
 import * as drive from "./drive.ts";
+
+const run = Effect.runPromise;
 
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
@@ -34,7 +37,7 @@ describe("on a runtime whose Response can't hold a stream", () => {
       },
     );
     vi.stubGlobal("fetch", async () => Native.json({ data: [] }));
-    expect(await drive.folders()).toEqual([]);
+    expect(await run(drive.folders())).toEqual([]);
     vi.unstubAllGlobals();
   });
 });
