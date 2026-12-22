@@ -84,8 +84,8 @@ const ROUTES_IN_ORDER: ApiRoute[] = [
   ],
   ["ANY", "folders/:id/sharing/*", withRest(folderSharing)],
   ["ANY", "folders/:id/storage/*", withRest(driveStorage)],
-  ["PATCH", "folders/:id/*", withRequest(updateFolder)],
-  ["DELETE", "folders/:id/*", withoutRequest(deleteFolder)],
+  ["PATCH", "folders/:id", withRequest(updateFolder)],
+  ["DELETE", "folders/:id", withoutRequest(deleteFolder)],
 
   ["GET", "shared", withoutRequest(sharedWithMe)],
   ["GET", "people", withRequest(suggestPeople)],
@@ -98,10 +98,10 @@ const ROUTES_IN_ORDER: ApiRoute[] = [
   ["PATCH", "artifacts/:id", withRequest(updateArtifact)],
   ["DELETE", "artifacts/:id", withoutRequest(archiveArtifact)],
   ["ANY", "artifacts/:id/sharing/*", withRest(artifactSharing)],
-  ["DELETE", "artifacts/:id/draft/*", withoutRequest(deleteDraft)],
+  ["DELETE", "artifacts/:id/draft", withoutRequest(deleteDraft)],
   ["POST", "artifacts/:id/restore/*", ({ actor }, id) => archiveArtifact(env, actor, id, true)],
   ["POST", "artifacts/:id/move/*", withRequest(moveArtifact)],
-  ["DELETE", "artifacts/:id/permanent/*", withoutRequest(permanentlyDeleteArtifact)],
+  ["DELETE", "artifacts/:id/permanent", withoutRequest(permanentlyDeleteArtifact)],
   ["GET", "artifacts/:id/versions/*", withoutRequest(listVersions)],
   ["GET", "artifacts/:id/files/*", withRequest(listFiles)],
   ["GET", "artifacts/:id/content/*", withRequest(readContent)],
@@ -112,7 +112,7 @@ const ROUTES_IN_ORDER: ApiRoute[] = [
   ["POST", "artifacts/:id/uploads/*", withRequest(createUpload)],
   ["POST", "artifacts/:id/promote/*", withRequest(promoteVersion)],
 
-  ["PUT", "uploads/:id/files/:file/*", withChild(uploadFile)],
+  ["PUT", "uploads/:id/files/:file", withChild(uploadFile)],
   ["POST", "uploads/:id/files/:file/complete/*", withChild(completeMultipartFile)],
   ["POST", "uploads/:id/complete/*", withoutRequest(completeUpload)],
 ];
