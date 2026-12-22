@@ -7,11 +7,19 @@
  * calendar and invitations are answered by email.
  */
 
+import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as Struct from "effect/Struct";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
+import {
+  connectionFailure,
+  providerRefusal,
+  retryAt,
+  ProviderSignedOut,
+} from "@otter/runtime/connections/provider-failure";
+import { SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/google";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { findMeetingLink } from "@otter/contracts";
 import { wallClock } from "./wall-clock.ts";
@@ -23,7 +31,9 @@ import { beginCalendarWatch, calendarGuard } from "./calendar-watch.ts";
 import * as state from "@otter/runtime/connections/state";
 import {
   CalendarSyncExpired,
+  CalendarWriteUncertain,
   NoCalendarAccess,
+  type CalendarFailure,
   type CalendarChanges,
   type CalendarPushTarget,
   type BusyBlock,
@@ -39,20 +49,31 @@ const API = "https://www.googleapis.com/calendar/v3";
 const CALENDAR = `${API}/calendars/primary`;
 const on = (calendarId = "primary") => `${API}/calendars/${encodeURIComponent(calendarId)}`;
 
-type Init = { method?: string; body?: string; assertActive?: () => void };
+const tokenFailure = (error: Error) =>
+  error.message.includes(SIGNED_OUT_MESSAGE)
+    ? new ProviderSignedOut({ message: error.message })
+    : error;
+
+type Init = { write?: boolean; method?: string; body?: string; assertActive?: () => void };
 const askCalendar = Effect.fnUntraced(function* <A>(
   answer: S.ConstraintDecoder<A>,
   accountId: string,
   path: string,
   init: Init = {},
-): Effect.fn.Return<A, Error | NoCalendarAccess | CalendarSyncExpired> {
-  const { assertActive, ...request } = init;
+): Effect.fn.Return<A, Error | CalendarFailure | CalendarSyncExpired> {
+  const { assertActive, write, ...request } = init;
+  const lostAnswer = (cause: Error) =>
+    write
+      ? new CalendarWriteUncertain({ message: cause.message, cause })
+      : connectionFailure(cause);
   const owner = mailboxSession(accountId);
   const check = evaluate(calendarGuard(accountId, assertActive));
   const { google } = platform();
   for (let refreshed = false; ; refreshed = true) {
     yield* check;
-    const token = yield* attempt(() => google.getAccessToken(accountId));
+    const token = yield* attempt(() => google.getAccessToken(accountId)).pipe(
+      Effect.mapError(tokenFailure),
+    );
     yield* check;
     const response = yield* attempt((signal) =>
       fetch(path.startsWith("https://") ? path : CALENDAR + path, {
@@ -60,28 +81,37 @@ const askCalendar = Effect.fnUntraced(function* <A>(
         signal,
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       }),
-    );
+    ).pipe(Effect.mapError(lostAnswer));
     if (!response.ok) yield* check;
     if (response.status === 401 && !refreshed) {
       if (response.body) yield* attempt(() => response.body!.cancel());
       yield* check;
-      yield* attempt(() => google.getAccessToken(accountId, { forceRefresh: true }));
+      yield* attempt(() => google.getAccessToken(accountId, { forceRefresh: true })).pipe(
+        Effect.mapError(tokenFailure),
+      );
       continue;
     }
     if (response.status === 410 && (init.method ?? "GET") === "GET")
       return yield* Effect.fail(new CalendarSyncExpired());
     const auth = response.status === 403 || response.status === 401;
-    const read = attempt(() => response.text());
+    const read = attempt(() => response.text()).pipe(Effect.mapError(lostAnswer));
     const text = yield* auth ? read.pipe(Effect.orElseSucceed(() => "")) : read;
     if (
       auth &&
       /insufficient|scope|PERMISSION_DENIED|accessNotConfigured|has not been used/i.test(text)
     )
       return yield* Effect.fail(new NoCalendarAccess(text.slice(0, 200)));
-    if (!response.ok)
-      return yield* Effect.fail(
-        new Error(`Calendar API error: ${response.status} ${text.slice(0, 200)}`),
+    if (!response.ok) {
+      const message = `Calendar API error: ${response.status} ${text.slice(0, 200)}`;
+      const refusal = providerRefusal(
+        response.status,
+        message,
+        retryAt(response.headers.get("Retry-After")),
       );
+      if (write && (response.status === 408 || response.status >= 500))
+        return yield* new CalendarWriteUncertain({ message, cause: refusal });
+      return yield* Effect.fail(refusal);
+    }
     yield* evaluate(owner.assertActive);
     const value: unknown = yield* evaluate(() => (text ? JSON.parse(text) : {}));
     return yield* S.decodeUnknownEffect(answer)(value);
@@ -103,7 +133,7 @@ const attendee = S.StructWithRest(
     self: flag,
     responseStatus: str,
   }),
-  [S.Record(S.String, S.Unknown)],
+  [S.Record(recordKey, S.Unknown)],
 );
 type ApiAttendee = typeof attendee.Type;
 const reminder = S.StructWithRest(
@@ -113,7 +143,7 @@ const reminder = S.StructWithRest(
       S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
     ),
   }),
-  [S.Record(S.String, S.Unknown)],
+  [S.Record(recordKey, S.Unknown)],
 );
 type ApiReminder = typeof reminder.Type;
 const eventAnswer = S.Struct({
@@ -164,7 +194,7 @@ const popups = (reminders: ApiReminder[] | null | undefined) =>
 const lookup = Effect.fnUntraced(function* (
   accountId: string,
   uid: string,
-): Effect.fn.Return<ApiEvent | null, Error | NoCalendarAccess> {
+): Effect.fn.Return<ApiEvent | null, Error | CalendarFailure> {
   const data = yield* askCalendar(
     eventPage,
     accountId,
@@ -190,7 +220,7 @@ export const findEvent = Effect.fnUntraced(function* (
   uid: string,
 ): Effect.fn.Return<
   { response: RsvpResponse | "needsAction"; htmlLink: string | null } | null,
-  Error | NoCalendarAccess
+  Error | CalendarFailure
 > {
   const found = yield* lookup(accountId, uid);
   if (!found) return null;
@@ -203,7 +233,7 @@ const setResponse = Effect.fnUntraced(function* (
   response: RsvpResponse,
   calendarId?: string,
   comment?: string,
-): Effect.fn.Return<ApiEvent, Error | NoCalendarAccess> {
+): Effect.fn.Return<ApiEvent, Error | CalendarFailure> {
   const email = accountId.toLowerCase();
   const note = comment ? { comment } : {};
   const attendees = (event.attendees ?? []).map((a) =>
@@ -216,7 +246,7 @@ const setResponse = Effect.fnUntraced(function* (
     eventAnswer,
     accountId,
     `${on(calendarId)}/events/${encodeURIComponent(event.id)}?sendUpdates=all`,
-    { method: "PATCH", body: JSON.stringify({ attendees }) },
+    { write: true, method: "PATCH", body: JSON.stringify({ attendees }) },
   );
 });
 
@@ -224,7 +254,7 @@ export const respond = Effect.fnUntraced(function* (
   accountId: string,
   uid: string,
   response: RsvpResponse,
-): Effect.fn.Return<boolean, Error | NoCalendarAccess> {
+): Effect.fn.Return<boolean, Error | CalendarFailure> {
   const owner = mailboxSession(accountId);
   const found = yield* lookup(accountId, uid);
   yield* evaluate(owner.assertActive);
@@ -351,7 +381,7 @@ const fetchEvent = Effect.fnUntraced(function* (
   accountId: string,
   eventId: string,
   calendarId?: string,
-): Effect.fn.Return<ApiEvent, Error | NoCalendarAccess> {
+): Effect.fn.Return<ApiEvent, Error | CalendarFailure> {
   return yield* askCalendar(
     eventAnswer,
     accountId,
@@ -386,7 +416,7 @@ const calendarPage = S.Struct({
 export const listCalendars = Effect.fnUntraced(function* (
   accountId: string,
   assertActive?: () => void,
-): Effect.fn.Return<CalendarInfo[], Error | NoCalendarAccess> {
+): Effect.fn.Return<CalendarInfo[], Error | CalendarFailure> {
   const check = calendarGuard(accountId, assertActive);
   const items: ApiCalendar[] = [];
   let pageToken: string | undefined;
@@ -428,7 +458,7 @@ export const listCalendars = Effect.fnUntraced(function* (
 export const listEvents = Effect.fnUntraced(function* (
   accountId: string,
   range: { from: string; to: string; query?: string; limit: number; calendarId?: string },
-): Effect.fn.Return<CalendarEvent[], Error | NoCalendarAccess> {
+): Effect.fn.Return<CalendarEvent[], Error | CalendarFailure> {
   const params = yield* evaluate(
     () =>
       new URLSearchParams({
@@ -449,7 +479,7 @@ export const syncEvents = Effect.fnUntraced(function* (
   calendarId: string,
   request: { from: string; to: string; token: string | null },
   assertActive?: () => void,
-): Effect.fn.Return<CalendarChanges, Error | NoCalendarAccess | CalendarSyncExpired> {
+): Effect.fn.Return<CalendarChanges, Error | CalendarFailure | CalendarSyncExpired> {
   const check = calendarGuard(accountId, assertActive);
   const changes: CalendarChanges = { events: [], removed: [], token: null };
   let pageToken: string | undefined;
@@ -485,7 +515,7 @@ const channelAnswer = S.StructWithRest(
     address: S.String,
     expiration: S.Finite,
   }),
-  [S.Record(S.String, S.Unknown)],
+  [S.Record(recordKey, S.Unknown)],
 );
 type Channel = typeof channelAnswer.Type;
 const CHANNEL_TTL_S = 7 * 24 * 60 * 60;
@@ -493,7 +523,7 @@ const RENEW_BEFORE_MS = 24 * 60 * 60_000;
 const channelsKey = (accountId: string) => `googleCalendarChannels:${accountId}`;
 const readChannelAnswer = S.decodeUnknownResult(channelAnswer);
 
-const decodeChannels = S.decodeUnknownSync(S.Record(S.String, S.Unknown));
+const decodeChannels = S.decodeUnknownSync(S.Record(recordKey, S.Unknown));
 
 function readChannels(accountId: string): Record<string, Channel> {
   try {
@@ -536,7 +566,7 @@ export const watchEvents = Effect.fnUntraced(function* (
   calendarIds: string[],
   target: CalendarPushTarget,
   assertActive?: () => void,
-): Effect.fn.Return<boolean, Error | NoCalendarAccess> {
+): Effect.fn.Return<boolean, Error | CalendarFailure> {
   const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
   const channels = readChannels(accountId);
   const created: Channel[] = [];
@@ -611,7 +641,7 @@ export const watchEvents = Effect.fnUntraced(function* (
 export const stopWatchingEvents = Effect.fnUntraced(function* (
   accountId: string,
   assertActive?: () => void,
-): Effect.fn.Return<void, Error | NoCalendarAccess> {
+): Effect.fn.Return<void, Error | CalendarFailure> {
   const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
   const channels = readChannels(accountId);
   yield* evaluate(() => state.setKv(channelsKey(accountId), ""));
@@ -622,7 +652,7 @@ export const getEvent = Effect.fnUntraced(function* (
   accountId: string,
   eventId: string,
   calendarId?: string,
-): Effect.fn.Return<CalendarEvent, Error | NoCalendarAccess> {
+): Effect.fn.Return<CalendarEvent, Error | CalendarFailure> {
   return toEvent(accountId, yield* fetchEvent(accountId, eventId, calendarId));
 });
 
@@ -631,12 +661,12 @@ export const createEvent = Effect.fnUntraced(function* (
   input: EventInput,
   notify: boolean,
   calendarId?: string,
-): Effect.fn.Return<CalendarEvent, Error | NoCalendarAccess> {
+): Effect.fn.Return<CalendarEvent, Error | CalendarFailure> {
   const created = yield* askCalendar(
     eventAnswer,
     accountId,
     `${on(calendarId)}/events?${updates(notify)}&conferenceDataVersion=1`,
-    { method: "POST", body: yield* evaluate(() => JSON.stringify(apiBody(input))) },
+    { write: true, method: "POST", body: yield* evaluate(() => JSON.stringify(apiBody(input))) },
   );
   return toEvent(accountId, created);
 });
@@ -647,7 +677,7 @@ export const updateEvent = Effect.fnUntraced(function* (
   patch: EventInput,
   notify: boolean,
   calendarId?: string,
-): Effect.fn.Return<CalendarEvent, Error | NoCalendarAccess> {
+): Effect.fn.Return<CalendarEvent, Error | CalendarFailure> {
   const owner = mailboxSession(accountId);
   const current =
     patch.start || patch.end || patch.reminders
@@ -661,6 +691,7 @@ export const updateEvent = Effect.fnUntraced(function* (
     accountId,
     `${on(calendarId)}/events/${encodeURIComponent(eventId)}?${updates(notify)}&conferenceDataVersion=1`,
     {
+      write: true,
       method: "PATCH",
       body: yield* evaluate(() => JSON.stringify(apiBody(patch, current, others))),
     },
@@ -674,7 +705,7 @@ const emailReminders = Effect.fnUntraced(function* (
   accountId: string,
   event: ApiEvent,
   calendarId?: string,
-): Effect.fn.Return<ApiReminder[], Error | NoCalendarAccess> {
+): Effect.fn.Return<ApiReminder[], Error | CalendarFailure> {
   const emails = (reminders: ApiReminder[] | null | undefined) =>
     (reminders ?? []).filter((r) => r.method !== "popup");
   if (event.reminders?.useDefault === false) return emails(event.reminders.overrides);
@@ -691,12 +722,12 @@ export const deleteEvent = Effect.fnUntraced(function* (
   eventId: string,
   notify: boolean,
   calendarId?: string,
-): Effect.fn.Return<void, Error | NoCalendarAccess> {
+): Effect.fn.Return<void, Error | CalendarFailure> {
   yield* askCalendar(
     S.Unknown,
     accountId,
     `${on(calendarId)}/events/${encodeURIComponent(eventId)}?${updates(notify)}`,
-    { method: "DELETE" },
+    { write: true, method: "DELETE" },
   );
 });
 
@@ -706,7 +737,7 @@ export const respondToEvent = Effect.fnUntraced(function* (
   response: RsvpResponse,
   calendarId?: string,
   options: RespondOptions = {},
-): Effect.fn.Return<CalendarEvent, Error | NoCalendarAccess> {
+): Effect.fn.Return<CalendarEvent, Error | CalendarFailure> {
   const owner = mailboxSession(accountId);
   const event = yield* fetchEvent(accountId, eventId, calendarId);
   yield* evaluate(owner.assertActive);
@@ -726,7 +757,7 @@ const busyAnswer = S.Struct({
   calendars: S.optional(
     S.NullOr(
       S.Record(
-        S.String,
+        recordKey,
         S.Struct({
           busy: S.optional(
             S.NullOr(S.mutable(S.Array(S.Struct({ start: S.String, end: S.String })))),
@@ -742,7 +773,7 @@ export const schedule = Effect.fnUntraced(function* (
   accountId: string,
   emails: string[],
   range: { from: string; to: string },
-): Effect.fn.Return<Record<string, BusyBlock[] | null>, Error | NoCalendarAccess> {
+): Effect.fn.Return<Record<string, BusyBlock[] | null>, Error | CalendarFailure> {
   const data = yield* askCalendar(busyAnswer, accountId, `${API}/freeBusy`, {
     method: "POST",
     body: JSON.stringify({

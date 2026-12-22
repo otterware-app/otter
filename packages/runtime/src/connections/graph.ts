@@ -12,10 +12,17 @@
  * work waits out a 429; the user's own requests retry a few times, then fail.
  */
 
+import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
+import {
+  ProviderRateLimited,
+  providerRefusal,
+  retryAt,
+  type ProviderFailure,
+} from "./provider-failure.ts";
 import { backendCache } from "../cache.ts";
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "../identity/microsoft.ts";
 import { attempt, evaluate } from "../effects.ts";
@@ -36,15 +43,23 @@ const BACKGROUND_TRANSIENT_RETRIES = 3;
 const COOLDOWN_MS = 30_000;
 
 export class GraphError extends Error {
+  readonly _tag = "GraphError";
+  readonly reason: ProviderFailure;
+
   constructor(
     readonly status: number,
     readonly code: string,
     detail: string,
+    retryAt: number | null = null,
   ) {
     super(
       `Microsoft Graph error: ${status}${code ? ` ${code}` : ""}${detail ? `: ${detail}` : ""}`,
     );
     this.name = "GraphError";
+    this.reason =
+      status === 503
+        ? new ProviderRateLimited({ status, code, message: this.message, retryAt })
+        : providerRefusal(status, this.message, retryAt, code);
   }
 
   get throttled(): boolean {
@@ -93,7 +108,7 @@ export const isAccessDenied = (err: unknown): boolean =>
   !/claims|token|authenticat|consent/i.test(err.message);
 
 export function errorKind(err: unknown): ErrorKind | null {
-  if (err instanceof GraphError && (err.throttled || err.status === 503)) return "rateLimit";
+  if (err instanceof GraphError && err.reason._tag === "ProviderRateLimited") return "rateLimit";
   // A gateway between us and the mailbox timed out or failed (Outlook's own retries spent).
   if (err instanceof GraphError && (err.status === 502 || err.status === 504)) return "network";
   if (isNetworkError(err)) return "network";
@@ -325,7 +340,7 @@ function send(call: Call, token: string, body: string | undefined, signal: Abort
 function readRefusal(response: Response, text: string): Refusal {
   const { status, headers } = response;
   const { code, message } = parseError(text);
-  const error = new GraphError(status, code, message);
+  const error = new GraphError(status, code, message, retryAt(headers.get("Retry-After")));
   const retryAfterMs = (parseInt(headers.get("Retry-After") ?? "", 10) || 0) * 1000;
   return { kind: "refused", error, retryAfterMs };
 }
@@ -346,15 +361,15 @@ const recoverFromRefusal = Effect.fnUntraced(function* (
   refusal: Refusal,
   retries: Retries,
 ) {
-  const { status } = refusal.error;
-  if (status === 401 && !retries.tokenRefreshed) {
+  const { status, reason } = refusal.error;
+  if (reason._tag === "ProviderSignedOut" && !retries.tokenRefreshed) {
     const { auth, login } = yield* evaluate(() => microsoftLogin(call.accountId));
     yield* attempt(() => auth.getAccessToken(login, { forceRefresh: true }));
     retries.tokenRefreshed = true;
     return true;
   }
-  const isThrottled = status === 429 || status === 503;
-  if (isThrottled && (yield* waitOutThrottle(call, refusal, retries))) return true;
+  if (reason._tag === "ProviderRateLimited" && (yield* waitOutThrottle(call, refusal, retries)))
+    return true;
   return status >= 500 && (yield* waitOutTransient(call, 1000, retries));
 });
 
@@ -389,7 +404,7 @@ export const askGraph = <A>(
   accountId: string,
   path: string,
   init: GraphInit = {},
-): Effect.Effect<A, Error> =>
+): Effect.Effect<A, Error | GraphError> =>
   request(accountId, path, init, readJson).pipe(
     Effect.flatMap((value) =>
       S.decodeUnknownEffect(answer)(value).pipe(
@@ -401,10 +416,18 @@ export const askGraph = <A>(
   );
 
 /** A request whose answer says nothing the caller needs. */
-export const tellGraph = (accountId: string, path: string, init: GraphInit = {}) =>
+export const tellGraph = (
+  accountId: string,
+  path: string,
+  init: GraphInit = {},
+): Effect.Effect<void, Error | GraphError> =>
   Effect.asVoid(request(accountId, path, init, readJson));
 
-export const askGraphBytes = (accountId: string, path: string, init: GraphInit = {}) =>
+export const askGraphBytes = (
+  accountId: string,
+  path: string,
+  init: GraphInit = {},
+): Effect.Effect<Uint8Array, Error | GraphError> =>
   request(accountId, path, init, async (response) => new Uint8Array(await response.arrayBuffer()));
 
 export type Page<T> = {
@@ -456,7 +479,7 @@ const batchAnswer = S.Struct({
         S.Struct({
           id: S.String,
           status: S.Finite,
-          headers: S.optional(S.NullOr(S.Record(S.String, S.Unknown))),
+          headers: S.optional(S.NullOr(S.Record(recordKey, S.Unknown))),
           body: S.optional(S.Unknown),
         }),
       ),

@@ -307,3 +307,16 @@ describe("Google Calendar events", () => {
     ).rejects.toBeInstanceOf(NoCalendarAccess);
   });
 });
+
+it("keeps a lost write confirmation separate from an offline read", async () => {
+  const fetch = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+  vi.stubGlobal("fetch", fetch);
+  await expect(Effect.runPromise(listCalendars(ME))).rejects.toMatchObject({
+    _tag: "ProviderOffline",
+    message: "fetch failed",
+  });
+  await expect(
+    Effect.runPromise(updateEvent(ME, "ev1", { title: "Changed" }, false)),
+  ).rejects.toMatchObject({ _tag: "CalendarWriteUncertain", message: "fetch failed" });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
