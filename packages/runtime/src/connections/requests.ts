@@ -1,3 +1,5 @@
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 
 export type Lane = "sync" | "backfill" | "prefetch";
@@ -7,14 +9,8 @@ export const CurrentLane = Context.Reference<Lane | undefined>("otter/CurrentLan
   defaultValue: () => undefined,
 });
 
-/**
- * A read the user is waiting on: the message they opened. It goes ahead of all
- * other work on the mailbox, lane or not (the phone and the web have no async
- * context, so there sync looks like the user too), and gives up when `signal`
- * aborts. `mark` notes when each step ended, for the log of a slow one.
- */
+/** A message the user opened goes first. Record the steps for the log of a slow read. */
 export type Opened = {
-  signal: AbortSignal;
   mark(step: "queued" | "signedIn" | "answered" | "read"): void;
 };
 
@@ -25,3 +21,54 @@ export class SyncCancelled extends Error {
 }
 
 export type ErrorKind = "rateLimit" | "network" | "notFound" | "auth";
+
+const rank = { opened: 0, user: 1, sync: 2, backfill: 3, prefetch: 4 };
+
+export function requestSlots(capacity: number, reserved = 0) {
+  let busy = 0;
+  const waiting = Object.keys(rank).map(() => new Set<Deferred.Deferred<void, SyncCancelled>>());
+  const limit = (priority: number) => (priority <= rank.user ? capacity : capacity - reserved);
+  function release() {
+    busy--;
+    for (const [priority, lane] of waiting.entries()) {
+      if (busy >= limit(priority)) break;
+      const next = lane.values().next().value;
+      if (!next) continue;
+      lane.delete(next);
+      busy++;
+      Deferred.doneUnsafe(next, Effect.void);
+      break;
+    }
+  }
+  return {
+    get busy() {
+      return busy > 0;
+    },
+    take: (opened: Opened | undefined, lane: Lane | undefined, giveBack = release) =>
+      Effect.suspend(() => {
+        const priority = rank[opened ? "opened" : (lane ?? "user")];
+        if (busy < limit(priority)) {
+          busy++;
+          return Effect.void;
+        }
+        const queue = waiting[priority]!;
+        const turn = Deferred.makeUnsafe<void, SyncCancelled>();
+        queue.add(turn);
+        return Deferred.await(turn).pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              if (!queue.delete(turn)) giveBack();
+            }),
+          ),
+        );
+      }),
+    release,
+    cancel(accountId: string) {
+      for (const lane of waiting) {
+        for (const turn of lane)
+          Deferred.doneUnsafe(turn, Effect.fail(new SyncCancelled(accountId)));
+        lane.clear();
+      }
+    },
+  };
+}

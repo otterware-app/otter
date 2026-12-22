@@ -1,3 +1,4 @@
+import { attempt } from "@otter/runtime/effects";
 import type { Promised } from "@otter/runtime/testing";
 import { mailProvider } from "./mail-provider.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -37,6 +38,7 @@ const detail: MessageDetail = {
   attachments: [],
 };
 const fresh = { ...detail, subject: "New mailbox", bodyText: "New message" };
+let signal: AbortSignal | undefined;
 const provider = {
   kind: "gmail",
   fetchAttachment: vi.fn<Promised<MailProvider["fetchAttachment"]>>(),
@@ -48,7 +50,17 @@ const provider = {
 };
 
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
-  providerFor: () => mailProvider(provider),
+  providerFor: () => {
+    const current = mailProvider(provider);
+    return {
+      ...current,
+      getMessage: (...args: Parameters<typeof current.getMessage>) =>
+        attempt((active) => {
+          signal = active;
+          return provider.getMessage(...args);
+        }),
+    };
+  },
   findProvider: () => mailProvider(provider),
   isSignedIn: () => true,
 }));
@@ -58,6 +70,7 @@ let database: DatabaseSync;
 let shutdown: () => Promise<void>;
 
 beforeEach(() => {
+  signal = undefined;
   database = new DatabaseSync(":memory:");
   files.read.mockReset().mockResolvedValue(null);
   files.write.mockReset();
@@ -109,9 +122,7 @@ it.each([false, true])(
 it("aborts pending message requests before shutdown, even if a provider ignores its signal", async () => {
   const started = gate(),
     release = gate();
-  let signal: AbortSignal | undefined;
-  provider.getMessage.mockImplementationOnce(async (_account, _id, opened) => {
-    signal = opened?.signal;
+  provider.getMessage.mockImplementationOnce(async () => {
     started.resolve();
     await release.promise;
     return detail;

@@ -52,12 +52,9 @@ export const unlessAborted = <A, E, R>(
   if (!signal) return work;
   const aborted = Effect.callback<never, Error>((resume) => {
     const abort = () => resume(Effect.fail(asError(signal.reason ?? timedOut())));
+    if (signal.aborted) return abort();
     signal.addEventListener("abort", abort, { once: true });
     return Effect.sync(() => signal.removeEventListener("abort", abort));
   });
-  return Effect.suspend(() =>
-    signal.aborted
-      ? Effect.fail(asError(signal.reason ?? timedOut()))
-      : Effect.raceFirst(work, aborted),
-  );
+  return Effect.raceFirst(aborted, work);
 };

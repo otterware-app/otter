@@ -225,7 +225,7 @@ export const getMessage = Effect.fnUntraced(function* (
 ) {
   const path = `${messagePath(id)}?$select=${SUMMARY_FIELDS},ccRecipients,bccRecipients,replyTo`;
   // Keep phase timings scoped to the body (`/$value`) request so quick metadata/folder calls don't mask MIME waits.
-  const quiet = opened ? { signal: opened.signal, mark: () => {} } : undefined;
+  const quiet = opened ? { mark: () => {} } : undefined;
   const readMetadata = askGraph(answers.message, accountId, path, { opened: quiet });
   const knownDraft = getMessageLabelIds(accountId, id)?.includes("DRAFT");
   const first = yield* Effect.all(

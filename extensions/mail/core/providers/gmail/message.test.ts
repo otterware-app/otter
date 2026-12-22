@@ -1,3 +1,4 @@
+import { unlessAborted } from "@otter/runtime/pool";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -27,6 +28,9 @@ afterEach(() => {
 const failure = () =>
   Effect.runPromise(getMessage("me@example.com", "18f0")).catch((err: unknown) => err);
 
+const open = (deadline: AbortController, mark: (step: string) => void = () => {}) =>
+  Effect.runPromise(unlessAborted(getMessage("me@example.com", "18f0", { mark }), deadline.signal));
+
 describe("Gmail getMessage", () => {
   it("a message Gmail no longer has is notFound", async () => {
     reply = {
@@ -53,12 +57,7 @@ describe("Gmail getMessage", () => {
     );
     const deadline = new AbortController();
     const steps: string[] = [];
-    const opening = Effect.runPromise(
-      getMessage("me@example.com", "18f0", {
-        signal: deadline.signal,
-        mark: (step) => steps.push(step),
-      }),
-    ).catch((err: unknown) => err);
+    const opening = open(deadline, (step) => steps.push(step)).catch((err: unknown) => err);
     await new Promise((resolve) => setTimeout(resolve, 0));
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     expect(errorKind(await opening)).toBe("network");
@@ -74,12 +73,7 @@ describe("Gmail getMessage", () => {
     } as unknown as Platform);
 
     const deadline = new AbortController();
-    const opening = Effect.runPromise(
-      getMessage("me@example.com", "18f0", {
-        signal: deadline.signal,
-        mark: () => {},
-      }),
-    );
+    const opening = open(deadline);
     await new Promise((resolve) => setTimeout(resolve, 0));
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(opening).rejects.toThrow("timed out");
@@ -105,12 +99,7 @@ describe("Gmail getMessage", () => {
         ),
     }));
 
-    const opening = Effect.runPromise(
-      getMessage("me@example.com", "18f0", {
-        signal: deadline.signal,
-        mark: () => {},
-      }),
-    );
+    const opening = open(deadline);
     await new Promise((resolve) => setTimeout(resolve, 0));
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(opening).rejects.toThrow("timed out");
@@ -128,12 +117,7 @@ describe("Gmail getMessage", () => {
     reply = { status: 401, body: { error: { code: 401, message: "Invalid Credentials" } } };
 
     const deadline = new AbortController();
-    const opening = Effect.runPromise(
-      getMessage("me@example.com", "18f0", {
-        signal: deadline.signal,
-        mark: () => {},
-      }),
-    );
+    const opening = open(deadline);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(getAccessToken).toHaveBeenCalledTimes(2);
 
@@ -153,12 +137,7 @@ describe("Gmail getMessage", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const deadline = new AbortController();
-    const opening = Effect.runPromise(
-      getMessage("me@example.com", "18f0", {
-        signal: deadline.signal,
-        mark: () => {},
-      }),
-    );
+    const opening = open(deadline);
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -178,12 +157,7 @@ describe("Gmail getMessage", () => {
     } as unknown as Platform);
 
     const deadline = new AbortController();
-    const opening = Effect.runPromise(
-      getMessage("me@example.com", "18f0", {
-        signal: deadline.signal,
-        mark: () => {},
-      }),
-    );
+    const opening = open(deadline);
     // Abort synchronously before await acquireQuota resumes on the next microtask.
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(opening).rejects.toThrow("timed out");

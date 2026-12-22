@@ -425,16 +425,11 @@ it("cancels the old read and rejects stale sync callbacks across a rapid mailbox
   const { backend, mailbox, sync } = await open();
   const started = gate();
   const abort = vi.fn();
-  vi.spyOn(gmailProvider, "getMessage").mockImplementation(
-    answering((_id, _message, opened) => {
-      started.resolve();
-      return new Promise((_resolve, reject) =>
-        opened!.signal.addEventListener("abort", () => {
-          abort();
-          reject(opened!.signal.reason);
-        }),
-      );
-    }),
+  vi.spyOn(gmailProvider, "getMessage").mockReturnValue(
+    Effect.sync(started.resolve).pipe(
+      Effect.andThen(Effect.never),
+      Effect.onInterrupt(() => Effect.sync(abort)),
+    ),
   );
   await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
   const previous = sync.mock.calls[0]![1];

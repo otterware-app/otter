@@ -236,7 +236,6 @@ describe("gmail:getCachedLabelIds for moved IMAP messages", () => {
 
       const readOp = Effect.runPromise(
         getMessage(account, "100:42:Old", {
-          signal: new AbortController().signal,
           mark: () => {},
         }),
       );

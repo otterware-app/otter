@@ -13,7 +13,7 @@ import { z } from "zod";
 
 import { withId } from "./answers.ts";
 
-import { mailActivity, requestSignal } from "../../activity.ts";
+import { mailActivity, duringActivity } from "../../activity.ts";
 import { logger } from "@otter/runtime/logger";
 import * as mailStore from "../../storage/mail-store.ts";
 import { relayRequest } from "@otter/runtime/identity/otter-account";
@@ -60,33 +60,36 @@ export const renewSubscription = Effect.fnUntraced(function* (
       );
       const target = yield* evaluate(() => destination.parse(response));
       yield* evaluate(owner.assertActive);
-      const signal = requestSignal(owner);
       const expiration = Date.now() + LIFETIME_MS;
       const expirationDateTime = new Date(expiration).toISOString();
       let id: string | null = null;
       if (current?.notificationUrl === target.notificationUrl) {
         const renewed = yield* Effect.result(
-          tellGraph(accountId, `/subscriptions/${encodeURIComponent(current.id)}`, {
-            method: "PATCH",
-            signal,
-            body: { expirationDateTime },
-          }),
+          duringActivity(
+            owner,
+            tellGraph(accountId, `/subscriptions/${encodeURIComponent(current.id)}`, {
+              method: "PATCH",
+              body: { expirationDateTime },
+            }),
+          ),
         );
         if (Result.isSuccess(renewed)) id = current.id;
         else if (!isNotFound(renewed.failure)) return yield* Effect.fail(renewed.failure);
       }
       // Graph checks the relay answers before it subscribes (the validation handshake).
-      id ??= (yield* askGraph(withId, accountId, "/subscriptions", {
-        method: "POST",
-        signal,
-        body: {
-          changeType: "created,updated,deleted",
-          notificationUrl: target.notificationUrl,
-          resource: "me/messages",
-          expirationDateTime,
-          clientState: target.clientState,
-        },
-      })).id;
+      id ??= (yield* duringActivity(
+        owner,
+        askGraph(withId, accountId, "/subscriptions", {
+          method: "POST",
+          body: {
+            changeType: "created,updated,deleted",
+            notificationUrl: target.notificationUrl,
+            resource: "me/messages",
+            expirationDateTime,
+            clientState: target.clientState,
+          },
+        }),
+      )).id;
       yield* evaluate(() => {
         owner.assertActive();
         mailStore.setKv(

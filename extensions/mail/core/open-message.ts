@@ -83,13 +83,10 @@ const explicitRead = Effect.fn("Mail.explicitRead")(function* (
 ) {
   const startedAt = Date.now();
   const steps: { [step in Parameters<Opened["mark"]>[0]]?: number } = {};
-  const request = new AbortController();
   const opened: Opened = {
-    signal: request.signal,
     mark: (step) => void (steps[step] ??= Date.now() - startedAt),
   };
   const result = yield* provider.getMessage(accountId, messageId, opened).pipe(
-    Effect.ensuring(Effect.sync(() => request.abort())),
     Effect.timeoutOrElse({
       duration: OPEN_TIMEOUT_MS,
       orElse: () => Effect.fail(new DOMException("The request timed out.", "TimeoutError")),

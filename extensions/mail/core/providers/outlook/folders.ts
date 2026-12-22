@@ -4,7 +4,6 @@ import { ARCHIVE_LABEL_ID, SNOOZED_LABEL_ID } from "@otter/contracts";
 import * as Effect from "effect/Effect";
 import { z } from "zod";
 import { evaluate } from "@otter/runtime/effects";
-import { throwIfAborted } from "@otter/runtime/pool";
 import * as store from "../../storage/mail-store.ts";
 import type { MailLabel } from "@otter/contracts/mail-model";
 import type { Opened } from "../provider.ts";
@@ -136,12 +135,6 @@ const recoverableRetry = backendCache(() => new Map<string, number>());
 type Asked = { accountId: string; opened?: Opened };
 const RECOVERABLE_RETRY_MS = 60 * 60_000;
 
-/** What a mailbox can do without: a refusal is no answer, but giving up on the message is. */
-const optional = <A, B>({ opened }: Asked, read: Effect.Effect<A, Error>, without: B) =>
-  Effect.catch(read, (error) =>
-    opened?.signal.aborted ? Effect.fail(error) : Effect.succeed(without),
-  );
-
 const idIn = (answer: BatchResponse | undefined) =>
   answer && ok(answer) ? answers.withId.safeParse(answer.body).data?.id : undefined;
 
@@ -169,10 +162,8 @@ const wellKnownSince = Effect.fnUntraced(function* (asked: Asked, known: Mailbox
   // A mailbox without an Archive gets one when mail is first archived (by Outlook too).
   if (!known.archive) {
     const path = "/me/mailFolders/archive?$select=id";
-    const archive = yield* optional(
-      asked,
-      askGraph(answers.withId, accountId, path, { opened }),
-      null,
+    const archive = yield* askGraph(answers.withId, accountId, path, { opened }).pipe(
+      Effect.orElseSucceed(() => null),
     );
     if (archive) wellKnown.archive = archive.id;
   }
@@ -180,8 +171,10 @@ const wellKnownSince = Effect.fnUntraced(function* (asked: Asked, known: Mailbox
   const looksForMissing =
     missing.length > 0 && Date.now() >= (recoverableRetry().get(accountId) ?? 0);
   if (looksForMissing) {
-    Object.assign(wellKnown, yield* optional(asked, findWellKnown(asked, missing), {}));
-    yield* evaluate(() => throwIfAborted(opened?.signal));
+    Object.assign(
+      wellKnown,
+      yield* findWellKnown(asked, missing).pipe(Effect.orElseSucceed(() => ({}))),
+    );
   }
   return { wellKnown, triedRecoverable: looksForMissing };
 });
@@ -206,7 +199,7 @@ const listFolders = Effect.fnUntraced(function* (
       { opened },
     ).pipe(
       Effect.catch((error) =>
-        opened?.signal.aborted || !parent || !isAccessDenied(error)
+        !parent || !isAccessDenied(error)
           ? Effect.fail(error)
           : Effect.sync(() => lastListed(accountId, previous, parent)),
       ),
@@ -256,15 +249,10 @@ export const readMailbox = Effect.fnUntraced(function* (
   if (!wellKnown.inbox)
     return yield* Effect.fail(new Error("Outlook didn't say where this mailbox's inbox is."));
   const folders = yield* listFolders(asked, previous, wellKnown);
-  const { value = [] } = yield* optional(
-    asked,
-    askGraph(answers.categories, accountId, MASTER_CATEGORIES, { opened }),
-    { value: [] },
-  );
-  yield* evaluate(() => {
-    throwIfAborted(opened?.signal);
-    assertActive?.();
-  });
+  const { value = [] } = yield* askGraph(answers.categories, accountId, MASTER_CATEGORIES, {
+    opened,
+  }).pipe(Effect.orElseSucceed(() => ({ value: [] })));
+  if (assertActive) yield* evaluate(assertActive);
 
   const categories = value.map((c) => ({ name: c.displayName, color: c.color ?? "none" }));
   const mailbox: Mailbox = { wellKnown, folders, categories };

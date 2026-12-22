@@ -1,3 +1,4 @@
+import { unlessAborted } from "../pool.ts";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -17,8 +18,8 @@ import {
 
 import { z } from "zod";
 import { CurrentLane } from "./requests.ts";
-const graph = (id: string, path: string, init?: GraphInit) =>
-  Effect.runPromise(askGraph(z.unknown(), id, path, init));
+const graph = (id: string, path: string, init?: GraphInit, deadline?: AbortSignal) =>
+  Effect.runPromise(unlessAborted(askGraph(z.unknown(), id, path, init), deadline));
 const ME = "me@contoso.test";
 
 let pending: { path: string; answer: () => void }[];
@@ -69,7 +70,7 @@ describe("Graph's requests in flight", () => {
   });
 
   it("puts what the user opened first, when nothing tells sync from the user", async () => {
-    const opened = { signal: new AbortController().signal, mark: () => {} };
+    const opened = { mark: () => {} };
     const sync = Array.from({ length: 6 }, (_, i) => graph(ME, `/sync/${i}`));
     await settle();
     expect(pending).toHaveLength(4);
@@ -91,7 +92,7 @@ describe("Graph's requests in flight", () => {
 
   it("gives up on an opened message once its deadline passes", async () => {
     const deadline = new AbortController();
-    const opened = { signal: deadline.signal, mark: () => {} };
+    const opened = { mark: () => {} };
     vi.stubGlobal(
       "fetch",
       (_url: string, init: RequestInit) =>
@@ -99,7 +100,9 @@ describe("Graph's requests in flight", () => {
           init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
         ),
     );
-    const message = graph(ME, "/me/messages/m1", { opened }).catch((error: unknown) => error);
+    const message = graph(ME, "/me/messages/m1", { opened }, deadline.signal).catch(
+      (error: unknown) => error,
+    );
     await settle();
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     expect(errorKind(await message)).toBe("network");
@@ -111,8 +114,8 @@ describe("Graph's requests in flight", () => {
     expect(pending).toHaveLength(4);
 
     const deadline = new AbortController();
-    const opened = { signal: deadline.signal, mark: () => {} };
-    const waiting = graph(ME, "/me/messages/m1", { opened });
+    const opened = { mark: () => {} };
+    const waiting = graph(ME, "/me/messages/m1", { opened }, deadline.signal);
     await settle();
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(waiting).rejects.toThrow("timed out");
@@ -132,9 +135,7 @@ describe("Graph's requests in flight", () => {
     } as unknown as Platform);
 
     const deadline = new AbortController();
-    const stalled = graph(ME, "/me/messages/m1", {
-      opened: { signal: deadline.signal, mark: () => {} },
-    });
+    const stalled = graph(ME, "/me/messages/m1", { opened: { mark: () => {} } }, deadline.signal);
     await settle();
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(stalled).rejects.toThrow("timed out");
@@ -179,9 +180,12 @@ describe("Graph's requests in flight", () => {
 
     const deadline = new AbortController();
     const running = Effect.runPromise(
-      graphBatch(ME, [{ method: "GET", url: "/me/mailFolders/inbox?$select=id" }], {
-        opened: { signal: deadline.signal, mark: () => {} },
-      }),
+      unlessAborted(
+        graphBatch(ME, [{ method: "GET", url: "/me/mailFolders/inbox?$select=id" }], {
+          opened: { mark: () => {} },
+        }),
+        deadline.signal,
+      ),
     );
 
     await vi.advanceTimersByTimeAsync(0);
@@ -201,9 +205,7 @@ describe("Graph's requests in flight", () => {
     } as unknown as Platform);
 
     const deadline = new AbortController();
-    const opening = graph(ME, "/me/messages/m1", {
-      opened: { signal: deadline.signal, mark: () => {} },
-    });
+    const opening = graph(ME, "/me/messages/m1", { opened: { mark: () => {} } }, deadline.signal);
     // Abort synchronously before await takeSlot resumes on the next microtask.
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(opening).rejects.toThrow("timed out");
@@ -233,7 +235,7 @@ describe("Graph's requests in flight", () => {
     ]);
 
     const opened = graph(ME, "/me/messages/clicked", {
-      opened: { signal: new AbortController().signal, mark: () => {} },
+      opened: { mark: () => {} },
     });
     await settle();
     expect(pending.at(-1)?.path).toBe("/v1.0/me/messages/clicked");
@@ -297,12 +299,13 @@ it("tells Microsoft failing to resolve a notification address from other refusal
   expect(isUnresolvedNotificationUrl(new Error(resolve))).toBe(false);
 });
 
-it.each(["gateway", "network"])(
+it.each(["gateway", "network", "stalled body"])(
   "doesn't replay a background send on a %s failure",
   async (failure) => {
     vi.useFakeTimers();
     const post = vi.fn(async () => {
       if (failure === "network") throw new TypeError("fetch failed");
+      if (failure === "stalled body") return new Response(new ReadableStream());
       return new Response("", { status: 503 });
     });
     vi.stubGlobal("fetch", post);

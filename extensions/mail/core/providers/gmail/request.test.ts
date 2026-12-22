@@ -273,6 +273,7 @@ it.each([
   ["a 408", async () => new Response("", { status: 408 })],
   ["a 503", async () => new Response("", { status: 503 })],
   ["an unreadable acceptance", async () => new Response("{", { status: 200 })],
+  ["a stalled acceptance", async () => new Response(new ReadableStream())],
 ])("calls a send uncertain after %s, and never sends it again", async (_answer, respond) => {
   for (const background of [false, true]) {
     host();

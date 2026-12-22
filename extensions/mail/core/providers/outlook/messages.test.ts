@@ -50,10 +50,8 @@ describe("Outlook getMessage parallel fetch cancellation", () => {
         ),
     );
 
-    const deadline = new AbortController();
     const failed = await Effect.runPromise(
       getMessage(ME, "m1", {
-        signal: deadline.signal,
         mark: () => {},
       }),
     ).catch((err: unknown) => err);

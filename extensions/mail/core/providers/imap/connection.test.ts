@@ -1,3 +1,4 @@
+import { unlessAborted } from "@otter/runtime/pool";
 import { CurrentLane } from "@otter/runtime/connections/requests";
 import * as Effect from "effect/Effect";
 import { stopMailActivity } from "../../activity.ts";
@@ -23,11 +24,14 @@ let nextConnect:
 const runCommand = <A>(
   id: string,
   command: (client: ImapClient) => Promise<A>,
-  options?: Parameters<typeof useImapClient>[2],
+  options?: Parameters<typeof useImapClient>[2] & { deadline?: AbortSignal },
   lane?: "sync" | "prefetch",
 ) =>
   Effect.runPromise(
-    useImapClient(id, answering(command), options).pipe(Effect.provideService(CurrentLane, lane)),
+    unlessAborted(
+      useImapClient(id, answering(command), options).pipe(Effect.provideService(CurrentLane, lane)),
+      options?.deadline,
+    ),
   );
 
 vi.mock("../../protocols/imap/client.ts", async (actual) => ({
@@ -218,7 +222,7 @@ describe("an IMAP account's command connection", () => {
       runCommand(ME, async () => void order.push(name)),
     );
     const opened = runCommand(ME, async () => void order.push("opened"), {
-      opened: { signal: new AbortController().signal, mark: () => {} },
+      opened: { mark: () => {} },
     });
     finishFirst();
     await Promise.all([first, opened, ...queued]);
@@ -235,7 +239,7 @@ describe("an IMAP account's command connection", () => {
     const sync = runCommand(ME, async () => void order.push("sync"), undefined, "sync");
     const user = runCommand(ME, async () => void order.push("user"));
     const opened = runCommand(ME, async () => void order.push("opened"), {
-      opened: { signal: new AbortController().signal, mark: () => {} },
+      opened: { mark: () => {} },
     });
 
     finishFirst();
@@ -276,7 +280,7 @@ describe("an IMAP account's command connection", () => {
     await settle();
     const deadline = new AbortController();
     const read = vi.fn(async () => {});
-    const opened = runCommand(ME, read, { opened: { signal: deadline.signal, mark: () => {} } });
+    const opened = runCommand(ME, read, { deadline: deadline.signal, opened: { mark: () => {} } });
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(opened).rejects.toThrow("timed out");
     finishFirst();
@@ -296,7 +300,7 @@ describe("an IMAP account's command connection", () => {
             reject(new Error("socket closed"));
           };
         }),
-      { opened: { signal: deadline.signal, mark: () => {} } },
+      { deadline: deadline.signal, opened: { mark: () => {} } },
     );
     await settle();
     expect(clients).toHaveLength(1);
@@ -308,7 +312,7 @@ describe("an IMAP account's command connection", () => {
 
     // Retry immediately acquires the connection on a fresh socket without waiting.
     const retryResult = await runCommand(ME, async () => "ok", {
-      opened: { signal: new AbortController().signal, mark: () => {} },
+      opened: { mark: () => {} },
     });
     expect(retryResult).toBe("ok");
     expect(clients).toHaveLength(2);
@@ -335,7 +339,8 @@ describe("an IMAP account's command connection", () => {
 
     const deadline = new AbortController();
     const opening = runCommand(ME, async () => "never", {
-      opened: { signal: deadline.signal, mark: () => {} },
+      deadline: deadline.signal,
+      opened: { mark: () => {} },
     });
     await settle();
     expect(connected).toHaveBeenCalledOnce();
@@ -357,7 +362,7 @@ describe("an IMAP account's command connection", () => {
         await new Promise<void>((resolve) => (finishFirstRead = resolve));
         return client;
       },
-      { opened: { signal: deadline.signal, mark: () => {} } },
+      { deadline: deadline.signal, opened: { mark: () => {} } },
     );
     await settle();
     expect(clients).toHaveLength(1);

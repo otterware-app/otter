@@ -1,13 +1,12 @@
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import type { z } from "zod";
 import { GMAIL_ACCESS_MISSING_MESSAGE } from "@otter/runtime/identity/google";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { platform, type Platform } from "@otter/runtime/platform";
-import { nextTurn, requestTimeout, throwIfAborted, unlessAborted } from "@otter/runtime/pool";
-import { mailActivity, requestSignal } from "../../activity.ts";
+import { nextTurn } from "@otter/runtime/pool";
+import { duringActivity, mailActivity } from "../../activity.ts";
 import { CurrentLane } from "@otter/runtime/connections/requests";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { SendUncertain, type Opened } from "../provider.ts";
@@ -33,38 +32,46 @@ type GmailRequest = {
   opened?: Opened;
 };
 
-type Exchange = { method: string; body?: string; opened?: Opened; signal?: AbortSignal };
+type Exchange = { method: string; body?: string; opened?: Opened };
 
-const exchange = (path: string, token: string, { method, body, opened, signal }: Exchange) =>
-  Effect.acquireUseRelease(
-    Effect.sync(() => requestTimeout(REQUEST_TIMEOUT_MS, signal)),
-    (timeout) =>
-      attempt(async (): Promise<unknown> => {
-        const response = await fetch(`${BASE_URL}${path}`, {
-          method,
-          body,
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          signal: timeout.signal,
-        });
-        throwIfAborted(timeout.signal);
-        opened?.mark("answered");
-        if (!response.ok) {
-          const detail = await response.text().catch(() => "");
-          const seconds = Number(response.headers.get("Retry-After"));
-          throw new GmailApiError(
-            response.status,
-            response.statusText,
-            detail,
-            Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0,
-          );
-        }
-        const text = await response.text();
-        throwIfAborted(timeout.signal);
-        opened?.mark("read");
-        return text ? JSON.parse(text) : {};
-      }),
-    (timeout, exit) => Effect.sync(() => (Exit.isSuccess(exit) ? timeout.done() : timeout.abort())),
+function refusal(response: Response, detail: string) {
+  const seconds = Number(response.headers.get("Retry-After"));
+  return new GmailApiError(
+    response.status,
+    response.statusText,
+    detail,
+    Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0,
   );
+}
+
+function exchange(path: string, token: string, { method, body, opened }: Exchange) {
+  let response: Response | undefined;
+  return attempt(async (signal): Promise<unknown> => {
+    response = await fetch(`${BASE_URL}${path}`, {
+      method,
+      body,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      signal,
+    });
+    if (signal.aborted) return;
+    opened?.mark("answered");
+    if (!response.ok) throw refusal(response, await response.text().catch(() => ""));
+    const text = await response.text();
+    if (signal.aborted) return;
+    opened?.mark("read");
+    return text ? JSON.parse(text) : {};
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: REQUEST_TIMEOUT_MS,
+      orElse: () =>
+        Effect.fail(
+          response && !response.ok
+            ? refusal(response, "")
+            : new DOMException("The request timed out.", "TimeoutError"),
+        ),
+    }),
+  );
+}
 
 function quotaDelay(accountId: string, error: GmailApiError, retries: number, background: boolean) {
   const { status, body, retryAfterMs } = error;
@@ -87,7 +94,6 @@ type GmailCall = {
   path: string;
   background: boolean;
   opened?: Opened;
-  signal: AbortSignal | undefined;
   check: Effect.Effect<void, Error>;
 };
 type Retries = { signedInAgain: boolean; quota: number; transient: number };
@@ -101,17 +107,14 @@ function isConfirmedRefusal(error: unknown): boolean {
 }
 
 const tokenWithinQuota = Effect.fnUntraced(function* (call: GmailCall) {
-  const { google, accountId, method, path, opened, signal, check } = call;
+  const { google, accountId, method, path, opened, check } = call;
   yield* check;
   if (!google.bypassGmailQuota?.(accountId))
-    yield* takeQuota(accountId, quotaCost(method, path), opened !== undefined, signal);
+    yield* takeQuota(accountId, quotaCost(method, path), opened !== undefined);
   yield* nextTurn;
   yield* check;
   opened?.mark("queued");
-  return yield* unlessAborted(
-    attempt(() => google.getAccessToken(accountId)),
-    signal,
-  );
+  return yield* attempt(() => google.getAccessToken(accountId));
 });
 
 function isTransient({ method, path }: GmailCall, error: unknown): boolean {
@@ -134,21 +137,18 @@ const recoverOrFail = Effect.fnUntraced(function* (
   error: Error,
   retries: Retries,
 ) {
-  const { google, accountId, path, background, signal } = call;
+  const { google, accountId, path, background } = call;
   const api = error instanceof GmailApiError ? error : undefined;
   if (api?.status === 401 && !retries.signedInAgain) {
     retries.signedInAgain = true;
-    yield* unlessAborted(
-      attempt(() => google.getAccessToken(accountId, { forceRefresh: true })),
-      signal,
-    );
+    yield* attempt(() => google.getAccessToken(accountId, { forceRefresh: true }));
     return;
   }
   const rateLimited = api?.rateLimited;
   const delay = rateLimited
     ? quotaDelay(accountId, api, retries.quota++, background)
     : transientDelay(call, error, retries.transient++);
-  if (delay !== undefined) return yield* unlessAborted(Effect.sleep(delay), signal);
+  if (delay !== undefined) return yield* Effect.sleep(delay);
   if (rateLimited) return yield* Effect.fail(api);
   const settingsHaveTheirOwnScope = path.startsWith("/settings/");
   if (api?.missingScope && !settingsHaveTheirOwnScope)
@@ -162,30 +162,25 @@ const request = Effect.fnUntraced(function* (
   init: GmailRequest,
 ): Effect.fn.Return<unknown, Error> {
   const { method = "GET", opened } = init;
-  const body = JSON.stringify(init.body);
+  const body = yield* evaluate(() => JSON.stringify(init.body));
   const background = (yield* CurrentLane) !== undefined;
   const owner =
     method === "GET" && (opened || background)
       ? mailActivity(accountId)
       : mailboxSession(accountId);
-  const signal = requestSignal(owner, opened?.signal);
-  const check = evaluate(() => {
-    owner.assertActive();
-    throwIfAborted(signal);
-  });
+  const check = evaluate(owner.assertActive);
   const { google } = platform();
-  const call: GmailCall = { google, accountId, method, path, background, opened, signal, check };
+  const call: GmailCall = { google, accountId, method, path, background, opened, check };
   const submitting = isSubmission(path);
-  const signalInFlight = submitting ? undefined : signal;
+
   const retries: Retries = { signedInAgain: false, quota: 0, transient: 0 };
 
   for (;;) {
-    const token = yield* tokenWithinQuota(call);
+    const token = yield* duringActivity(owner, tokenWithinQuota(call));
     yield* check;
     opened?.mark("signedIn");
-    const answer = yield* Effect.result(
-      exchange(path, token, { method, body, opened, signal: signalInFlight }),
-    );
+    const sent = exchange(path, token, { method, body, opened });
+    const answer = yield* Effect.result(submitting ? sent : duringActivity(owner, sent));
     if (Result.isSuccess(answer)) {
       if (!submitting) yield* check;
       return answer.success;
@@ -193,7 +188,7 @@ const request = Effect.fnUntraced(function* (
     const error = answer.failure;
     if (submitting && !isConfirmedRefusal(error)) return yield* new SendUncertain({ cause: error });
     yield* check;
-    yield* recoverOrFail(call, error, retries);
+    yield* duringActivity(owner, recoverOrFail(call, error, retries));
   }
 });
 

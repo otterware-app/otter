@@ -12,6 +12,7 @@ const openMessage = (...args: Parameters<typeof readMessage>) =>
   Effect.runPromise(readMessage(...args));
 
 const forgetMessage = vi.hoisted(() => vi.fn());
+let signal: AbortSignal | undefined;
 const provider = {
   kind: "gmail",
   currentMessageId: vi.fn<(accountId: string, id: string) => string>((_accountId, id) => id),
@@ -31,7 +32,13 @@ vi.mock("@otter/extension-mail/core/providers/index", () => ({
       getMessage: (...request: Parameters<typeof getMessage>) =>
         Effect.andThen(
           Effect.map(CurrentLane, (lane) => lanes.push(lane)),
-          getMessage(...request),
+          Effect.forkChild(
+            Effect.promise((active) => {
+              signal = active;
+              return new Promise<never>(() => {});
+            }),
+            { startImmediately: true },
+          ).pipe(Effect.andThen(getMessage(...request))),
         ),
     };
   },
@@ -46,6 +53,7 @@ const ME = "me@gmail.test";
 const detail = (id: string) => ({ id, bodyText: "Hi" }) as MessageDetail;
 
 beforeEach(() => {
+  signal = undefined;
   cached.clear();
   logged.length = 0;
   forgetMessage.mockReset();
@@ -85,9 +93,7 @@ describe("opening a message", () => {
 
   it("gives up at its deadline, waiting its turn included, and logs no one's mail", async () => {
     vi.useFakeTimers();
-    let signal: AbortSignal | undefined;
     provider.getMessage.mockImplementation((_accountId, _id, opened) => {
-      signal = opened?.signal;
       opened?.mark("queued");
       return new Promise(() => {});
     });
@@ -105,9 +111,7 @@ describe("opening a message", () => {
   });
 
   it("is null once the mailbox no longer has it and aborts any sibling work", async () => {
-    let signal: AbortSignal | undefined;
-    provider.getMessage.mockImplementation((_accountId, _id, opened) => {
-      signal = opened?.signal;
+    provider.getMessage.mockImplementation(() => {
       return Promise.reject(new Error("gone"));
     });
     expect(await openMessage(ME, "m4")).toBeNull();
@@ -137,7 +141,6 @@ describe("opening a message", () => {
     const explicit = openMessage(ME, "m5");
     expect(provider.getMessage).toHaveBeenCalledTimes(2);
     expect(provider.getMessage).toHaveBeenNthCalledWith(2, ME, "m5", {
-      signal: expect.any(AbortSignal),
       mark: expect.any(Function),
     });
 

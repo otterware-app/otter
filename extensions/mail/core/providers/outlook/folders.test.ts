@@ -1,3 +1,4 @@
+import { unlessAborted } from "@otter/runtime/pool";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -75,7 +76,7 @@ describe("Outlook readMailbox cancellation", () => {
     });
 
     await expect(
-      Effect.runPromise(readMailbox(ME, { signal: deadline.signal, mark: () => {} })),
+      Effect.runPromise(unlessAborted(readMailbox(ME, { mark: () => {} }), deadline.signal)),
     ).rejects.toThrow("timed out");
 
     expect(mailboxOf(ME)?.categories).toEqual([{ name: "Important", color: "preset0" }]);
@@ -91,7 +92,6 @@ describe("Outlook readMailbox cancellation", () => {
 
     const result = await Effect.runPromise(
       readMailbox(ME, {
-        signal: new AbortController().signal,
         mark: () => {},
       }),
     );
@@ -113,7 +113,7 @@ describe("Outlook readMailbox cancellation", () => {
       throw reason;
     });
     await expect(
-      Effect.runPromise(readMailbox(ME, { signal: deadline.signal, mark: () => {} })),
+      Effect.runPromise(unlessAborted(readMailbox(ME, { mark: () => {} }), deadline.signal)),
     ).rejects.toThrow("timed out");
     expect(graphBatch).toHaveBeenCalledTimes(1);
 
@@ -151,7 +151,7 @@ describe("Outlook readMailbox cancellation", () => {
     });
 
     await expect(
-      Effect.runPromise(readMailbox(ME, { signal: deadline.signal, mark: () => {} })),
+      Effect.runPromise(unlessAborted(readMailbox(ME, { mark: () => {} }), deadline.signal)),
     ).rejects.toThrow("timed out");
     expect(graphBatch).toHaveBeenCalledTimes(1);
     expect(mailboxOf(ME)?.wellKnown.recoverableitemsdeletions).toBeUndefined();
