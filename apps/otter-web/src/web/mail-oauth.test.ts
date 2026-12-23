@@ -1,6 +1,7 @@
+import { mockHttp } from "@otter/core/testing";
 import * as Effect from "effect/Effect";
 import { SignInCancelledError } from "@otter/core";
-import { accountStore, setPlatform, type Platform } from "@otter/core/testing";
+import { accountStore, setTestHost, type Platform } from "@otter/core/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { webGoogleAuth, webMicrosoftAuth } from "./mail-oauth";
@@ -29,11 +30,11 @@ function setup() {
       saved.set(name, data);
     },
   } as unknown as Platform["files"];
-  const host = { files, page: { request } as unknown as Page, relayUrl };
+  const host = { page: { request } as unknown as Page, relayUrl };
   const broadcast = vi.fn();
-  setPlatform({ files, broadcast, log: vi.fn() } as unknown as Platform);
+  setTestHost({ files, broadcast, log: vi.fn() } as unknown as Platform);
   const fetch = vi.fn();
-  vi.stubGlobal("fetch", fetch);
+  mockHttp(fetch);
   return { host, saved, request, fetch, broadcast };
 }
 
@@ -47,7 +48,7 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
   it("routes the popup to its originating tab and stores credentials separately", async () => {
     const { host, saved, request } = setup();
     const auth = authFor(host);
-    const account = await auth.addAccount(email, ["calendar"], 42);
+    const account = await Effect.runPromise(auth.addAccount(email, ["calendar"], 42));
     expect(request).toHaveBeenCalledWith(
       requestKind,
       { loginHint: email, services: ["calendar"] },
@@ -67,10 +68,10 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
     const { host, saved } = setup();
     saved.set(file, JSON.stringify({ [email]: { format: 3 }, other: { format: 2 } }));
     const auth = authFor(host);
-    await auth.load();
+    await Effect.runPromise(auth.load());
     expect(auth.isSignedIn(email)).toBe(false);
-    await auth.addAccount(email);
-    await auth.removeTokens(email);
+    await Effect.runPromise(auth.addAccount(email));
+    await Effect.runPromise(auth.removeTokens(email));
     expect(JSON.parse(saved.get(file)!)).toEqual({ other: { format: 2 } });
   });
 
@@ -89,8 +90,8 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
       }),
     );
     const auth = authFor(host);
-    await auth.load();
-    expect(await auth.getAccessToken(email)).toBe("installed");
+    await Effect.runPromise(auth.load());
+    expect(await Effect.runPromise(auth.getAccessToken(email))).toBe("installed");
     expect(fetch).not.toHaveBeenCalled();
     fetch.mockResolvedValueOnce(
       Response.json({
@@ -100,7 +101,7 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
         ...(provider === "outlook" ? { sealed: "rotated" } : {}),
       }),
     );
-    expect(await auth.getIdToken(email)).toBe("identity");
+    expect(await Effect.runPromise(auth.getIdToken(email))).toBe("identity");
     expect(fetch).toHaveBeenCalledWith(
       relayUrl + "/v1/" + provider + "/token",
       expect.objectContaining({
@@ -121,10 +122,10 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
     const { host, saved, request } = setup();
     const auth = authFor(host);
     request.mockImplementationOnce(async () => {
-      setPlatform({} as Platform);
+      setTestHost({} as Platform);
       return result;
     });
-    await expect(auth.addAccount()).rejects.toThrow("Otter account changed");
+    await expect(Effect.runPromise(auth.addAccount())).rejects.toThrow("Otter account changed");
     expect(saved.size).toBe(0);
     expect(auth.isSignedIn(email)).toBe(false);
   });
@@ -137,7 +138,7 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
       await Effect.runPromise(accountStore.removeAccount(email));
       return result;
     });
-    await expect(auth.addAccount()).rejects.toThrow();
+    await expect(Effect.runPromise(auth.addAccount())).rejects.toThrow();
     expect(saved.has(file)).toBe(false);
     expect(await Effect.runPromise(accountStore.getAccount(email))).toBeNull();
   });
@@ -145,21 +146,23 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
   it("does not suppress popup cancellation", async () => {
     const { host, request, saved } = setup();
     request.mockRejectedValueOnce(new Error(SIGN_IN_CANCELLED));
-    await expect(authFor(host).addAccount()).rejects.toThrow(SignInCancelledError);
+    await expect(Effect.runPromise(authFor(host).addAccount())).rejects.toThrow(
+      SignInCancelledError,
+    );
     expect(saved.size).toBe(0);
   });
 
   it("discards a 410 from an older sign-in without revoking a replacement", async () => {
     const { host, fetch, broadcast, request } = setup();
     const auth = authFor(host);
-    await auth.addAccount(email);
+    await Effect.runPromise(auth.addAccount(email));
     fetch.mockImplementationOnce(async () => {
       request.mockResolvedValueOnce({ ...result, sealed: "replacement", accessToken: "second" });
-      await auth.addAccount(email);
+      await Effect.runPromise(auth.addAccount(email));
       return new Response(null, { status: 410 });
     });
-    await expect(auth.getIdToken(email)).rejects.toThrow("Signed out");
-    expect(await auth.getAccessToken(email)).toBe("second");
+    await expect(Effect.runPromise(auth.getIdToken(email))).rejects.toThrow("Signed out");
+    expect(await Effect.runPromise(auth.getAccessToken(email))).toBe("second");
     expect(broadcast).not.toHaveBeenCalled();
   });
 });
@@ -167,8 +170,10 @@ describe.each(["gmail", "outlook"])("web %s", (provider) => {
 it("keeps the previous Outlook sign-in if a refresh omitted the rotated grant", async () => {
   const { host, fetch } = setup();
   const auth = webMicrosoftAuth(host);
-  await auth.addAccount(email);
+  await Effect.runPromise(auth.addAccount(email));
   fetch.mockResolvedValueOnce(Response.json({ accessToken: "incomplete", expiresIn: 3600 }));
-  await expect(auth.getIdToken(email)).rejects.toThrow("did not return a refresh token");
-  expect(await auth.getAccessToken(email)).toBe("access");
+  await expect(Effect.runPromise(auth.getIdToken(email))).rejects.toThrow(
+    "did not return a refresh token",
+  );
+  expect(await Effect.runPromise(auth.getAccessToken(email))).toBe("access");
 });

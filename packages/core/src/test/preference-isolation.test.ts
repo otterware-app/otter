@@ -1,7 +1,7 @@
 import { ProviderSignedOut } from "@otter/contracts/failures";
 import * as S from "effect/Schema";
 import { storedMutation } from "@otter/runtime/identity/outbox";
-import { answering } from "@otter/runtime/testing";
+import { testClock, answering } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -32,7 +32,8 @@ import {
   onUiPreferencesChanged,
 } from "@otter/runtime/preferences/preferences";
 import { openPreferences } from "@otter/runtime/preferences/start";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { followMailPreferences } from "@otter/extension-mail/core/preferences";
 import { followMailboxArrangement } from "@otter/extension-mail/core/sync/mail-sync";
 import { followAliasMailApart } from "@otter/extension-mail/core/accounts/alias-mailboxes";
@@ -58,7 +59,9 @@ vi.mock("@otter/runtime/identity/relay-transport", () => ({
     },
   ),
 }));
-vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({ followMailboxArrangement: vi.fn() }));
+vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
+  followMailboxArrangement: vi.fn(() => Effect.void),
+}));
 vi.mock("@otter/extension-mail/core/accounts/alias-mailboxes", () => ({
   followAliasMailApart: vi.fn(),
 }));
@@ -84,15 +87,17 @@ const personal = {
 const rules = [{ key: "mod+p", command: "label.move:Private" }];
 
 const cleanup: (() => Promise<void>)[] = [];
+let time: Awaited<ReturnType<typeof testClock>>;
+
 afterEach(async () => {
   for (const close of cleanup.splice(0).toReversed()) await close();
   sent.length = 0;
   vi.clearAllMocks();
-  vi.useRealTimers();
 });
 
 async function fixture(installed = false) {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  time = await testClock();
+  cleanup.push(time.close);
   const database = new DatabaseSync(":memory:");
   const files = new Map<string, string>();
   const secrets = new Map<string, string>();
@@ -140,19 +145,18 @@ async function fixture(installed = false) {
   let close: (() => Promise<void>) | undefined;
   async function open() {
     await close?.();
-    setPlatform({ ...host } as unknown as Platform);
+    setTestHost({ ...host } as unknown as Platform);
     const stop = openAccountSync();
-    const stopMail = followMailPreferences();
     const scope = Scope.makeUnsafe();
+    await time.run(Scope.provide(followMailPreferences, scope));
     close = async () => {
-      await Effect.runPromise(Scope.close(scope, Exit.void));
-      stopMail();
-      await Effect.runPromise(stop());
+      await time.run(Scope.close(scope, Exit.void));
+      await time.run(stop());
       forgetSession();
     };
-    await Effect.runPromise(loadOtterAccount(selectAccountData));
-    const api = await Effect.runPromise(openPreferences);
-    await Effect.runPromise(Scope.provide(api.follow, scope));
+    await time.run(loadOtterAccount(selectAccountData));
+    const api = await time.run(openPreferences);
+    await time.run(Scope.provide(api.follow, scope));
   }
   cleanup.push(async () => {
     await close?.();
@@ -162,17 +166,17 @@ async function fixture(installed = false) {
   return { database, files, broadcast, queued, open };
 }
 
-const readKeys = () => Effect.runPromise(keybindings.read());
-const settings = () => Effect.runPromise(settingsApi.get());
-const follow = () => Effect.runPromise(followPreferences);
+const readKeys = () => time.run(keybindings.read());
+const settings = () => time.run(settingsApi.get());
+const follow = () => time.run(followPreferences);
 const expire = () =>
-  expect(Effect.runPromise(relayRequest("GET", "/expired"))).rejects.toMatchObject({
+  expect(time.run(relayRequest("GET", "/expired"))).rejects.toMatchObject({
     status: 401,
   });
 
 it("opens with a damaged preference, keeping the others and its bytes", async () => {
   const { database, open } = await fixture(true);
-  await Effect.runPromise(
+  await time.run(
     mutate([
       { op: "pref.set", name: "keybindings", value: rules },
       { op: "pref.set", name: hidden, value: "[]" },
@@ -182,7 +186,7 @@ it("opens with a damaged preference, keeping the others and its bytes", async ()
   const damage = database.prepare("UPDATE agent_entries SET value = ? WHERE key = ?");
   for (const name of ["keybindings", hidden]) damage.run('{"x":', prefKey(name));
   await open();
-  const shown = await Effect.runPromise(readUiPreferences());
+  const shown = await time.run(readUiPreferences());
   expect(shown[favorite]).toBe('["kept"]');
   // The device's own copy stands in for the damaged one.
   expect(shown[hidden]).toBe(personal[hidden]);
@@ -195,10 +199,10 @@ it("imports an installed profile once and never queues it for the next account, 
   const { files, queued, open } = await fixture(true);
   const original = new Map(files);
   const first = accountDataId()!;
-  expect(await Effect.runPromise(readUiPreferences())).toEqual(personal);
-  await Effect.runPromise(mutate([{ op: "pref.set", name: favorite, value: '["a:newer"]' }]));
+  expect(await time.run(readUiPreferences())).toEqual(personal);
+  await time.run(mutate([{ op: "pref.set", name: favorite, value: '["a:newer"]' }]));
   await follow();
-  expect(await Effect.runPromise(readUiPreferences())).toEqual({
+  expect(await time.run(readUiPreferences())).toEqual({
     ...personal,
     [favorite]: '["a:newer"]',
   });
@@ -223,14 +227,14 @@ it("imports an installed profile once and never queues it for the next account, 
   expect(JSON.stringify(queued())).not.toMatch(
     /\$owner|\$canImport|search:recent|labs:local|launchAtLogin/,
   );
-  await Effect.runPromise(syncAccountData());
+  await time.run(syncAccountData());
   expect(sent[0]!.mutations.length).toBeGreaterThan(0);
   expect(files).toEqual(original);
-  await Effect.runPromise(signInWithSession("b"));
+  await time.run(signInWithSession("b"));
   const second = accountDataId()!;
   expect(second).not.toBe(first);
   await follow();
-  expect(await Effect.runPromise(readUiPreferences())).toEqual({});
+  expect(await time.run(readUiPreferences())).toEqual({});
   expect(await readKeys()).toEqual({ rules: null });
   expect(await settings()).toMatchObject({
     usageAnalytics: null,
@@ -238,36 +242,32 @@ it("imports an installed profile once and never queues it for the next account, 
     launchAtLogin: false,
   });
   expect(queued()).toEqual([]);
-  const ui = await Effect.runPromise(preferences.getUi());
+  const ui = await time.run(preferences.getUi());
   expect(ui).toEqual({ [fields.owner]: second, [fields.canImport]: "false" });
   await expect(
-    Effect.runPromise(
-      preferences.setUi({ owner: first, key: favorite, value: personal[favorite] }),
-    ),
+    time.run(preferences.setUi({ owner: first, key: favorite, value: personal[favorite] })),
   ).rejects.toThrow("account changed");
-  await Effect.runPromise(
+  await time.run(
     preferences.setUi({ owner: second, key: hidden, value: personal[hidden], missing: true }),
   );
-  await Effect.runPromise(syncAccountData());
+  await time.run(syncAccountData());
   expect(sent.at(-1)!.mutations).toEqual([]);
-  await Effect.runPromise(preferences.setUi({ owner: second, key: hidden, value: '["b:own"]' }));
+  await time.run(preferences.setUi({ owner: second, key: hidden, value: '["b:own"]' }));
   await open();
   await follow();
   expect(accountDataId()).toBe(second);
-  expect(await Effect.runPromise(readUiPreferences())).toEqual({ [hidden]: '["b:own"]' });
+  expect(await time.run(readUiPreferences())).toEqual({ [hidden]: '["b:own"]' });
   expect(queued()).toEqual([{ op: "pref.set", name: hidden, value: '["b:own"]' }]);
 });
 
 it("keeps standalone choices separate from account edits and restores unsent edits after a 401", async () => {
   const { files, queued, open } = await fixture();
-  await Effect.runPromise(
-    preferences.setUi({ owner: null, key: "mail:sidebar", value: "desktop" }),
-  );
-  await Effect.runPromise(settingsApi.set({ notificationsMode: "off", launchAtLogin: false }));
-  await Effect.runPromise(keybindings.write({ rules: [{ key: "mod+b", command: "desktop" }] }));
+  await time.run(preferences.setUi({ owner: null, key: "mail:sidebar", value: "desktop" }));
+  await time.run(settingsApi.set({ notificationsMode: "off", launchAtLogin: false }));
+  await time.run(keybindings.write({ rules: [{ key: "mod+b", command: "desktop" }] }));
   const device = new Map(files);
   expect(queued()).toEqual([]);
-  await Effect.runPromise(signInWithSession("a"));
+  await time.run(signInWithSession("a"));
   const owner = accountDataId()!;
   await follow();
   expect(queued()).toContainEqual({
@@ -276,17 +276,17 @@ it("keeps standalone choices separate from account edits and restores unsent edi
     value: "desktop",
     missing: true,
   });
-  await Effect.runPromise(preferences.setUi({ owner, key: favorite, value: personal[favorite] }));
-  await Effect.runPromise(
+  await time.run(preferences.setUi({ owner, key: favorite, value: personal[favorite] }));
+  await time.run(
     preferences.setUi({ owner, key: "mail:sidebar", value: personal["mail:sidebar"] }),
   );
-  await Effect.runPromise(settingsApi.set({ notificationsMode: "all", usageAnalytics: true }));
-  await Effect.runPromise(keybindings.write({ rules }));
+  await time.run(settingsApi.set({ notificationsMode: "all", usageAnalytics: true }));
+  await time.run(keybindings.write({ rules }));
   const pending = queued();
   expect(files).toEqual(device);
   await expire();
   expect(accountDataId()).toBe(owner);
-  expect(await Effect.runPromise(readUiPreferences())).toEqual({ "mail:sidebar": "desktop" });
+  expect(await time.run(readUiPreferences())).toEqual({ "mail:sidebar": "desktop" });
   expect(await settings()).toMatchObject({
     notificationsMode: "off",
     usageAnalytics: null,
@@ -294,9 +294,9 @@ it("keeps standalone choices separate from account edits and restores unsent edi
   });
   expect(await readKeys()).toEqual({ rules: [{ key: "mod+b", command: "desktop" }] });
   await open();
-  await Effect.runPromise(signInWithSession("a"));
+  await time.run(signInWithSession("a"));
   expect(accountDataId()).toBe(owner);
-  expect(await Effect.runPromise(readUiPreferences())).toMatchObject({
+  expect(await time.run(readUiPreferences())).toMatchObject({
     [favorite]: personal[favorite],
     "mail:sidebar": personal["mail:sidebar"],
   });
@@ -308,10 +308,10 @@ it("keeps standalone choices separate from account edits and restores unsent edi
   });
   expect(queued()).toEqual(pending);
   await expire();
-  await Effect.runPromise(signOut());
-  await Effect.runPromise(signInWithSession("b"));
+  await time.run(signOut());
+  await time.run(signInWithSession("b"));
   await follow();
-  expect(await Effect.runPromise(readUiPreferences())).toEqual({});
+  expect(await time.run(readUiPreferences())).toEqual({});
   expect(await settings()).toMatchObject({
     notificationsMode: "inbox",
     usageAnalytics: null,
@@ -324,10 +324,10 @@ it("keeps standalone choices separate from account edits and restores unsent edi
 
 it("removes account-specific mailbox and calendar arrangement before the next account sync", async () => {
   const { broadcast } = await fixture();
-  await Effect.runPromise(signInWithSession("a"));
+  await time.run(signInWithSession("a"));
   const owner = accountDataId()!;
   for (const key of ["mail:mailboxes", "mail:alias-mail-apart", "calendar:off"] as const) {
-    await Effect.runPromise(preferences.setUi({ key, owner, value: personal[key] }));
+    await time.run(preferences.setUi({ key, owner, value: personal[key] }));
   }
   expect(followMailboxArrangement).toHaveBeenLastCalledWith(personal["mail:mailboxes"]);
   expect(followAliasMailApart).toHaveBeenLastCalledWith(personal["mail:alias-mail-apart"]);
@@ -335,7 +335,7 @@ it("removes account-specific mailbox and calendar arrangement before the next ac
   const off = onUiPreferencesChanged(changed);
   broadcast.mockClear();
   try {
-    await Effect.runPromise(signInWithSession("b"));
+    await time.run(signInWithSession("b"));
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({}));
     expect(followMailboxArrangement).toHaveBeenLastCalledWith(undefined);
     expect(followAliasMailApart).toHaveBeenLastCalledWith(undefined);
@@ -359,15 +359,15 @@ it("preserves unrelated installed fields on disk without importing them", async 
     }),
   );
   await open();
-  await Effect.runPromise(preferences.setUi({ owner: null, key: favorite, value: "desktop" }));
+  await time.run(preferences.setUi({ owner: null, key: favorite, value: "desktop" }));
   expect(JSON.parse(files.get("ui-preferences.json")!)).toEqual({
     "otter:labs:local": "local",
     "otter:theme": "grove",
     [favorite]: "desktop",
   });
-  await Effect.runPromise(signInWithSession("a"));
+  await time.run(signInWithSession("a"));
   await follow();
-  expect(await Effect.runPromise(readUiPreferences())).toEqual({
+  expect(await time.run(readUiPreferences())).toEqual({
     [favorite]: "desktop",
     "otter:theme": "grove",
   });
@@ -376,12 +376,10 @@ it("preserves unrelated installed fields on disk without importing them", async 
 
 it("ignores an older bootstrap and refuses local settings or transport metadata as UI writes", async () => {
   const { queued } = await fixture();
-  await Effect.runPromise(signInWithSession("a"));
+  await time.run(signInWithSession("a"));
   const owner = accountDataId()!;
-  await Effect.runPromise(preferences.setUi({ key: favorite, value: "explicit", owner }));
-  await Effect.runPromise(
-    preferences.setUi({ key: favorite, value: "bootstrap", owner, missing: true }),
-  );
+  await time.run(preferences.setUi({ key: favorite, value: "explicit", owner }));
+  await time.run(preferences.setUi({ key: favorite, value: "bootstrap", owner, missing: true }));
   for (const key of [
     fields.owner,
     fields.canImport,
@@ -389,26 +387,26 @@ it("ignores an older bootstrap and refuses local settings or transport metadata 
     "keybindings",
     "otter:labs:local",
   ]) {
-    await expect(
-      Effect.runPromise(preferences.setUi({ key, owner, value: "unsafe" })),
-    ).rejects.toThrow("Invalid UI preference");
+    await expect(time.run(preferences.setUi({ key, owner, value: "unsafe" }))).rejects.toThrow(
+      "Invalid UI preference",
+    );
   }
-  expect(await Effect.runPromise(readUiPreferences())).toEqual({ [favorite]: "explicit" });
+  expect(await time.run(readUiPreferences())).toEqual({ [favorite]: "explicit" });
   expect(queued()).toEqual([{ op: "pref.set", name: favorite, value: "explicit" }]);
 });
 
 it("rejects a delayed label shortcut write and read after the owner has changed", async () => {
   const { queued, files } = await fixture();
-  await Effect.runPromise(signInWithSession("a"));
+  await time.run(signInWithSession("a"));
   const owner = accountDataId()!;
   const write = keybindings.write({ owner, rules });
   const read = keybindings.read({ owner });
-  await Effect.runPromise(signInWithSession("b"));
+  await time.run(signInWithSession("b"));
   const own = [{ key: "mod+t", command: "label.move:Current" }];
-  await Effect.runPromise(keybindings.write({ owner: accountDataId(), rules: own }));
-  await expect(Effect.runPromise(write)).rejects.toThrow("account changed");
-  await expect(Effect.runPromise(read)).rejects.toThrow("account changed");
-  await expect(Effect.runPromise(keybindings.write({ owner: null, rules }))).rejects.toThrow(
+  await time.run(keybindings.write({ owner: accountDataId(), rules: own }));
+  await expect(time.run(write)).rejects.toThrow("account changed");
+  await expect(time.run(read)).rejects.toThrow("account changed");
+  await expect(time.run(keybindings.write({ owner: null, rules }))).rejects.toThrow(
     "account changed",
   );
   expect(await readKeys()).toEqual({ rules: own });

@@ -1,66 +1,83 @@
-import * as Option from "effect/Option";
+import * as Clock from "effect/Clock";
+import { OperationFailed, ProviderTimedOut, isProviderFailure } from "@otter/contracts/failures";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { attempt } from "../effects.ts";
-import { requestTimeout } from "../pool.ts";
-import { platform } from "../platform.ts";
 import {
-  connectionFailure,
-  providerRefusal,
-  retryAt,
-  type ProviderFailure,
-} from "../connections/provider-failure.ts";
-import { OperationFailed } from "@otter/contracts/failures";
+  FetchHttpClient,
+  HttpBody,
+  HttpClient,
+  HttpClientRequest,
+  HttpClientResponse,
+  type HttpMethod,
+} from "effect/http";
+import { httpCause, httpClient } from "../http.ts";
+import { unlessAborted } from "../pool.ts";
+import { Device } from "../services.ts";
+import { connectionFailure, providerRefusal, retryAt } from "../connections/provider-failure.ts";
 
-const refusal = S.Struct({ error: S.optional(S.String) });
-const readRefusalOption = S.decodeUnknownOption(refusal);
+const refusal = HttpClientResponse.schemaBodyJson(S.Struct({ error: S.optional(S.String) }));
+const readBody = HttpClientResponse.schemaBodyJson(S.Json);
 
-export const request = Effect.fnUntraced(function* <T = unknown>(
-  method: string,
+export const relayClient = Effect.fnUntraced(function* (
+  relayUrl: string,
+  relaySession: "cookie" | "bearer",
+) {
+  return (yield* httpClient).pipe(
+    HttpClient.mapRequest(HttpClientRequest.prependUrl(relayUrl)),
+    HttpClient.transformResponse(
+      Effect.provideService(FetchHttpClient.RequestInit, {
+        credentials: relaySession === "cookie" ? "include" : "omit",
+      }),
+    ),
+    HttpClient.withScope,
+  );
+});
+
+export const request = Effect.fnUntraced(function* (
+  method: HttpMethod.HttpMethod,
   route: string,
   opts: { body?: unknown; token?: string | null; signal?: AbortSignal } = {},
-  host = platform(),
-): Effect.fn.Return<T, OperationFailed | ProviderFailure> {
-  return yield* Effect.acquireUseRelease(
-    Effect.sync(() => requestTimeout(20_000, opts.signal)),
-    ({ signal }) =>
-      Effect.gen(function* () {
-        const response = yield* attempt(() =>
-          fetch(`${host.relayUrl}${route}`, {
-            method,
-            credentials: host.relaySession === "cookie" ? "include" : "omit",
-            headers: {
-              ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
-              ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
-            },
-            body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-            signal,
+) {
+  const { relayUrl, relaySession } = yield* Device;
+  const client = yield* relayClient(relayUrl, relaySession);
+  const run = Effect.gen(function* () {
+    const message = HttpClientRequest.make(method)(route, {
+      headers: opts.token ? { authorization: `Bearer ${opts.token}` } : {},
+      body:
+        opts.body === undefined
+          ? undefined
+          : HttpBody.raw(JSON.stringify(opts.body), { contentType: "application/json" }),
+    });
+    const response = yield* client
+      .execute(message)
+      .pipe(Effect.mapError((error) => httpCause(error)));
+    if (response.status < 200 || response.status >= 300) {
+      const body = yield* refusal(response).pipe(Effect.orElseSucceed(() => null));
+      return yield* providerRefusal(
+        response.status,
+        body?.error || `The relay answered ${response.status}.`,
+        retryAt(response.headers["retry-after"] ?? null, yield* Clock.currentTimeMillis),
+      );
+    }
+    if (response.status === 204) return null;
+    return yield* readBody(response).pipe(
+      Effect.mapError((error) => new OperationFailed({ message: error.message })),
+    );
+  });
+  return yield* unlessAborted(Effect.scoped(run), opts.signal).pipe(
+    Effect.mapError((error) =>
+      isProviderFailure(error) || S.is(OperationFailed)(error)
+        ? error
+        : connectionFailure(error, `Can't reach Otter's servers (${String(error)}).`),
+    ),
+    Effect.timeoutOrElse({
+      duration: 20_000,
+      orElse: () =>
+        Effect.fail(
+          new ProviderTimedOut({
+            message: "Can't reach Otter's servers (TimeoutError: The request timed out.).",
           }),
-        ).pipe(
-          Effect.mapError((err) =>
-            connectionFailure(err, `Can't reach Otter's servers (${String(err)}).`),
-          ),
-        );
-        if (!response.ok) {
-          const raw = yield* attempt(() => response.json()).pipe(
-            Effect.catch(() => Effect.succeed(null)),
-          );
-          const error = Option.getOrUndefined(readRefusalOption(raw))?.error;
-          return yield* Effect.fail(
-            providerRefusal(
-              response.status,
-              error || `The relay answered ${response.status}.`,
-              retryAt(response.headers.get("Retry-After")),
-            ),
-          );
-        }
-        return response.status === 204
-          ? null
-          : yield* attempt(() => response.json()).pipe(
-              Effect.mapError((error) => new OperationFailed({ message: error.message })),
-            );
-      }),
-    (deadline, exit) =>
-      Effect.sync(() => (exit._tag === "Failure" ? deadline.abort() : deadline.done())),
+        ),
+    }),
   );
 });

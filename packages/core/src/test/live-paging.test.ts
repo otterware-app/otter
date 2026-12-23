@@ -4,7 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import * as store from "@otter/extension-mail/core/storage/mail-store";
 import {
   forgetLiveCursors,
@@ -12,7 +13,7 @@ import {
   reconcileUnread,
   stopPaging,
 } from "@otter/extension-mail/core/sync/live-paging";
-import { gate } from "@otter/runtime/testing";
+import { testClock, gate } from "@otter/runtime/testing";
 
 const { listIds, getSummaries } = vi.hoisted(() => ({
   listIds: vi.fn<() => Promise<{ ids: string[]; nextPageToken?: string }>>(),
@@ -41,9 +42,11 @@ const row: MessageSummary = {
   hasAttachments: false,
 };
 
-beforeEach(() => {
+let timer: Awaited<ReturnType<typeof testClock>>;
+beforeEach(async () => {
+  timer = await testClock();
   database = new DatabaseSync(":memory:");
-  setPlatform({
+  setTestHost({
     database: () => database,
     log: vi.fn(),
     broadcast: vi.fn(),
@@ -52,28 +55,27 @@ beforeEach(() => {
   getSummaries.mockReset().mockResolvedValue([row]);
 });
 
-afterEach(() => {
+afterEach(async () => {
   stopPaging();
   database.close();
-  vi.useRealTimers();
+  await timer.close();
 });
 
 const read = () => store.getThreadsPage(accountId, labelId, 0, 50);
-const page = () => Effect.runPromise(pageWithLiveFill([{ accountId, labelId }], 50, read));
+const page = () => timer.run(pageWithLiveFill([{ accountId, labelId }], 50, read));
 
 it("lets a second reader join a fill after the first reader's deadline", async () => {
-  vi.useFakeTimers();
   const waiting = gate();
   listIds.mockImplementationOnce(async () => {
     await waiting.promise;
     return { ids: [row.id] };
   });
   const first = page();
-  await vi.advanceTimersByTimeAsync(2501);
+  await timer.adjust(2501);
   expect(await first).toEqual({ messages: [], more: true });
   const next = page();
   waiting.resolve();
-  await vi.advanceTimersByTimeAsync(5);
+  await timer.adjust(5);
   expect(await next).toMatchObject({ messages: [{ id: row.id }], more: false });
   expect(listIds).toHaveBeenCalledOnce();
 });
@@ -88,7 +90,7 @@ it("keeps a concurrent sync's newer copy when the slow page arrives", async () =
   });
   const active = page();
   await started.promise;
-  await Effect.runPromise(store.upsertMessages(accountId, [{ ...row, subject: "Newer" }]));
+  await timer.run(store.upsertMessages(accountId, [{ ...row, subject: "Newer" }]));
   release.resolve();
   expect(await active).toMatchObject({ messages: [{ subject: "Newer" }] });
 });
@@ -108,14 +110,14 @@ it("drops a removed mailbox's fill and keeps the replacement's cursor independen
   listIds.mockResolvedValueOnce({ ids: [] });
   expect(await page()).toEqual({ messages: [], more: false });
   release.resolve();
-  await Effect.runPromise(Effect.yieldNow);
-  expect((await Effect.runPromise(read())).messages).toEqual([]);
+  await timer.run(Effect.yieldNow);
+  expect((await timer.run(read())).messages).toEqual([]);
 });
 
 it("cancels the unread correction before shutdown and does no late SQLite writes", async () => {
   const started = gate(),
     release = gate();
-  await Effect.runPromise(
+  await timer.run(
     store.upsertLabels(accountId, [{ id: labelId, name: labelId, type: "system", unread: 2 }]),
   );
   listIds.mockImplementationOnce(async () => {
@@ -123,15 +125,15 @@ it("cancels the unread correction before shutdown and does no late SQLite writes
     await release.promise;
     return { ids: [row.id] };
   });
-  reconcileUnread(accountId, labelId);
-  reconcileUnread(accountId, labelId);
+  await timer.run(reconcileUnread(accountId, labelId));
+  await timer.run(reconcileUnread(accountId, labelId));
   await started.promise;
   stopPaging();
   release.resolve();
-  await Effect.runPromise(Effect.yieldNow);
+  await timer.run(Effect.yieldNow);
   expect(listIds).toHaveBeenCalledOnce();
   expect(getSummaries).not.toHaveBeenCalled();
-  expect((await Effect.runPromise(read())).messages).toEqual([]);
+  expect((await timer.run(read())).messages).toEqual([]);
 });
 
 it("stops a provider repeating its page token and leaves a failed request retryable", async () => {

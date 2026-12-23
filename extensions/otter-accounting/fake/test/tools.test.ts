@@ -1,8 +1,9 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform } from "@otter/core/testing";
+import { setTestHost, testHttpClient, setTestHttpClient } from "@otter/core/testing";
 import { utf8Decode, utf8Encode, type AgentTool } from "@otter/core/extension-kit";
 import { installFakeAccounting } from "../index.ts";
 
@@ -12,7 +13,10 @@ vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => ({ id: "demo-user", name: "Robin Otter", email: "demo@otter.example" }),
   relayRequest: () =>
-    Effect.succeed({ token: "demo-accounting", expiresAt: Date.now() + 3_600_000 }),
+    Effect.map(Clock.currentTimeMillis, (now) => ({
+      token: "demo-accounting",
+      expiresAt: now + 3_600_000,
+    })),
 }));
 
 const files = new Map<string, Uint8Array>();
@@ -36,8 +40,9 @@ const platform = {
 };
 
 beforeAll(() => {
-  setPlatform(platform as never);
-  installFakeAccounting(platform as never);
+  setTestHost(platform as never);
+  setTestHttpClient(testHttpClient(installFakeAccounting(platform)));
+  return () => setTestHttpClient();
 });
 
 const asked: string[] = [];

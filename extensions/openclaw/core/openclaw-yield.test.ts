@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { testClock, setTestHost, type Platform } from "@otter/core/testing";
 import type { AgentRun, ChatEvent } from "@otter/core/extension-kit";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { OpenClawSettings } from "./settings.ts";
 import { testAgent } from "./test-agent.ts";
 
@@ -9,7 +9,7 @@ const fixture = vi.hoisted(() => ({
   request: vi.fn(),
   onEvent: (_event: { event: string; payload: unknown }) => {},
 }));
-setPlatform({
+setTestHost({
   kind: "desktop",
   appVersion: "test",
   log: () => {},
@@ -38,7 +38,6 @@ const { createOpenClaw, agentRunsSince, lastShownRun, scheduleText, turnRows, wa
 const settings = { url: "wss://gateway.test" } as OpenClawSettings;
 let openclaw = createOpenClaw(testAgent());
 afterEach(() => {
-  vi.useRealTimers();
   openclaw.shutdown();
   openclaw = createOpenClaw(testAgent());
   fixture.request.mockReset();
@@ -1263,7 +1262,15 @@ describe("what an agent delivers to Otter", () => {
   });
 
   describe("a session a tapped push points at", () => {
-    const now = Date.now();
+    const now = Date.parse("2026-11-09T10:00:00Z");
+    let time: Awaited<ReturnType<typeof testClock>>;
+    beforeEach(async () => {
+      time = await testClock();
+      await time.run(time.clock.setTime(now));
+      openclaw.shutdown();
+      openclaw = time.sync(Effect.sync(() => createOpenClaw(testAgent())));
+    });
+    afterEach(() => time.close());
     const key = "agent:main:otter-mail:far";
     const others = Array.from({ length: 200 }, (_, i) => ({
       key: `agent:main:otter-mail:other-${i}`,
@@ -1299,7 +1306,6 @@ describe("what an agent delivers to Otter", () => {
           { signal: expect.any(AbortSignal) },
         ),
       );
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       openclaw.delivered!(settings, key, kind ?? undefined);
       return started;
     }
@@ -1308,14 +1314,14 @@ describe("what an agent delivers to Otter", () => {
       let messages: unknown[] = [];
       const started = await point(() => ({ messages }));
       await vi.waitFor(() => expect(reads()).toBe(1));
-      await vi.advanceTimersByTimeAsync(10);
+      await time.adjust(10);
       expect(fixture.request).toHaveBeenCalledWith("chat.history", read, {
         signal: expect.any(AbortSignal),
       });
       expect(started).toEqual([]);
 
       messages = [delivered("d-far", "Your report is ready.", now)];
-      await vi.advanceTimersByTimeAsync(3000);
+      await time.adjust(3000);
       await vi.waitFor(() =>
         expect(started).toEqual([
           {
@@ -1337,7 +1343,7 @@ describe("what an agent delivers to Otter", () => {
       await vi.waitFor(() =>
         expect(started.map((run) => run.requestId)).toEqual(["run:delivery:d-far"]),
       );
-      await vi.advanceTimersByTimeAsync(3000);
+      await time.adjust(3000);
       expect(started).toHaveLength(1);
     });
 
@@ -1355,10 +1361,10 @@ describe("what an agent delivers to Otter", () => {
         [...others, { key, lastActivityAt: old, displayName: "Watch the checks" }],
       );
       await vi.waitFor(() => expect(reads()).toBe(1));
-      await vi.advanceTimersByTimeAsync(10);
+      await time.adjust(10);
       expect(started).toEqual([]);
 
-      await vi.advanceTimersByTimeAsync(3000);
+      await time.adjust(3000);
       await vi.waitFor(() =>
         expect(started).toEqual([
           { sessionId: key, requestId: "run:req-1", chat: { title: "Watch the checks" } },
@@ -1488,7 +1494,7 @@ describe("what an agent delivers to Otter", () => {
         null,
       );
       await vi.waitFor(() => expect(reads()).toBe(1));
-      await vi.advanceTimersByTimeAsync(3010);
+      await time.adjust(3010);
       expect(started).toEqual([]);
     });
 
@@ -1497,12 +1503,12 @@ describe("what an agent delivers to Otter", () => {
         throw new Error("session not found");
       });
       await vi.waitFor(() => expect(reads()).toBe(1));
-      await vi.advanceTimersByTimeAsync(3000);
+      await time.adjust(3000);
       await vi.waitFor(() => expect(reads()).toBe(2));
-      await vi.advanceTimersByTimeAsync(10);
+      await time.adjust(10);
 
       openclaw.delivered!(settings);
-      await vi.advanceTimersByTimeAsync(3010);
+      await time.adjust(3010);
       expect(reads()).toBe(2);
       expect(started).toEqual([]);
       expect(fixture.request.mock.calls.filter(([m]) => m === "sessions.subscribe")).toHaveLength(

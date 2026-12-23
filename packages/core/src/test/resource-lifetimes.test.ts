@@ -1,3 +1,4 @@
+import { mockHttp, mockTransport } from "@otter/runtime/testing";
 import type { MailAccount, MessageDetail } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
 import { events } from "@otter/extension-calendar/core/events";
@@ -46,7 +47,9 @@ const message: MessageDetail = {
 
 async function open(preferences: Record<string, string> = {}) {
   const close = vi.fn();
-  const watch = vi.fn((_id: string, _change: () => void) => close);
+  const watch = vi.fn((_id: string, _change: Effect.Effect<void>) =>
+    Effect.never.pipe(Effect.ensuring(Effect.sync(close))),
+  );
   gmailProvider.watch = watch;
   const sync = vi.spyOn(gmailProvider, "sync").mockReturnValue(Effect.void);
   const send = vi.spyOn(gmailProvider, "send").mockReturnValue(Effect.succeed({}));
@@ -169,9 +172,9 @@ it("retires an attachment read if the mailbox is switched off and back on", asyn
 function holdCalendarList(status: number) {
   const started = gate();
   const release = gate();
-  const respond = globalThis.fetch;
+  const respond = mockTransport();
   let first = true;
-  vi.stubGlobal("fetch", async (input: string | URL | Request, options?: RequestInit) => {
+  mockHttp(async (input: string | URL | Request, options?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (first && url.pathname.endsWith("/calendarList")) {
       first = false;
@@ -241,7 +244,7 @@ it.each(["calendar", "mail"] as const)(
       await partial.shutdown();
     }
 
-    vi.stubGlobal("fetch", async () => {
+    mockHttp(async () => {
       throw new Error("Offline");
     });
     const restored = await startCore(platform);
@@ -376,7 +379,7 @@ it("owns watches, pushes and reminders independently and keeps hidden workspaces
   const push = watch.mock.calls[0]![1];
   await packages({ mail: false, calendar: false });
   expect(close).not.toHaveBeenCalled();
-  push();
+  await Effect.runPromise(push);
   await vi.waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
   expect(watch).toHaveBeenCalledOnce();
   await packages({ "extension:mail": false });
@@ -386,13 +389,13 @@ it("owns watches, pushes and reminders independently and keeps hidden workspaces
   expect(connection.current()).toBe(true);
   await backend.invoke("calendar:sync");
   await expect(backend.invoke("gmail:syncAccount", { accountId })).rejects.toThrow("disabled");
-  push();
+  await Effect.runPromise(push);
   await packages({ "extension:calendar": false });
   await vi.waitFor(() => expect(sync).toHaveBeenCalledTimes(3));
   expect(resumes.size).toBe(initial);
   expect(watch).toHaveBeenCalledTimes(2);
   expect(calendar.current()).toBe(false);
-  expect(calendarRuntime().accounts.size).toBe(0);
+  expect(calendarRuntime.current().accounts.size).toBe(0);
   expect(platform.showUpcoming).toHaveBeenLastCalledWith([]);
   expect(connection.current()).toBe(true);
   expect(close).toHaveBeenCalledOnce();

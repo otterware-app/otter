@@ -286,44 +286,6 @@ function seedMailbox(seed: OutlookSeedAccount, seededAt: number): Mailbox {
   return box;
 }
 
-let state: State;
-let files: Platform["files"];
-let saving: ReturnType<typeof setTimeout> | null = null;
-
-function save(): void {
-  saving ??= setTimeout(() => {
-    saving = null;
-    void files.write(STATE_FILE, JSON.stringify(state));
-  }, 200);
-}
-
-async function loadState(): Promise<void> {
-  const bytes = await files.read(STATE_FILE);
-  if (bytes) {
-    const saved = Option.getOrNull(readState(JSON.parse(new TextDecoder().decode(bytes))));
-    if (saved) {
-      state = saved;
-      return;
-    }
-  }
-  const seededAt = Date.now();
-  const seed = DEMO_OUTLOOK_ACCOUNT;
-  state = {
-    version: STATE_VERSION,
-    seededAt,
-    introduced: false,
-    signedIn: [seed.email],
-    mailboxes: { [seed.email]: seedMailbox(seed, seededAt) },
-  };
-  await files.write(STATE_FILE, JSON.stringify(state));
-}
-
-function touch(box: Mailbox, m: Message): void {
-  if (m.isDraft) m.modified = Date.now();
-  m.version = ++box.counter;
-  save();
-}
-
 function depart(box: Mailbox, id: string, folderId: string): void {
   box.departures.push({ id, folderId, at: ++box.counter });
   if (box.departures.length > DEPARTURES_KEPT) {
@@ -332,37 +294,7 @@ function depart(box: Mailbox, id: string, folderId: string): void {
   }
 }
 
-function moveTo(box: Mailbox, m: Message, folderId: string): void {
-  if (m.folderId === folderId) return;
-  depart(box, m.id, m.folderId);
-  m.folderId = folderId;
-  touch(box, m);
-}
-
-function addMessage(box: Mailbox, m: Message): void {
-  box.messages[m.id] = m;
-  touch(box, m);
-}
-
-function deleteMessage(box: Mailbox, m: Message): void {
-  delete box.messages[m.id];
-  depart(box, m.id, m.folderId);
-  save();
-}
-
 const wellKnown = (box: Mailbox, name: string) => box.folders.find((f) => f.wellKnown === name)!.id;
-
-function deliverToSelf(box: Mailbox, m: Message): void {
-  const all = [...m.to, ...m.cc, ...m.bcc];
-  if (!all.some((r) => r.emailAddress.address.toLowerCase() === box.email)) return;
-  addMessage(box, {
-    ...structuredClone(m),
-    id: newId(box, "Ms"),
-    folderId: wellKnown(box, "inbox"),
-    isRead: false,
-    isDraft: false,
-  });
-}
 
 const iso = (time: number) => new Date(time).toISOString().replace(/\.\d{3}Z$/, "Z");
 const rfc2822 = (time: number) => new Date(time).toUTCString().replace("GMT", "+0000");
@@ -732,87 +664,11 @@ function resolveFolder(box: Mailbox, ref: string): Folder | undefined {
   return box.folders.find((f) => f.id === ref || f.wellKnown === ref.toLowerCase());
 }
 
-function newFolder(box: Mailbox, parentFolderId: string, req: Req): Answer {
-  const displayName = String(fields(req).displayName ?? "").trim();
-  if (!displayName) return badRequest("A folder needs a name.");
-  if (box.folders.some((f) => f.parentFolderId === parentFolderId && f.displayName === displayName))
-    return graphError(409, "ErrorFolderExists", "A folder with the specified name already exists.");
-  const folder: Folder = { id: newId(box, "Fo"), displayName, parentFolderId };
-  box.folders.push(folder);
-  save();
-  return ok(folderResource(box, folder), 201);
-}
-
 function subtree(box: Mailbox, id: string): string[] {
   return [
     id,
     ...box.folders.filter((f) => f.parentFolderId === id).flatMap((f) => subtree(box, f.id)),
   ];
-}
-
-function mailFolders(box: Mailbox, req: Req, rest: string[]): Answer {
-  const [ref, action, ...more] = rest;
-  if (!ref) {
-    if (req.method === "POST") return newFolder(box, box.rootId, req);
-    const top = box.folders.filter((f) => f.parentFolderId === box.rootId);
-    return page(req, top, (f) => pick(folderResource(box, f), select(req)));
-  }
-  const folder = resolveFolder(box, ref);
-  if (!folder)
-    return graphError(
-      404,
-      "ErrorItemNotFound",
-      "The specified folder could not be found in the store.",
-    );
-  switch (action) {
-    case undefined:
-      if (req.method === "PATCH") {
-        if (folder.wellKnown) return badRequest("Outlook's own folders can't be renamed.");
-        const name = fields(req).displayName;
-        if (typeof name === "string" && name.trim()) folder.displayName = name.trim();
-        save();
-      } else if (req.method === "DELETE") {
-        if (folder.wellKnown || folder.id === box.rootId)
-          return badRequest("Can't delete this folder.");
-        const trash = wellKnown(box, "deleteditems");
-        if (subtree(box, trash).includes(folder.id)) {
-          // Already in Deleted Items: off to Recoverable Items, with what it holds.
-          const gone = new Set(subtree(box, folder.id));
-          for (const m of Object.values(box.messages))
-            if (gone.has(m.folderId)) deleteMessage(box, m);
-          box.folders = box.folders.filter((f) => !gone.has(f.id));
-        } else folder.parentFolderId = trash;
-        save();
-        return ok(undefined, 204);
-      }
-      return ok(pick(folderResource(box, folder), select(req)));
-    case "childFolders": {
-      if (req.method === "POST") return newFolder(box, folder.id, req);
-      const children = box.folders.filter((f) => f.parentFolderId === folder.id);
-      return page(req, children, (f) => pick(folderResource(box, f), select(req)));
-    }
-    case "move": {
-      const to = resolveFolder(box, String(fields(req).destinationId ?? ""));
-      if (!to || subtree(box, folder.id).includes(to.id)) return notFound();
-      folder.parentFolderId = to.id;
-      save();
-      return ok(folderResource(box, folder), 201);
-    }
-    case "permanentDelete": {
-      if (folder.wellKnown) return badRequest("Can't delete this folder.");
-      const gone = new Set(subtree(box, folder.id));
-      for (const m of Object.values(box.messages)) if (gone.has(m.folderId)) deleteMessage(box, m);
-      box.folders = box.folders.filter((f) => !gone.has(f.id));
-      save();
-      return ok(undefined, 204);
-    }
-    case "messages":
-      if (more[0] === "delta") return delta(box, req, folder);
-      if (more.length > 0) return messages(box, req, more);
-      if (req.method === "POST") return newMessage(box, req, folder.id);
-      return listMessages(box, req, folder.id);
-  }
-  return badRequest(`Resource not found for the segment '${action}'.`);
 }
 
 function listMessages(box: Mailbox, req: Req, folderId: string | null): Answer {
@@ -941,316 +797,6 @@ function draft(box: Mailbox, fields: Partial<Message>): Message {
   };
 }
 
-function newMessage(box: Mailbox, req: Req, folderId?: string): Answer {
-  const m = draft(box, folderId ? { folderId } : {});
-  applyFields(m, fields(req));
-  addMessage(box, m);
-  return ok(messageResource(box, m), 201);
-}
-
-function sendDraft(box: Mailbox, m: Message): Answer {
-  if (!m.isDraft) return graphError(400, "ErrorInvalidOperation", "This message was already sent.");
-  if (m.to.length + m.cc.length + m.bcc.length === 0) {
-    return graphError(400, "ErrorInvalidRecipients", "At least one recipient isn't valid.");
-  }
-  const now = Date.now();
-  m.isDraft = false;
-  m.isRead = true;
-  m.sent = now;
-  m.received = now;
-  moveTo(box, m, wellKnown(box, "sentitems"));
-  deliverToSelf(box, m);
-  return ok(undefined, 202);
-}
-
-function reply(box: Mailbox, m: Message, kind: "createReply" | "createReplyAll" | "createForward") {
-  const forward = kind === "createForward";
-  const prefix = forward ? "FW: " : "RE: ";
-  const others = (list: Recipient[]) =>
-    list.filter((r) => r.emailAddress.address.toLowerCase() !== box.email);
-  const to = forward
-    ? []
-    : kind === "createReplyAll"
-      ? [...others([m.from]), ...others(m.to)]
-      : m.from.emailAddress.address.toLowerCase() === box.email
-        ? m.to
-        : [m.from];
-  const quoted = plainText(m)
-    .split("\n")
-    .map((line) => line.replace(/&/g, "&amp;").replace(/</g, "&lt;"))
-    .join("<br>");
-  const created = draft(box, {
-    conversationId: m.conversationId,
-    subject: /^(re|fw):/i.test(m.subject) ? m.subject : `${prefix}${m.subject}`,
-    body: {
-      contentType: "html",
-      content: `<div><br></div><hr><div><b>From:</b> ${m.from.emailAddress.name}<br><b>Sent:</b> ${rfc2822(m.sent ?? m.received)}<br><b>Subject:</b> ${m.subject}</div><div>${quoted}</div>`,
-    },
-    to,
-    cc: kind === "createReplyAll" ? others(m.cc) : [],
-    inReplyTo: m.internetMessageId,
-    references: [m.references, m.internetMessageId].filter(Boolean).join(" "),
-    attachments: forward ? structuredClone(m.attachments) : [],
-  });
-  addMessage(box, created);
-  return ok(messageResource(box, created), 201);
-}
-
-const uploads = new Map<
-  string,
-  {
-    email: string;
-    messageId: string;
-    name: string;
-    contentType: string;
-    bytes: Uint8Array;
-    received: number;
-  }
->();
-
-function attachments(box: Mailbox, req: Req, m: Message, rest: string[]): Answer {
-  const [id, action] = rest;
-  if (!id) {
-    if (req.method === "POST") {
-      const body = fields(req);
-      const bytes = fromBase64(String(body.contentBytes ?? ""));
-      const attachment: Attachment = {
-        id: newId(box, "At"),
-        name: String(body.name ?? "attachment"),
-        contentType: String(body.contentType ?? "application/octet-stream"),
-        contentBytes: toBase64(bytes),
-        size: bytes.length,
-        isInline: body.isInline === true,
-        contentId: typeof body.contentId === "string" ? body.contentId : undefined,
-      };
-      m.attachments.push(attachment);
-      touch(box, m);
-      return ok(attachmentResource(attachment, false), 201);
-    }
-    return ok({
-      value: m.attachments.map((a) => pick(attachmentResource(a, !select(req)), select(req))),
-    });
-  }
-  if (id === "createUploadSession" && req.method === "POST") {
-    const item = (fields(req).AttachmentItem ?? {}) as {
-      name?: string;
-      size?: number;
-      contentType?: string;
-    };
-    const token = newId(box, "Up");
-    uploads.set(token, {
-      email: box.email,
-      messageId: m.id,
-      name: item.name ?? "attachment",
-      contentType: item.contentType ?? "application/octet-stream",
-      bytes: new Uint8Array(item.size ?? 0),
-      received: 0,
-    });
-    return ok(
-      {
-        uploadUrl: `https://${GRAPH_HOST}/demo-upload/${token}`,
-        expirationDateTime: iso(Date.now() + 3_600_000),
-        nextExpectedRanges: ["0-"],
-      },
-      201,
-    );
-  }
-  const attachment = m.attachments.find((a) => a.id === id);
-  if (!attachment) return notFound();
-  if (req.method === "DELETE") {
-    m.attachments = m.attachments.filter((a) => a !== attachment);
-    touch(box, m);
-    return ok(undefined, 204);
-  }
-  if (action === "$value") {
-    return {
-      status: 200,
-      bytes: fromBase64(attachment.contentBytes),
-      contentType: attachment.contentType,
-    };
-  }
-  return ok(pick(attachmentResource(attachment, true), select(req)));
-}
-
-function upload(url: URL, method: string, headers: Headers, raw: unknown): Answer {
-  const token = url.pathname.split("/")[2] ?? "";
-  const session = uploads.get(token);
-  if (!session) return notFound();
-  if (method === "DELETE") {
-    uploads.delete(token);
-    return ok(undefined, 204);
-  }
-  const range = /bytes (\d+)-(\d+)\/(\d+)/.exec(headers.get("Content-Range") ?? "");
-  const bytes =
-    raw instanceof Uint8Array
-      ? raw
-      : raw instanceof ArrayBuffer
-        ? new Uint8Array(raw)
-        : typeof raw === "string"
-          ? utf8(raw)
-          : new Uint8Array();
-  if (!range) return badRequest("Content-Range is missing.");
-  const [start, end, total] = range.slice(1).map(Number);
-  if (total !== session.bytes.length || end - start + 1 !== bytes.length) {
-    return badRequest("The chunk doesn't match its Content-Range.");
-  }
-  session.bytes.set(bytes, start);
-  session.received += bytes.length;
-  if (session.received < total) {
-    return ok({
-      expirationDateTime: iso(Date.now() + 3_600_000),
-      nextExpectedRanges: [`${end + 1}-`],
-    });
-  }
-  uploads.delete(token);
-  const box = state.mailboxes[session.email];
-  const m = box?.messages[session.messageId];
-  if (!box || !m) return notFound();
-  m.attachments.push({
-    id: newId(box, "At"),
-    name: session.name,
-    contentType: session.contentType,
-    contentBytes: toBase64(session.bytes),
-    size: total,
-    isInline: false,
-  });
-  touch(box, m);
-  return ok(undefined, 201);
-}
-
-function messages(box: Mailbox, req: Req, rest: string[]): Answer {
-  const [id, action, ...more] = rest;
-  if (!id) return req.method === "POST" ? newMessage(box, req) : listMessages(box, req, null);
-  const m = box.messages[id];
-  if (!m) return notFound();
-  switch (action) {
-    case undefined:
-      if (req.method === "PATCH") {
-        if (req.ifMatch && req.ifMatch !== `W/"${m.version}"`)
-          return graphError(412, "ErrorIrresolvableConflict", "The draft changed.");
-        applyFields(m, fields(req));
-        touch(box, m);
-      } else if (req.method === "DELETE") {
-        // Graph's DELETE: off to Recoverable Items, which no client lists.
-        deleteMessage(box, m);
-        return ok(undefined, 204);
-      }
-      return ok(pick(messageResource(box, m), select(req)));
-    case "$value":
-      return { status: 200, bytes: mimeSource(m), contentType: "message/rfc822" };
-    case "move":
-    case "copy": {
-      const to = resolveFolder(box, String(fields(req).destinationId ?? ""));
-      if (!to || to.id === box.rootId) return notFound();
-      if (action === "move") {
-        moveTo(box, m, to.id);
-        return ok(messageResource(box, m), 201);
-      }
-      const copy = { ...structuredClone(m), id: newId(box, "Ms"), folderId: to.id };
-      addMessage(box, copy);
-      return ok(messageResource(box, copy), 201);
-    }
-    case "markAsJunk":
-      if (fields(req).moveToJunk === true) moveTo(box, m, wellKnown(box, "junkemail"));
-      return ok(messageResource(box, m));
-    case "markAsNotJunk":
-      if (fields(req).moveToInbox === true) moveTo(box, m, wellKnown(box, "inbox"));
-      return ok(messageResource(box, m));
-    case "permanentDelete":
-      deleteMessage(box, m);
-      return ok(undefined, 204);
-    case "createReply":
-    case "createReplyAll":
-    case "createForward":
-      return reply(box, m, action);
-    case "send":
-      return sendDraft(box, m);
-    case "attachments":
-      return attachments(box, req, m, more);
-  }
-  return badRequest(`Resource not found for the segment '${action}'.`);
-}
-
-/** `sendMail`: a base64 MIME message (what core sends), or Graph's JSON message. */
-function sendMail(box: Mailbox, req: Req): Answer {
-  if (typeof req.body !== "string") {
-    const m = draft(box, {});
-    applyFields(m, ((req.body ?? {}) as { message?: Record<string, unknown> }).message ?? {});
-    addMessage(box, m);
-    return sendDraft(box, m);
-  }
-  const parsed = parseMime(new TextDecoder().decode(fromBase64(req.body.trim())));
-  const header = (name: string) =>
-    parsed.headers.find((h) => h.name.toLowerCase() === name)?.value ?? "";
-  const inReplyTo = header("in-reply-to") || undefined;
-  const original = inReplyTo
-    ? Object.values(box.messages).find((m) => m.internetMessageId === inReplyTo)
-    : undefined;
-  const m = draft(box, {
-    ...(original ? { conversationId: original.conversationId } : {}),
-    subject: header("subject"),
-    body:
-      parsed.html !== null
-        ? { contentType: "html", content: parsed.html }
-        : { contentType: "text", content: parsed.text ?? "" },
-    to: parseAddresses(header("to")),
-    cc: parseAddresses(header("cc")),
-    bcc: parseAddresses(header("bcc")),
-    ...(header("message-id") ? { internetMessageId: header("message-id") } : {}),
-    inReplyTo,
-    references: header("references") || undefined,
-    attachments: parsed.attachments.map((a) => ({
-      id: newId(box, "At"),
-      name: a.filename,
-      contentType: a.mimeType,
-      contentBytes: toBase64(fromBase64(a.data)),
-      size: a.size,
-      isInline: false,
-    })),
-  });
-  addMessage(box, m);
-  return sendDraft(box, m);
-}
-
-function categories(box: Mailbox, req: Req, id: string | undefined): Answer {
-  if (!id) {
-    if (req.method === "POST") {
-      const body = fields(req);
-      const displayName = String(body.displayName ?? "").trim();
-      if (!displayName) return badRequest("A category needs a name.");
-      if (box.categories.some((c) => c.displayName.toLowerCase() === displayName.toLowerCase())) {
-        return graphError(
-          409,
-          "ErrorDuplicateCategory",
-          "A category with this name already exists.",
-        );
-      }
-      const category = {
-        id: newId(box, "Ca"),
-        displayName,
-        color: typeof body.color === "string" ? body.color : "none",
-      };
-      box.categories.push(category);
-      save();
-      return ok(category, 201);
-    }
-    return ok({ value: box.categories });
-  }
-  const category = box.categories.find((c) => c.id === id);
-  if (!category) return notFound();
-  if (req.method === "DELETE") {
-    box.categories = box.categories.filter((c) => c !== category);
-    save();
-    return ok(undefined, 204);
-  }
-  if (req.method === "PATCH") {
-    const color = fields(req).color;
-    if (typeof color === "string") category.color = color;
-    save();
-  }
-  return ok(category);
-}
-
 function eventFields(e: CalendarEvent, body: Record<string, unknown>): void {
   if (typeof body.subject === "string") e.subject = body.subject;
   if (body.body && typeof body.body === "object") {
@@ -1290,239 +836,13 @@ const RSVP: Record<string, string> = {
   tentativelyAccept: "tentativelyAccepted",
 };
 
-function events(box: Mailbox, req: Req, rest: string[]): Answer {
-  const [id, action] = rest;
-  if (!id) {
-    if (req.method === "POST") {
-      const eventId = newId(box, "Ev");
-      const event: CalendarEvent = {
-        id: eventId,
-        iCalUId: `${eventId}@${domainOf(box.email)}`,
-        subject: "",
-        body: "",
-        start: Date.now(),
-        end: Date.now() + 3_600_000,
-        isAllDay: false,
-        location: "",
-        organizer: recipient({ name: box.name, email: box.email }),
-        attendees: [],
-        isOrganizer: true,
-        response: "organizer",
-        isCancelled: false,
-      };
-      eventFields(event, fields(req));
-      box.events[eventId] = event;
-      save();
-      return ok(eventResource(event), 201);
-    }
-    let list = Object.values(box.events);
-    const filter = req.url.searchParams.get("$filter");
-    if (filter) {
-      const test = parseFilter<CalendarEvent>(filter, {
-        iCalUId: (e, v) => e.iCalUId === v,
-        subject: (e, v) => e.subject === v,
-      });
-      if (!test) return badRequest(`Invalid filter clause: ${filter}`);
-      list = list.filter(test);
-    }
-    list.sort((a, b) => a.start - b.start);
-    return page(req, list, (e) => pick(eventResource(e), select(req)));
-  }
-  const event = box.events[id];
-  if (!event) return notFound();
-  if (!action) {
-    if (req.method === "DELETE") {
-      delete box.events[id];
-      save();
-      return ok(undefined, 204);
-    }
-    if (req.method === "PATCH") {
-      eventFields(event, fields(req));
-      save();
-    }
-    return ok(pick(eventResource(event), select(req)));
-  }
-  if (action === "cancel") {
-    if (!event.isOrganizer) return badRequest("Only the organizer can cancel a meeting.");
-    delete box.events[id];
-    save();
-    return ok(undefined, 202);
-  }
-  const response = RSVP[action];
-  if (!response) return badRequest(`Resource not found for the segment '${action}'.`);
-  if (event.isOrganizer) return badRequest("You can't respond to a meeting you organized.");
-  event.response = response;
-  for (const a of event.attendees) {
-    if (a.emailAddress.address.toLowerCase() === box.email) a.status = { response };
-  }
-  if (fields(req).sendResponse !== false) sendAnswer(box, event, action);
-  save();
-  return ok(undefined, 202);
-}
-
 const ANSWER: Record<string, { subject: string; partstat: string }> = {
   accept: { subject: "Accepted", partstat: "ACCEPTED" },
   decline: { subject: "Declined", partstat: "DECLINED" },
   tentativelyAccept: { subject: "Tentative", partstat: "TENTATIVE" },
 };
 
-/** Exchange's answer to the organizer: an empty message with the .ics, in Sent Items, in the invitation's conversation. */
-function sendAnswer(box: Mailbox, event: CalendarEvent, action: string): void {
-  const { subject, partstat } = ANSWER[action];
-  const invitation = Object.values(box.messages)
-    .filter((m) =>
-      m.attachments.some(
-        (a) =>
-          a.contentType === "text/calendar" &&
-          new TextDecoder().decode(fromBase64(a.contentBytes)).includes(`UID:${event.iCalUId}`),
-      ),
-    )
-    .sort((a, b) => b.received - a.received)[0];
-  const me = { name: box.name, email: box.email };
-  const ics = exchangeIcs({
-    method: "REPLY",
-    answer: subject,
-    uid: event.iCalUId,
-    summary: event.subject,
-    start: event.start,
-    minutes: Math.round((event.end - event.start) / 60_000),
-    location: event.location,
-    sequence: 0,
-    organizer: {
-      name: event.organizer.emailAddress.name,
-      email: event.organizer.emailAddress.address,
-    },
-    attendees: [{ person: me, partstat }],
-  });
-  const bytes = new TextEncoder().encode(ics.content);
-  const now = Date.now();
-  addMessage(
-    box,
-    draft(box, {
-      ...(invitation ? { conversationId: invitation.conversationId } : {}),
-      folderId: wellKnown(box, "sentitems"),
-      subject: `${subject}: ${event.subject}`,
-      to: [event.organizer],
-      isDraft: false,
-      sent: now,
-      received: now,
-      attachments: [
-        {
-          id: newId(box, "At"),
-          name: "",
-          contentType: "text/calendar",
-          contentBytes: toBase64(bytes),
-          size: bytes.length,
-          isInline: false,
-        },
-      ],
-    }),
-  );
-}
-
-/** The events each deltaLink saw: the next call answers them all again, and what's gone. */
-const calendarDeltas = new Map<string, Set<string>>();
-let nextDelta = 1;
-
-function calendarDelta(req: Req, items: Record<string, unknown>[]): Answer {
-  const token = req.url.searchParams.get("$deltatoken");
-  const seen = token ? calendarDeltas.get(token) : undefined;
-  if (token && !seen) return graphError(410, "SyncStateNotFound", "The sync state is gone.");
-  const ids = new Set(items.map((e) => String(e.id)));
-  const removed = [...(seen ?? [])]
-    .filter((id) => !ids.has(id))
-    .map((id) => ({ id, "@removed": { reason: "deleted" } }));
-  const next = String(nextDelta++);
-  calendarDeltas.set(next, ids);
-  const link = new URL(req.url);
-  link.searchParams.set("$deltatoken", next);
-  return ok({ value: [...items, ...removed], "@odata.deltaLink": link.toString() });
-}
-
-function calendarView(box: Mailbox, req: Req): Answer {
-  const from = Date.parse(req.url.searchParams.get("startDateTime") ?? "");
-  const to = Date.parse(req.url.searchParams.get("endDateTime") ?? "");
-  if (Number.isNaN(from) || Number.isNaN(to)) {
-    return badRequest("calendarView needs startDateTime and endDateTime.");
-  }
-  const list = Object.values(box.events)
-    .filter((e) => e.start < to && e.end > from)
-    .sort((a, b) => a.start - b.start);
-  if (req.path.at(-1) === "delta") return calendarDelta(req, list.map(eventResource));
-  return page(req, list, (e) => pick(eventResource(e), select(req)));
-}
-
 const DEFAULT_CALENDAR = "AAMk-calendar";
-
-function calendars(box: Mailbox, req: Req, rest: string[]): Answer {
-  const [id, collection] = rest;
-  if (!id)
-    return ok({
-      value: [
-        {
-          id: DEFAULT_CALENDAR,
-          name: "Calendar",
-          hexColor: "",
-          color: "auto",
-          isDefaultCalendar: true,
-          canEdit: true,
-          owner: { name: box.name, address: box.email },
-          allowedOnlineMeetingProviders: ["teamsForBusiness"],
-        },
-        {
-          id: "AAMk-team",
-          name: "Team",
-          hexColor: "",
-          color: "lightGreen",
-          isDefaultCalendar: false,
-          canEdit: true,
-          // Shared with the mailbox, which can edit it: still not its own.
-          owner: { name: "Contoso Team", address: `team@${domainOf(box.email)}` },
-          allowedOnlineMeetingProviders: ["teamsForBusiness"],
-        },
-        {
-          id: "AAMk-holidays",
-          name: "United States holidays",
-          hexColor: "#e3008c",
-          isDefaultCalendar: false,
-          canEdit: false,
-          owner: { name: "Calendar", address: "calendar@microsoft.example" },
-        },
-      ],
-    });
-  if (collection === "events") return events(box, req, rest.slice(2));
-  if (id === DEFAULT_CALENDAR) return calendarView(box, req);
-  if (collection !== "calendarView")
-    return badRequest(`Resource not found for the segment '${collection}'.`);
-  const day = (offset: number, hour = 0) => {
-    const d = new Date();
-    d.setHours(hour, 0, 0, 0);
-    d.setDate(d.getDate() + offset);
-    return { dateTime: d.toISOString().slice(0, 19), timeZone: "UTC" };
-  };
-  const made =
-    id === "AAMk-team"
-      ? [
-          {
-            id: "team-1",
-            subject: "Team retro",
-            start: day(2, 14),
-            end: day(2, 15),
-            isAllDay: false,
-          },
-          {
-            id: "team-2",
-            subject: "Quarter planning",
-            start: day(5, 10),
-            end: day(5, 12),
-            isAllDay: false,
-          },
-        ]
-      : [{ id: "hol-1", subject: "Veterans Day", start: day(9), end: day(10), isAllDay: true }];
-  const value = made.map((e) => ({ ...e, showAs: "busy", isOrganizer: true }));
-  if (rest[2] === "delta") return calendarDelta(req, value);
-  return ok({ value });
-}
 
 const SUBJECTS = ["1:1", "Pipeline review", "Customer call", "Focus", "Planning", "Interview"];
 
@@ -1550,101 +870,10 @@ function getSchedule(req: Req): Answer {
   });
 }
 
-function subscriptions(box: Mailbox, req: Req, id: string | undefined): Answer {
-  if (!id) {
-    if (req.method !== "POST") return ok({ value: box.subscriptions.map((s) => ({ id: s })) });
-    const subscription = newId(box, "Su");
-    box.subscriptions.push(subscription);
-    save();
-    return ok({ id: subscription, ...fields(req) }, 201);
-  }
-  if (!box.subscriptions.includes(id)) return notFound();
-  if (req.method === "DELETE") {
-    box.subscriptions = box.subscriptions.filter((s) => s !== id);
-    save();
-    return ok(undefined, 204);
-  }
-  return ok({ id, ...fields(req) });
-}
-
 const shared = [
   { id: "team", mail: "team@contoso.example", displayName: "Team" },
   { id: "billing", mail: "billing@contoso.example", displayName: "Billing" },
 ];
-
-function route(box: Mailbox, req: Req): Answer {
-  const [root, collection, ...rest] = req.path;
-  if (root === "$batch" && req.method === "POST") return batch(box, req);
-  if (root === "subscriptions") return subscriptions(box, req, collection);
-  if (root === "users") {
-    if (!collection)
-      return ok({ value: [...shared, { id: "private", mail: "private@contoso.example" }] });
-    const user = shared.find((u) => u.id === collection || u.mail === collection);
-    if (!user) return graphError(403, "ErrorAccessDenied", "Access denied.");
-    if (!rest.length) return ok(user);
-    if (user.id === "billing" && rest.at(-1) === "send")
-      return graphError(403, "ErrorSendAsDenied", "Cannot send as Billing.");
-    const mailbox = (state.mailboxes[user.mail] ??= seedMailbox(
-      {
-        ...DEMO_OUTLOOK_ACCOUNT,
-        email: user.mail,
-        name: user.displayName,
-        events: () => [],
-        messages: () => [
-          {
-            folder: "inbox",
-            conversation: "welcome",
-            subject: `Welcome to the ${user.displayName} mailbox`,
-            from: { name: "Contoso IT", email: "it@contoso.example" },
-            hoursAgo: 1,
-            unread: true,
-            text: "Everyone with access can read and organize messages here.",
-          },
-        ],
-      },
-      state.seededAt,
-    ));
-    return route(mailbox, { ...req, path: ["me", ...rest] });
-  }
-  if (root !== "me") return badRequest(`Resource not found for the segment '${root}'.`);
-  switch (collection) {
-    case undefined:
-      return ok(
-        pick(
-          {
-            id: `demo-${box.email}`,
-            displayName: box.name,
-            mail: box.email,
-            userPrincipalName: box.email,
-          },
-          select(req),
-        ),
-      );
-    case "photo":
-    case "photos":
-      return graphError(404, "ImageNotFound", "The photo wasn't found.");
-    case "mailFolders":
-      return mailFolders(box, req, rest);
-    case "outlook":
-      return rest[0] === "masterCategories"
-        ? categories(box, req, rest[1])
-        : badRequest(`Resource not found for the segment '${rest[0]}'.`);
-    case "messages":
-      return messages(box, req, rest);
-    case "sendMail":
-      return sendMail(box, req);
-    case "events":
-      return events(box, req, rest);
-    case "calendarView":
-      return calendarView(box, req);
-    case "calendar":
-      if (rest[0] === "getSchedule" && req.method === "POST") return getSchedule(req);
-      break;
-    case "calendars":
-      return calendars(box, req, rest);
-  }
-  return badRequest(`Resource not found for the segment '${collection}'.`);
-}
 
 const segments = (url: URL) =>
   url.pathname
@@ -1652,71 +881,6 @@ const segments = (url: URL) =>
     .split("/")
     .filter(Boolean)
     .map(decodeURIComponent);
-
-function batch(box: Mailbox, req: Req): Answer {
-  const requests =
-    (
-      fields(req) as {
-        requests?: {
-          id: string;
-          method: string;
-          url: string;
-          headers?: Record<string, string>;
-          body?: unknown;
-        }[];
-      }
-    ).requests ?? [];
-  if (requests.length > 20) return badRequest("A batch takes at most 20 requests.");
-  return ok({
-    responses: requests.map((r) => {
-      const url = new URL(`${GRAPH}${r.url.startsWith("/") ? "" : "/"}${r.url}`);
-      const answer = route(box, {
-        method: r.method.toUpperCase(),
-        url,
-        path: segments(url),
-        body: r.body,
-        prefer: r.headers?.Prefer ?? "",
-        ifMatch: r.headers?.["If-Match"],
-      });
-      return {
-        id: r.id,
-        status: answer.status,
-        headers: { "Content-Type": answer.contentType ?? "application/json" },
-        ...(answer.bytes
-          ? { body: toBase64(answer.bytes) }
-          : answer.body !== undefined
-            ? { body: answer.body }
-            : {}),
-      };
-    }),
-  });
-}
-
-function answer(url: URL, method: string, headers: Headers, raw: unknown): Answer {
-  if (url.pathname.startsWith("/demo-upload/")) return upload(url, method, headers, raw);
-  const account = /^Bearer (.+)$/.exec(headers.get("Authorization") ?? "")?.[1] ?? "";
-  const email = account.startsWith(TOKEN_PREFIX) ? account.slice(TOKEN_PREFIX.length) : "";
-  const box = state.mailboxes[email];
-  if (!box || !state.signedIn.includes(email)) {
-    return graphError(401, "InvalidAuthenticationToken", "Access token is empty or invalid.");
-  }
-  let body: unknown = raw;
-  if (typeof raw === "string" && /json/i.test(headers.get("Content-Type") ?? "")) {
-    try {
-      body = JSON.parse(raw);
-    } catch {
-      return badRequest("The body isn't JSON.");
-    }
-  }
-  return route(box, {
-    method,
-    url,
-    path: segments(url),
-    body,
-    prefer: headers.get("Prefer") ?? "",
-    ifMatch: headers.get("If-Match"),
-  });
-}
 
 function toResponse(answer: Answer): Response {
   if (answer.bytes) {
@@ -1732,26 +896,6 @@ function toResponse(answer: Answer): Response {
   });
 }
 
-export async function installFakeOutlook(demoFiles: Platform["files"]): Promise<void> {
-  files = demoFiles;
-  await loadState();
-  const next = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : null;
-    const url = new URL(request ? request.url : String(input));
-    if (url.hostname !== GRAPH_HOST) return next(input, init);
-    const raw = init?.body ?? (request ? new Uint8Array(await request.arrayBuffer()) : undefined);
-    const response = answer(
-      url,
-      (init?.method ?? request?.method ?? "GET").toUpperCase(),
-      new Headers(init?.headers ?? request?.headers),
-      raw,
-    );
-    await new Promise((resolve) => setTimeout(resolve, LATENCY_MS));
-    return toResponse(response);
-  };
-}
-
 function demoAccount(seed: OutlookSeedAccount): MailAccount {
   return {
     id: seed.email,
@@ -1765,30 +909,892 @@ function demoAccount(seed: OutlookSeedAccount): MailAccount {
   };
 }
 
-export function demoMicrosoftAuth(): MicrosoftAuth {
-  const seed = DEMO_OUTLOOK_ACCOUNT;
-  return {
-    available: async () => true,
-    async load() {
-      if (state.introduced) return;
-      state.introduced = true;
-      save();
-      if (!(await Effect.runPromise(accountStore.getAccount(seed.email)))) {
-        await Effect.runPromise(accountStore.addAccount(demoAccount(seed)));
+export async function installFakeOutlook(
+  files: Platform["files"],
+  next: typeof globalThis.fetch = globalThis.fetch,
+) {
+  const state = await loadState();
+  let saving: ReturnType<typeof setTimeout> | null = null;
+
+  function save(): void {
+    saving ??= setTimeout(() => {
+      saving = null;
+      void files.write(STATE_FILE, JSON.stringify(state));
+    }, 200);
+  }
+
+  async function loadState(): Promise<State> {
+    const bytes = await files.read(STATE_FILE);
+    if (bytes) {
+      const saved = Option.getOrNull(readState(JSON.parse(new TextDecoder().decode(bytes))));
+      if (saved) return saved;
+    }
+    const seededAt = Date.now();
+    const seed = DEMO_OUTLOOK_ACCOUNT;
+    const initial: State = {
+      version: STATE_VERSION,
+      seededAt,
+      introduced: false,
+      signedIn: [seed.email],
+      mailboxes: { [seed.email]: seedMailbox(seed, seededAt) },
+    };
+    await files.write(STATE_FILE, JSON.stringify(initial));
+    return initial;
+  }
+
+  function touch(box: Mailbox, m: Message): void {
+    if (m.isDraft) m.modified = Date.now();
+    m.version = ++box.counter;
+    save();
+  }
+
+  function moveTo(box: Mailbox, m: Message, folderId: string): void {
+    if (m.folderId === folderId) return;
+    depart(box, m.id, m.folderId);
+    m.folderId = folderId;
+    touch(box, m);
+  }
+
+  function addMessage(box: Mailbox, m: Message): void {
+    box.messages[m.id] = m;
+    touch(box, m);
+  }
+
+  function deleteMessage(box: Mailbox, m: Message): void {
+    delete box.messages[m.id];
+    depart(box, m.id, m.folderId);
+    save();
+  }
+
+  function deliverToSelf(box: Mailbox, m: Message): void {
+    const all = [...m.to, ...m.cc, ...m.bcc];
+    if (!all.some((r) => r.emailAddress.address.toLowerCase() === box.email)) return;
+    addMessage(box, {
+      ...structuredClone(m),
+      id: newId(box, "Ms"),
+      folderId: wellKnown(box, "inbox"),
+      isRead: false,
+      isDraft: false,
+    });
+  }
+
+  function newFolder(box: Mailbox, parentFolderId: string, req: Req): Answer {
+    const displayName = String(fields(req).displayName ?? "").trim();
+    if (!displayName) return badRequest("A folder needs a name.");
+    if (
+      box.folders.some((f) => f.parentFolderId === parentFolderId && f.displayName === displayName)
+    )
+      return graphError(
+        409,
+        "ErrorFolderExists",
+        "A folder with the specified name already exists.",
+      );
+    const folder: Folder = { id: newId(box, "Fo"), displayName, parentFolderId };
+    box.folders.push(folder);
+    save();
+    return ok(folderResource(box, folder), 201);
+  }
+
+  function mailFolders(box: Mailbox, req: Req, rest: string[]): Answer {
+    const [ref, action, ...more] = rest;
+    if (!ref) {
+      if (req.method === "POST") return newFolder(box, box.rootId, req);
+      const top = box.folders.filter((f) => f.parentFolderId === box.rootId);
+      return page(req, top, (f) => pick(folderResource(box, f), select(req)));
+    }
+    const folder = resolveFolder(box, ref);
+    if (!folder)
+      return graphError(
+        404,
+        "ErrorItemNotFound",
+        "The specified folder could not be found in the store.",
+      );
+    switch (action) {
+      case undefined:
+        if (req.method === "PATCH") {
+          if (folder.wellKnown) return badRequest("Outlook's own folders can't be renamed.");
+          const name = fields(req).displayName;
+          if (typeof name === "string" && name.trim()) folder.displayName = name.trim();
+          save();
+        } else if (req.method === "DELETE") {
+          if (folder.wellKnown || folder.id === box.rootId)
+            return badRequest("Can't delete this folder.");
+          const trash = wellKnown(box, "deleteditems");
+          if (subtree(box, trash).includes(folder.id)) {
+            const gone = new Set(subtree(box, folder.id));
+            for (const m of Object.values(box.messages))
+              if (gone.has(m.folderId)) deleteMessage(box, m);
+            box.folders = box.folders.filter((f) => !gone.has(f.id));
+          } else folder.parentFolderId = trash;
+          save();
+          return ok(undefined, 204);
+        }
+        return ok(pick(folderResource(box, folder), select(req)));
+      case "childFolders": {
+        if (req.method === "POST") return newFolder(box, folder.id, req);
+        const children = box.folders.filter((f) => f.parentFolderId === folder.id);
+        return page(req, children, (f) => pick(folderResource(box, f), select(req)));
       }
-    },
-    async addAccount(_hint, _services, _origin, sharedMail) {
-      if (!state.signedIn.includes(seed.email)) state.signedIn.push(seed.email);
+      case "move": {
+        const to = resolveFolder(box, String(fields(req).destinationId ?? ""));
+        if (!to || subtree(box, folder.id).includes(to.id)) return notFound();
+        folder.parentFolderId = to.id;
+        save();
+        return ok(folderResource(box, folder), 201);
+      }
+      case "permanentDelete": {
+        if (folder.wellKnown) return badRequest("Can't delete this folder.");
+        const gone = new Set(subtree(box, folder.id));
+        for (const m of Object.values(box.messages))
+          if (gone.has(m.folderId)) deleteMessage(box, m);
+        box.folders = box.folders.filter((f) => !gone.has(f.id));
+        save();
+        return ok(undefined, 204);
+      }
+      case "messages":
+        if (more[0] === "delta") return delta(box, req, folder);
+        if (more.length > 0) return messages(box, req, more);
+        if (req.method === "POST") return newMessage(box, req, folder.id);
+        return listMessages(box, req, folder.id);
+    }
+    return badRequest(`Resource not found for the segment '${action}'.`);
+  }
+
+  function newMessage(box: Mailbox, req: Req, folderId?: string): Answer {
+    const m = draft(box, folderId ? { folderId } : {});
+    applyFields(m, fields(req));
+    addMessage(box, m);
+    return ok(messageResource(box, m), 201);
+  }
+
+  function sendDraft(box: Mailbox, m: Message): Answer {
+    if (!m.isDraft)
+      return graphError(400, "ErrorInvalidOperation", "This message was already sent.");
+    if (m.to.length + m.cc.length + m.bcc.length === 0) {
+      return graphError(400, "ErrorInvalidRecipients", "At least one recipient isn't valid.");
+    }
+    const now = Date.now();
+    m.isDraft = false;
+    m.isRead = true;
+    m.sent = now;
+    m.received = now;
+    moveTo(box, m, wellKnown(box, "sentitems"));
+    deliverToSelf(box, m);
+    return ok(undefined, 202);
+  }
+
+  function reply(
+    box: Mailbox,
+    m: Message,
+    kind: "createReply" | "createReplyAll" | "createForward",
+  ) {
+    const forward = kind === "createForward";
+    const prefix = forward ? "FW: " : "RE: ";
+    const others = (list: Recipient[]) =>
+      list.filter((r) => r.emailAddress.address.toLowerCase() !== box.email);
+    const to = forward
+      ? []
+      : kind === "createReplyAll"
+        ? [...others([m.from]), ...others(m.to)]
+        : m.from.emailAddress.address.toLowerCase() === box.email
+          ? m.to
+          : [m.from];
+    const quoted = plainText(m)
+      .split("\n")
+      .map((line) => line.replace(/&/g, "&amp;").replace(/</g, "&lt;"))
+      .join("<br>");
+    const created = draft(box, {
+      conversationId: m.conversationId,
+      subject: /^(re|fw):/i.test(m.subject) ? m.subject : `${prefix}${m.subject}`,
+      body: {
+        contentType: "html",
+        content: `<div><br></div><hr><div><b>From:</b> ${m.from.emailAddress.name}<br><b>Sent:</b> ${rfc2822(m.sent ?? m.received)}<br><b>Subject:</b> ${m.subject}</div><div>${quoted}</div>`,
+      },
+      to,
+      cc: kind === "createReplyAll" ? others(m.cc) : [],
+      inReplyTo: m.internetMessageId,
+      references: [m.references, m.internetMessageId].filter(Boolean).join(" "),
+      attachments: forward ? structuredClone(m.attachments) : [],
+    });
+    addMessage(box, created);
+    return ok(messageResource(box, created), 201);
+  }
+
+  const uploads = new Map<
+    string,
+    {
+      email: string;
+      messageId: string;
+      name: string;
+      contentType: string;
+      bytes: Uint8Array;
+      received: number;
+    }
+  >();
+
+  function attachments(box: Mailbox, req: Req, m: Message, rest: string[]): Answer {
+    const [id, action] = rest;
+    if (!id) {
+      if (req.method === "POST") {
+        const body = fields(req);
+        const bytes = fromBase64(String(body.contentBytes ?? ""));
+        const attachment: Attachment = {
+          id: newId(box, "At"),
+          name: String(body.name ?? "attachment"),
+          contentType: String(body.contentType ?? "application/octet-stream"),
+          contentBytes: toBase64(bytes),
+          size: bytes.length,
+          isInline: body.isInline === true,
+          contentId: typeof body.contentId === "string" ? body.contentId : undefined,
+        };
+        m.attachments.push(attachment);
+        touch(box, m);
+        return ok(attachmentResource(attachment, false), 201);
+      }
+      return ok({
+        value: m.attachments.map((a) => pick(attachmentResource(a, !select(req)), select(req))),
+      });
+    }
+    if (id === "createUploadSession" && req.method === "POST") {
+      const item = (fields(req).AttachmentItem ?? {}) as {
+        name?: string;
+        size?: number;
+        contentType?: string;
+      };
+      const token = newId(box, "Up");
+      uploads.set(token, {
+        email: box.email,
+        messageId: m.id,
+        name: item.name ?? "attachment",
+        contentType: item.contentType ?? "application/octet-stream",
+        bytes: new Uint8Array(item.size ?? 0),
+        received: 0,
+      });
+      return ok(
+        {
+          uploadUrl: `https://${GRAPH_HOST}/demo-upload/${token}`,
+          expirationDateTime: iso(Date.now() + 3_600_000),
+          nextExpectedRanges: ["0-"],
+        },
+        201,
+      );
+    }
+    const attachment = m.attachments.find((a) => a.id === id);
+    if (!attachment) return notFound();
+    if (req.method === "DELETE") {
+      m.attachments = m.attachments.filter((a) => a !== attachment);
+      touch(box, m);
+      return ok(undefined, 204);
+    }
+    if (action === "$value") {
+      return {
+        status: 200,
+        bytes: fromBase64(attachment.contentBytes),
+        contentType: attachment.contentType,
+      };
+    }
+    return ok(pick(attachmentResource(attachment, true), select(req)));
+  }
+
+  function upload(url: URL, method: string, headers: Headers, raw: unknown): Answer {
+    const token = url.pathname.split("/")[2] ?? "";
+    const session = uploads.get(token);
+    if (!session) return notFound();
+    if (method === "DELETE") {
+      uploads.delete(token);
+      return ok(undefined, 204);
+    }
+    const range = /bytes (\d+)-(\d+)\/(\d+)/.exec(headers.get("Content-Range") ?? "");
+    const bytes =
+      raw instanceof Uint8Array
+        ? raw
+        : raw instanceof ArrayBuffer
+          ? new Uint8Array(raw)
+          : typeof raw === "string"
+            ? utf8(raw)
+            : new Uint8Array();
+    if (!range) return badRequest("Content-Range is missing.");
+    const [start, end, total] = range.slice(1).map(Number);
+    if (total !== session.bytes.length || end - start + 1 !== bytes.length) {
+      return badRequest("The chunk doesn't match its Content-Range.");
+    }
+    session.bytes.set(bytes, start);
+    session.received += bytes.length;
+    if (session.received < total) {
+      return ok({
+        expirationDateTime: iso(Date.now() + 3_600_000),
+        nextExpectedRanges: [`${end + 1}-`],
+      });
+    }
+    uploads.delete(token);
+    const box = state.mailboxes[session.email];
+    const m = box?.messages[session.messageId];
+    if (!box || !m) return notFound();
+    m.attachments.push({
+      id: newId(box, "At"),
+      name: session.name,
+      contentType: session.contentType,
+      contentBytes: toBase64(session.bytes),
+      size: total,
+      isInline: false,
+    });
+    touch(box, m);
+    return ok(undefined, 201);
+  }
+
+  function messages(box: Mailbox, req: Req, rest: string[]): Answer {
+    const [id, action, ...more] = rest;
+    if (!id) return req.method === "POST" ? newMessage(box, req) : listMessages(box, req, null);
+    const m = box.messages[id];
+    if (!m) return notFound();
+    switch (action) {
+      case undefined:
+        if (req.method === "PATCH") {
+          if (req.ifMatch && req.ifMatch !== `W/"${m.version}"`)
+            return graphError(412, "ErrorIrresolvableConflict", "The draft changed.");
+          applyFields(m, fields(req));
+          touch(box, m);
+        } else if (req.method === "DELETE") {
+          deleteMessage(box, m);
+          return ok(undefined, 204);
+        }
+        return ok(pick(messageResource(box, m), select(req)));
+      case "$value":
+        return { status: 200, bytes: mimeSource(m), contentType: "message/rfc822" };
+      case "move":
+      case "copy": {
+        const to = resolveFolder(box, String(fields(req).destinationId ?? ""));
+        if (!to || to.id === box.rootId) return notFound();
+        if (action === "move") {
+          moveTo(box, m, to.id);
+          return ok(messageResource(box, m), 201);
+        }
+        const copy = { ...structuredClone(m), id: newId(box, "Ms"), folderId: to.id };
+        addMessage(box, copy);
+        return ok(messageResource(box, copy), 201);
+      }
+      case "markAsJunk":
+        if (fields(req).moveToJunk === true) moveTo(box, m, wellKnown(box, "junkemail"));
+        return ok(messageResource(box, m));
+      case "markAsNotJunk":
+        if (fields(req).moveToInbox === true) moveTo(box, m, wellKnown(box, "inbox"));
+        return ok(messageResource(box, m));
+      case "permanentDelete":
+        deleteMessage(box, m);
+        return ok(undefined, 204);
+      case "createReply":
+      case "createReplyAll":
+      case "createForward":
+        return reply(box, m, action);
+      case "send":
+        return sendDraft(box, m);
+      case "attachments":
+        return attachments(box, req, m, more);
+    }
+    return badRequest(`Resource not found for the segment '${action}'.`);
+  }
+
+  function sendMail(box: Mailbox, req: Req): Answer {
+    if (typeof req.body !== "string") {
+      const m = draft(box, {});
+      applyFields(m, ((req.body ?? {}) as { message?: Record<string, unknown> }).message ?? {});
+      addMessage(box, m);
+      return sendDraft(box, m);
+    }
+    const parsed = parseMime(new TextDecoder().decode(fromBase64(req.body.trim())));
+    const header = (name: string) =>
+      parsed.headers.find((h) => h.name.toLowerCase() === name)?.value ?? "";
+    const inReplyTo = header("in-reply-to") || undefined;
+    const original = inReplyTo
+      ? Object.values(box.messages).find((m) => m.internetMessageId === inReplyTo)
+      : undefined;
+    const m = draft(box, {
+      ...(original ? { conversationId: original.conversationId } : {}),
+      subject: header("subject"),
+      body:
+        parsed.html !== null
+          ? { contentType: "html", content: parsed.html }
+          : { contentType: "text", content: parsed.text ?? "" },
+      to: parseAddresses(header("to")),
+      cc: parseAddresses(header("cc")),
+      bcc: parseAddresses(header("bcc")),
+      ...(header("message-id") ? { internetMessageId: header("message-id") } : {}),
+      inReplyTo,
+      references: header("references") || undefined,
+      attachments: parsed.attachments.map((a) => ({
+        id: newId(box, "At"),
+        name: a.filename,
+        contentType: a.mimeType,
+        contentBytes: toBase64(fromBase64(a.data)),
+        size: a.size,
+        isInline: false,
+      })),
+    });
+    addMessage(box, m);
+    return sendDraft(box, m);
+  }
+
+  function categories(box: Mailbox, req: Req, id: string | undefined): Answer {
+    if (!id) {
+      if (req.method === "POST") {
+        const body = fields(req);
+        const displayName = String(body.displayName ?? "").trim();
+        if (!displayName) return badRequest("A category needs a name.");
+        if (box.categories.some((c) => c.displayName.toLowerCase() === displayName.toLowerCase())) {
+          return graphError(
+            409,
+            "ErrorDuplicateCategory",
+            "A category with this name already exists.",
+          );
+        }
+        const category = {
+          id: newId(box, "Ca"),
+          displayName,
+          color: typeof body.color === "string" ? body.color : "none",
+        };
+        box.categories.push(category);
+        save();
+        return ok(category, 201);
+      }
+      return ok({ value: box.categories });
+    }
+    const category = box.categories.find((c) => c.id === id);
+    if (!category) return notFound();
+    if (req.method === "DELETE") {
+      box.categories = box.categories.filter((c) => c !== category);
       save();
-      return { email: seed.email, name: seed.name, sharedMail };
-    },
-    cancelSignIn() {},
-    isSignedIn: (accountId) => state.signedIn.includes(accountId),
-    getAccessToken: async (accountId) => `${TOKEN_PREFIX}${accountId}`,
-    getIdToken: async () => "demo-microsoft-id-token",
-    async removeTokens(accountId) {
-      state.signedIn = state.signedIn.filter((email) => email !== accountId);
+      return ok(undefined, 204);
+    }
+    if (req.method === "PATCH") {
+      const color = fields(req).color;
+      if (typeof color === "string") category.color = color;
       save();
-    },
+    }
+    return ok(category);
+  }
+
+  function events(box: Mailbox, req: Req, rest: string[]): Answer {
+    const [id, action] = rest;
+    if (!id) {
+      if (req.method === "POST") {
+        const eventId = newId(box, "Ev");
+        const event: CalendarEvent = {
+          id: eventId,
+          iCalUId: `${eventId}@${domainOf(box.email)}`,
+          subject: "",
+          body: "",
+          start: Date.now(),
+          end: Date.now() + 3_600_000,
+          isAllDay: false,
+          location: "",
+          organizer: recipient({ name: box.name, email: box.email }),
+          attendees: [],
+          isOrganizer: true,
+          response: "organizer",
+          isCancelled: false,
+        };
+        eventFields(event, fields(req));
+        box.events[eventId] = event;
+        save();
+        return ok(eventResource(event), 201);
+      }
+      let list = Object.values(box.events);
+      const filter = req.url.searchParams.get("$filter");
+      if (filter) {
+        const test = parseFilter<CalendarEvent>(filter, {
+          iCalUId: (e, v) => e.iCalUId === v,
+          subject: (e, v) => e.subject === v,
+        });
+        if (!test) return badRequest(`Invalid filter clause: ${filter}`);
+        list = list.filter(test);
+      }
+      list.sort((a, b) => a.start - b.start);
+      return page(req, list, (e) => pick(eventResource(e), select(req)));
+    }
+    const event = box.events[id];
+    if (!event) return notFound();
+    if (!action) {
+      if (req.method === "DELETE") {
+        delete box.events[id];
+        save();
+        return ok(undefined, 204);
+      }
+      if (req.method === "PATCH") {
+        eventFields(event, fields(req));
+        save();
+      }
+      return ok(pick(eventResource(event), select(req)));
+    }
+    if (action === "cancel") {
+      if (!event.isOrganizer) return badRequest("Only the organizer can cancel a meeting.");
+      delete box.events[id];
+      save();
+      return ok(undefined, 202);
+    }
+    const response = RSVP[action];
+    if (!response) return badRequest(`Resource not found for the segment '${action}'.`);
+    if (event.isOrganizer) return badRequest("You can't respond to a meeting you organized.");
+    event.response = response;
+    for (const a of event.attendees) {
+      if (a.emailAddress.address.toLowerCase() === box.email) a.status = { response };
+    }
+    if (fields(req).sendResponse !== false) sendAnswer(box, event, action);
+    save();
+    return ok(undefined, 202);
+  }
+
+  function sendAnswer(box: Mailbox, event: CalendarEvent, action: string): void {
+    const { subject, partstat } = ANSWER[action];
+    const invitation = Object.values(box.messages)
+      .filter((m) =>
+        m.attachments.some(
+          (a) =>
+            a.contentType === "text/calendar" &&
+            new TextDecoder().decode(fromBase64(a.contentBytes)).includes(`UID:${event.iCalUId}`),
+        ),
+      )
+      .sort((a, b) => b.received - a.received)[0];
+    const me = { name: box.name, email: box.email };
+    const ics = exchangeIcs({
+      method: "REPLY",
+      answer: subject,
+      uid: event.iCalUId,
+      summary: event.subject,
+      start: event.start,
+      minutes: Math.round((event.end - event.start) / 60_000),
+      location: event.location,
+      sequence: 0,
+      organizer: {
+        name: event.organizer.emailAddress.name,
+        email: event.organizer.emailAddress.address,
+      },
+      attendees: [{ person: me, partstat }],
+    });
+    const bytes = new TextEncoder().encode(ics.content);
+    const now = Date.now();
+    addMessage(
+      box,
+      draft(box, {
+        ...(invitation ? { conversationId: invitation.conversationId } : {}),
+        folderId: wellKnown(box, "sentitems"),
+        subject: `${subject}: ${event.subject}`,
+        to: [event.organizer],
+        isDraft: false,
+        sent: now,
+        received: now,
+        attachments: [
+          {
+            id: newId(box, "At"),
+            name: "",
+            contentType: "text/calendar",
+            contentBytes: toBase64(bytes),
+            size: bytes.length,
+            isInline: false,
+          },
+        ],
+      }),
+    );
+  }
+
+  const calendarDeltas = new Map<string, Set<string>>();
+  let nextDelta = 1;
+
+  function calendarDelta(req: Req, items: Record<string, unknown>[]): Answer {
+    const token = req.url.searchParams.get("$deltatoken");
+    const seen = token ? calendarDeltas.get(token) : undefined;
+    if (token && !seen) return graphError(410, "SyncStateNotFound", "The sync state is gone.");
+    const ids = new Set(items.map((e) => String(e.id)));
+    const removed = [...(seen ?? [])]
+      .filter((id) => !ids.has(id))
+      .map((id) => ({ id, "@removed": { reason: "deleted" } }));
+    const next = String(nextDelta++);
+    calendarDeltas.set(next, ids);
+    const link = new URL(req.url);
+    link.searchParams.set("$deltatoken", next);
+    return ok({ value: [...items, ...removed], "@odata.deltaLink": link.toString() });
+  }
+
+  function calendarView(box: Mailbox, req: Req): Answer {
+    const from = Date.parse(req.url.searchParams.get("startDateTime") ?? "");
+    const to = Date.parse(req.url.searchParams.get("endDateTime") ?? "");
+    if (Number.isNaN(from) || Number.isNaN(to)) {
+      return badRequest("calendarView needs startDateTime and endDateTime.");
+    }
+    const list = Object.values(box.events)
+      .filter((e) => e.start < to && e.end > from)
+      .sort((a, b) => a.start - b.start);
+    if (req.path.at(-1) === "delta") return calendarDelta(req, list.map(eventResource));
+    return page(req, list, (e) => pick(eventResource(e), select(req)));
+  }
+
+  function calendars(box: Mailbox, req: Req, rest: string[]): Answer {
+    const [id, collection] = rest;
+    if (!id)
+      return ok({
+        value: [
+          {
+            id: DEFAULT_CALENDAR,
+            name: "Calendar",
+            hexColor: "",
+            color: "auto",
+            isDefaultCalendar: true,
+            canEdit: true,
+            owner: { name: box.name, address: box.email },
+            allowedOnlineMeetingProviders: ["teamsForBusiness"],
+          },
+          {
+            id: "AAMk-team",
+            name: "Team",
+            hexColor: "",
+            color: "lightGreen",
+            isDefaultCalendar: false,
+            canEdit: true,
+            owner: { name: "Contoso Team", address: `team@${domainOf(box.email)}` },
+            allowedOnlineMeetingProviders: ["teamsForBusiness"],
+          },
+          {
+            id: "AAMk-holidays",
+            name: "United States holidays",
+            hexColor: "#e3008c",
+            isDefaultCalendar: false,
+            canEdit: false,
+            owner: { name: "Calendar", address: "calendar@microsoft.example" },
+          },
+        ],
+      });
+    if (collection === "events") return events(box, req, rest.slice(2));
+    if (id === DEFAULT_CALENDAR) return calendarView(box, req);
+    if (collection !== "calendarView")
+      return badRequest(`Resource not found for the segment '${collection}'.`);
+    const day = (offset: number, hour = 0) => {
+      const d = new Date();
+      d.setHours(hour, 0, 0, 0);
+      d.setDate(d.getDate() + offset);
+      return { dateTime: d.toISOString().slice(0, 19), timeZone: "UTC" };
+    };
+    const made =
+      id === "AAMk-team"
+        ? [
+            {
+              id: "team-1",
+              subject: "Team retro",
+              start: day(2, 14),
+              end: day(2, 15),
+              isAllDay: false,
+            },
+            {
+              id: "team-2",
+              subject: "Quarter planning",
+              start: day(5, 10),
+              end: day(5, 12),
+              isAllDay: false,
+            },
+          ]
+        : [{ id: "hol-1", subject: "Veterans Day", start: day(9), end: day(10), isAllDay: true }];
+    const value = made.map((e) => ({ ...e, showAs: "busy", isOrganizer: true }));
+    if (rest[2] === "delta") return calendarDelta(req, value);
+    return ok({ value });
+  }
+
+  function subscriptions(box: Mailbox, req: Req, id: string | undefined): Answer {
+    if (!id) {
+      if (req.method !== "POST") return ok({ value: box.subscriptions.map((s) => ({ id: s })) });
+      const subscription = newId(box, "Su");
+      box.subscriptions.push(subscription);
+      save();
+      return ok({ id: subscription, ...fields(req) }, 201);
+    }
+    if (!box.subscriptions.includes(id)) return notFound();
+    if (req.method === "DELETE") {
+      box.subscriptions = box.subscriptions.filter((s) => s !== id);
+      save();
+      return ok(undefined, 204);
+    }
+    return ok({ id, ...fields(req) });
+  }
+
+  function route(box: Mailbox, req: Req): Answer {
+    const [root, collection, ...rest] = req.path;
+    if (root === "$batch" && req.method === "POST") return batch(box, req);
+    if (root === "subscriptions") return subscriptions(box, req, collection);
+    if (root === "users") {
+      if (!collection)
+        return ok({ value: [...shared, { id: "private", mail: "private@contoso.example" }] });
+      const user = shared.find((u) => u.id === collection || u.mail === collection);
+      if (!user) return graphError(403, "ErrorAccessDenied", "Access denied.");
+      if (!rest.length) return ok(user);
+      if (user.id === "billing" && rest.at(-1) === "send")
+        return graphError(403, "ErrorSendAsDenied", "Cannot send as Billing.");
+      const mailbox = (state.mailboxes[user.mail] ??= seedMailbox(
+        {
+          ...DEMO_OUTLOOK_ACCOUNT,
+          email: user.mail,
+          name: user.displayName,
+          events: () => [],
+          messages: () => [
+            {
+              folder: "inbox",
+              conversation: "welcome",
+              subject: `Welcome to the ${user.displayName} mailbox`,
+              from: { name: "Contoso IT", email: "it@contoso.example" },
+              hoursAgo: 1,
+              unread: true,
+              text: "Everyone with access can read and organize messages here.",
+            },
+          ],
+        },
+        state.seededAt,
+      ));
+      return route(mailbox, { ...req, path: ["me", ...rest] });
+    }
+    if (root !== "me") return badRequest(`Resource not found for the segment '${root}'.`);
+    switch (collection) {
+      case undefined:
+        return ok(
+          pick(
+            {
+              id: `demo-${box.email}`,
+              displayName: box.name,
+              mail: box.email,
+              userPrincipalName: box.email,
+            },
+            select(req),
+          ),
+        );
+      case "photo":
+      case "photos":
+        return graphError(404, "ImageNotFound", "The photo wasn't found.");
+      case "mailFolders":
+        return mailFolders(box, req, rest);
+      case "outlook":
+        return rest[0] === "masterCategories"
+          ? categories(box, req, rest[1])
+          : badRequest(`Resource not found for the segment '${rest[0]}'.`);
+      case "messages":
+        return messages(box, req, rest);
+      case "sendMail":
+        return sendMail(box, req);
+      case "events":
+        return events(box, req, rest);
+      case "calendarView":
+        return calendarView(box, req);
+      case "calendar":
+        if (rest[0] === "getSchedule" && req.method === "POST") return getSchedule(req);
+        break;
+      case "calendars":
+        return calendars(box, req, rest);
+    }
+    return badRequest(`Resource not found for the segment '${collection}'.`);
+  }
+
+  function batch(box: Mailbox, req: Req): Answer {
+    const requests =
+      (
+        fields(req) as {
+          requests?: {
+            id: string;
+            method: string;
+            url: string;
+            headers?: Record<string, string>;
+            body?: unknown;
+          }[];
+        }
+      ).requests ?? [];
+    if (requests.length > 20) return badRequest("A batch takes at most 20 requests.");
+    return ok({
+      responses: requests.map((r) => {
+        const url = new URL(`${GRAPH}${r.url.startsWith("/") ? "" : "/"}${r.url}`);
+        const answer = route(box, {
+          method: r.method.toUpperCase(),
+          url,
+          path: segments(url),
+          body: r.body,
+          prefer: r.headers?.Prefer ?? "",
+          ifMatch: r.headers?.["If-Match"],
+        });
+        return {
+          id: r.id,
+          status: answer.status,
+          headers: { "Content-Type": answer.contentType ?? "application/json" },
+          ...(answer.bytes
+            ? { body: toBase64(answer.bytes) }
+            : answer.body !== undefined
+              ? { body: answer.body }
+              : {}),
+        };
+      }),
+    });
+  }
+
+  function answer(url: URL, method: string, headers: Headers, raw: unknown): Answer {
+    if (url.pathname.startsWith("/demo-upload/")) return upload(url, method, headers, raw);
+    const account = /^Bearer (.+)$/.exec(headers.get("Authorization") ?? "")?.[1] ?? "";
+    const email = account.startsWith(TOKEN_PREFIX) ? account.slice(TOKEN_PREFIX.length) : "";
+    const box = state.mailboxes[email];
+    if (!box || !state.signedIn.includes(email)) {
+      return graphError(401, "InvalidAuthenticationToken", "Access token is empty or invalid.");
+    }
+    let body: unknown = raw;
+    if (typeof raw === "string" && /json/i.test(headers.get("Content-Type") ?? "")) {
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        return badRequest("The body isn't JSON.");
+      }
+    }
+    return route(box, {
+      method,
+      url,
+      path: segments(url),
+      body,
+      prefer: headers.get("Prefer") ?? "",
+      ifMatch: headers.get("If-Match"),
+    });
+  }
+
+  function demoMicrosoftAuth(): MicrosoftAuth {
+    const seed = DEMO_OUTLOOK_ACCOUNT;
+    return {
+      available: () => Effect.succeed(true),
+      load: Effect.fnUntraced(function* () {
+        if (state.introduced) return;
+        state.introduced = true;
+        save();
+        if (!(yield* accountStore.getAccount(seed.email))) {
+          yield* accountStore.addAccount(demoAccount(seed));
+        }
+      }),
+      addAccount: (_hint, _services, _origin, sharedMail) =>
+        Effect.sync(() => {
+          if (!state.signedIn.includes(seed.email)) state.signedIn.push(seed.email);
+          save();
+          return { email: seed.email, name: seed.name, sharedMail };
+        }),
+      cancelSignIn() {},
+      isSignedIn: (accountId) => state.signedIn.includes(accountId),
+      getAccessToken: (accountId) => Effect.succeed(`${TOKEN_PREFIX}${accountId}`),
+      getIdToken: () => Effect.succeed("demo-microsoft-id-token"),
+      removeTokens: (accountId) =>
+        Effect.sync(() => {
+          state.signedIn = state.signedIn.filter((email) => email !== accountId);
+          save();
+        }),
+    };
+  }
+
+  const request: typeof globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : null;
+    const url = new URL(request ? request.url : String(input));
+    if (url.hostname !== GRAPH_HOST) return next(input, init);
+    const raw = init?.body ?? (request ? new Uint8Array(await request.arrayBuffer()) : undefined);
+    const response = answer(
+      url,
+      (init?.method ?? request?.method ?? "GET").toUpperCase(),
+      new Headers(init?.headers ?? request?.headers),
+      raw,
+    );
+    await new Promise((resolve) => setTimeout(resolve, LATENCY_MS));
+    return toResponse(response);
   };
+  return { request, microsoft: demoMicrosoftAuth() };
 }

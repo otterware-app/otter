@@ -52,7 +52,7 @@ const preview = Effect.fnUntraced(function* (
     accountId,
     edits.map((e) => e.next),
   );
-  const pending = trackLabelWrite(accountId, ids, add, remove, landing);
+  const pending = yield* trackLabelWrite(accountId, ids, add, remove, landing);
   yield* updateDockBadge();
   return Effect.fnUntraced(function* (committed: boolean) {
     if (!owner.current()) return pending.dropped();

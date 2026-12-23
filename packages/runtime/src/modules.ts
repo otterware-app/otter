@@ -13,8 +13,8 @@ import {
   parseModuleOverrides,
 } from "@otter/contracts/modules";
 
-import { backendCache } from "./cache.ts";
-import { platform, type Platform } from "./platform.ts";
+import { backendState } from "./scope.ts";
+import { deviceInfo } from "./services.ts";
 import { observers } from "./observers.ts";
 import {
   getOtterAccountFlags,
@@ -27,25 +27,25 @@ export type CoreModule = "mail" | "calendar";
 
 export const ALL_MODULES: readonly CoreModule[] = ["mail", "calendar"];
 
-const started = backendCache(() => new Set(ALL_MODULES));
+const started = backendState(() => new Set(ALL_MODULES));
 
 export function setModules(modules: readonly CoreModule[]): void {
-  const active = started();
+  const active = started.current();
   active.clear();
   for (const module of modules) active.add(module);
 }
 
-export const runs = (module: CoreModule): boolean => started().has(module);
+export const runs = (module: CoreModule): boolean => started.current().has(module);
 
 const preferencesChanged = observers("extension preferences");
-const preferences = backendCache(() => ({
+const preferences = backendState(() => ({
   overrides: parseModuleOverrides(null),
   labs: {} as Readonly<Record<string, unknown>>,
 }));
 
-function currentPlatform(): Platform | null {
+function currentPlatform() {
   try {
-    return platform();
+    return deviceInfo();
   } catch {
     return null;
   }
@@ -53,7 +53,7 @@ function currentPlatform(): Platform | null {
 
 /** What the UI preferences say now, for the synchronous checks below (preferences.ts keeps it). */
 export function followUiPreferences(ui: Readonly<Record<string, string>>): void {
-  const state = preferences();
+  const state = preferences.current();
   state.overrides = parseModuleOverrides(ui["otter:modules"], ui["otter:extensions:disabled"]);
   state.labs = labChoices(ui["otter:labs"]);
   preferencesChanged.notify();
@@ -77,7 +77,7 @@ function labChoices(raw: string | undefined): Readonly<Record<string, unknown>> 
 export function getCoreLabValue<Id extends LabFlagId>(id: Id): LabFlagValue<Id> {
   const def: FlagDefinition = LAB_FLAGS_BY_ID[id];
   return resolveLabValue(def, {
-    userValue: def.scope === "synced" ? preferences().labs[id] : undefined,
+    userValue: def.scope === "synced" ? preferences.current().labs[id] : undefined,
     accountOverrides: getOtterAccountFlags().flags,
     track: releaseTrack(),
   }) as LabFlagValue<Id>;
@@ -85,7 +85,7 @@ export function getCoreLabValue<Id extends LabFlagId>(id: Id): LabFlagValue<Id> 
 
 function resolution(): ModuleResolution {
   return {
-    overrides: preferences().overrides,
+    overrides: preferences.current().overrides,
     labs: (lab) => getCoreLabValue(lab) === true,
     entitlements: getOtterAccountFlags().entitlements,
   };

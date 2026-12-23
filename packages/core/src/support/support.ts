@@ -1,7 +1,6 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
 import { supportError, type SupportDiagnostics } from "@otter/shared/support";
-import { platform } from "@otter/runtime/platform";
+import { Device, diagnostics } from "@otter/runtime/services";
 import { isSignedIn } from "@otter/extension-mail/core/providers/index";
 import { listAccounts } from "@otter/runtime/connections/account-store";
 import { turnedOffMailboxes } from "@otter/extension-mail/core/visibility";
@@ -14,6 +13,7 @@ export const collectSupportDiagnostics = Effect.gen(function* (): Effect.fn.Retu
   SupportDiagnostics,
   Error
 > {
+  const device = yield* Device;
   const unavailable: string[] = [];
   const missing = <T>(name: string, value: T) =>
     Effect.sync(() => {
@@ -24,9 +24,7 @@ export const collectSupportDiagnostics = Effect.gen(function* (): Effect.fn.Retu
     [
       listAccounts().pipe(Effect.catch(() => missing("Mailbox metadata", []))),
       readSettings.pipe(Effect.catch(() => missing("Sync settings", null))),
-      attempt(() => platform().supportDiagnostics?.() ?? Promise.resolve(null)).pipe(
-        Effect.catch(() => missing("Environment / recent errors", null)),
-      ),
+      diagnostics.pipe(Effect.catch(() => missing("Environment / recent errors", null))),
       errorReportsConfig.pipe(Effect.catch(() => Effect.succeed(null))),
     ],
     { concurrency: "unbounded" },
@@ -64,9 +62,9 @@ export const collectSupportDiagnostics = Effect.gen(function* (): Effect.fn.Retu
   return {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
-    version: platform().appVersion,
-    platform: platform().kind,
-    environment: shell?.environment ?? platform().kind,
+    version: device.appVersion,
+    platform: device.kind,
+    environment: shell?.environment ?? device.kind,
     syncIntervalSeconds: settings?.syncIntervalSeconds ?? null,
     reportId: reports?.enabled ? reports.reportId : null,
     mailboxes,

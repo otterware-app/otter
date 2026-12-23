@@ -2,7 +2,7 @@ import * as S from "effect/Schema";
 import { events } from "@otter/contracts/rpc/events";
 import type { Events } from "@otter/contracts/events";
 import { accountDataId } from "./account-copy.ts";
-import { platform } from "./platform.ts";
+import { deviceInfo } from "./services.ts";
 
 export function broadcast<K extends keyof Events>(
   channel: K,
@@ -13,5 +13,5 @@ export function broadcast<K extends keyof Events>(
   const scoped = channel === "chats:changed" || channel.startsWith("agent:");
   const payload = scoped && owner && data && typeof data === "object" ? { ...data, owner } : data;
   const encode = S.encodeUnknownSync(S.toCodecIso(events[channel]));
-  platform().broadcast(channel, encode(payload));
+  deviceInfo().broadcast(channel, encode(payload));
 }

@@ -13,7 +13,7 @@
 
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
-import * as Exit from "effect/Exit";
+import * as Clock from "effect/Clock";
 import type {
   RoutineList,
   ThreadList,
@@ -25,7 +25,9 @@ import type {
 } from "@generalpursuit/varys";
 import type { ChatDelivery } from "@otter/contracts/chats";
 import {
-  agentActivity,
+  makeAgentActivity,
+  type AgentActivity,
+  bindCallback,
   subscribe,
   logger,
   type AgentRun,
@@ -75,8 +77,7 @@ type Watching = {
   updated: Map<string, string>;
   /** Chats' threads followed while a run goes on in them. */
   follows: Map<string, Follow>;
-  scope: Scope.Closeable;
-  activity: ReturnType<typeof agentActivity>;
+  activity: AgentActivity;
 };
 
 /** One agent's: what it watches, and the runs it started. */
@@ -106,10 +107,10 @@ const says = (items: readonly TranscriptItem[]) =>
   );
 
 /** When the last of these items was said; now, when none says. */
-function saidAt(items: readonly TranscriptItem[]): number {
+function saidAt(items: readonly TranscriptItem[], now: number): number {
   for (const item of items.toReversed())
     if (item.type !== "result" && item.at) return Date.parse(item.at);
-  return Date.now();
+  return now;
 }
 
 const ENDS = new Set<TurnEvent["type"]>(["done", "stopped", "failed"]);
@@ -153,7 +154,7 @@ function agentRun(d: Deliveries, w: Watching, threadId: string, routine?: Thread
   w.started({
     sessionId: threadId,
     requestId,
-    deliveredAt: Date.now(),
+    deliveredAt: w.activity.now(),
     delivery: deliveryOf(routine),
   });
   return turn;
@@ -170,29 +171,32 @@ function followThread(d: Deliveries, w: Watching, threadId: string): Follow {
   let last: string | undefined;
   const follow: Follow = { close: () => {}, inRun: false };
   let closed = false;
-  const followed = w.varys.threads.follow(threadId, (event) => {
-    if (closed || w !== d.watching) return;
-    const item = itemOf(event);
-    if (item && placed(item)) last = item.id;
-    if (event.type === "started") {
-      follow.inRun = starting = true;
-      routine = event.routine;
-      return;
-    }
-    if (starting) {
-      starting = false;
-      if (event.type !== "message") run = agentRun(d, w, threadId, routine);
-    }
-    const end = run ? onTurnEvent(run, event) : undefined;
-    if (run && end) {
-      const kept = d.agentRuns.get(run.requestId);
-      if (kept) kept.ended = true;
-      endTurn(run, end);
-    }
-    if (!ENDS.has(event.type)) return;
-    if (last) readTo(w, threadId, last);
-    follow.close();
-  });
+  const followed = w.varys.threads.follow(
+    threadId,
+    bindCallback((event) => {
+      if (closed || w !== d.watching) return;
+      const item = itemOf(event);
+      if (item && placed(item)) last = item.id;
+      if (event.type === "started") {
+        follow.inRun = starting = true;
+        routine = event.routine;
+        return;
+      }
+      if (starting) {
+        starting = false;
+        if (event.type !== "message") run = agentRun(d, w, threadId, routine);
+      }
+      const end = run ? onTurnEvent(run, event) : undefined;
+      if (run && end) {
+        const kept = d.agentRuns.get(run.requestId);
+        if (kept) kept.ended = true;
+        endTurn(run, end);
+      }
+      if (!ENDS.has(event.type)) return;
+      if (last) readTo(w, threadId, last);
+      follow.close();
+    }),
+  );
   follow.close = () => {
     if (closed) return;
     closed = true;
@@ -236,7 +240,7 @@ const catchUp = Effect.fnUntraced(function* (d: Deliveries, w: Watching, watched
     w.started({
       sessionId: chat.id,
       requestId: `${DELIVERED}${chat.id}@${before}`,
-      deliveredAt: saidAt(added),
+      deliveredAt: saidAt(added, yield* Clock.currentTimeMillis),
       delivery: deliveryOf(view.routine),
     });
   }
@@ -313,7 +317,7 @@ const newThread = Effect.fnUntraced(function* (d: Deliveries, w: Watching, threa
   const { items, running } = view.conversation;
   if (running || d.watching !== w || w.sessions.has(threadId)) return;
   if (items.some((i) => i.type === "message") || !says(items)) return;
-  const at = saidAt(items);
+  const at = saidAt(items, yield* Clock.currentTimeMillis);
   w.started({
     sessionId: threadId,
     requestId: `${DELIVERED}${threadId}`,
@@ -351,30 +355,33 @@ export const watchDeliveries = Effect.fnUntraced(function* (
     started,
     read,
     muted,
-    since: Date.now(),
+    since: yield* Clock.currentTimeMillis,
     threads: null,
     updated: new Map(),
     follows: new Map(),
-    scope: Scope.makeUnsafe(),
-    activity: agentActivity(),
+    activity: yield* makeAgentActivity,
   };
   d.watching = w;
   yield* Scope.provide(
     Effect.gen(function* () {
       yield* subscribe(() =>
-        varys.threads.watchList((list) => {
-          if (list.status !== "fresh" || d.watching !== w) return;
-          w.threads = list.value;
-          onThreads(d, w);
-        }),
+        varys.threads.watchList(
+          bindCallback((list) => {
+            if (list.status !== "fresh" || d.watching !== w) return;
+            w.threads = list.value;
+            onThreads(d, w);
+          }),
+        ),
       );
       yield* subscribe(() =>
-        varys.routines.watchList((list) => {
-          if (list.status === "fresh" && d.watching === w) onRoutines(d, w, list.value);
-        }),
+        varys.routines.watchList(
+          bindCallback((list) => {
+            if (list.status === "fresh" && d.watching === w) onRoutines(d, w, list.value);
+          }),
+        ),
       );
     }),
-    w.scope,
+    w.activity.scope,
   ).pipe(
     Effect.onError(() =>
       Effect.sync(() => {
@@ -448,7 +455,6 @@ export function stopWatching(d: Deliveries): void {
   if (previous) {
     for (const follow of previous.follows.values()) follow.close();
     previous.activity.close();
-    Effect.runSync(Scope.close(previous.scope, Exit.void));
   }
   d.agentRuns.clear();
   d.seenRuns.clear();

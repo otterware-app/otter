@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { createConnection } from "node:net";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { SignInCancelledError, SignInTimedOutError } from "@otter/core";
+import { testClock } from "@otter/core/testing";
+import { hostLayer, type Platform, SignInCancelledError, SignInTimedOutError } from "@otter/core";
 
 import { loopbackSignIn } from "./loopback-sign-in.ts";
 
@@ -32,7 +33,6 @@ function callback(consent: URLSearchParams) {
 afterEach(() => {
   signIn.cancelSignIn();
   requestMain.mockReset();
-  vi.useRealTimers();
 });
 
 it("cancels while credentials are still loading, before opening a browser", async () => {
@@ -127,16 +127,19 @@ it("releases the port on a browser-launch failure", async () => {
 });
 
 it("times out and closes the listener without a browser response", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const opened = nextConsent();
-  const failure = expect(Effect.runPromise(signIn.authorize(parameters))).rejects.toBeInstanceOf(
-    SignInTimedOutError,
-  );
-  const target = callback(await opened);
-  await vi.advanceTimersByTimeAsync(5 * 60_000);
-  await failure;
-  vi.useRealTimers();
-  await expect(fetch(target)).rejects.toThrow();
+  const time = await testClock();
+  try {
+    const opened = nextConsent();
+    const failure = expect(time.run(signIn.authorize(parameters))).rejects.toBeInstanceOf(
+      SignInTimedOutError,
+    );
+    const target = callback(await opened);
+    await time.adjust(5 * 60_000);
+    await failure;
+    await expect(fetch(target)).rejects.toThrow();
+  } finally {
+    await time.close();
+  }
 });
 
 it.each([
@@ -155,4 +158,25 @@ it.each([
   expect(await response.text()).not.toContain("Choose another account");
   await failure;
   await expect(fetch(target)).rejects.toThrow();
+});
+
+it("keeps overlapping consent flows in separate backends independent", async () => {
+  const launch = async () => {
+    const opened = nextConsent();
+    const result = Effect.runPromise(
+      signIn.authorize(parameters).pipe(Effect.provide(hostLayer({} as Platform))),
+    );
+    const target = callback(await opened);
+    return { target, result };
+  };
+  const a = await launch();
+  const b = await launch();
+  for (const [holder, code] of [
+    [b, "second"],
+    [a, "first"],
+  ] as const) {
+    holder.target.searchParams.set("code", code);
+    expect((await fetch(holder.target)).status).toBe(200);
+    await expect(holder.result).resolves.toMatchObject({ code });
+  }
 });

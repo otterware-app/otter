@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { attempt } from "@otter/core/extension-kit";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { setTestHost, type Platform } from "@otter/core/testing";
 import type { ChatEvent, ToolCaller } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { OpenClawSettings } from "./settings.ts";
@@ -22,7 +22,7 @@ const fixture = vi.hoisted(() => ({
   onEvent: (_event: { event: string; payload: unknown }) => {},
   invoke: vi.fn(),
 }));
-setPlatform({
+setTestHost({
   kind: "desktop",
   appVersion: "test",
   log: () => {},

@@ -9,9 +9,9 @@ import type { ChatEvent } from "@otter/contracts/agent-provider";
 const files = vi.hoisted(() => new Map<string, unknown>());
 
 vi.mock("@otter/runtime/logger", () => ({ logger: { info: vi.fn() } }));
-vi.mock("@otter/runtime/platform", () => {
-  const host = { browser: { run: async () => "ok" } };
-  return { platform: () => host };
+import { setTestHost } from "@otter/runtime/test-host";
+setTestHost({
+  browser: { run: async () => "ok" },
 });
 vi.mock("@otter/runtime/json-file", () => ({
   readJson: (name: string) => Effect.sync(() => structuredClone(files.get(name) ?? null)),

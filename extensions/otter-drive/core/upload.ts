@@ -1,10 +1,10 @@
+import { HttpBody } from "effect/http";
 import * as Effect from "effect/Effect";
 import {
   UserError,
-  attempt,
+  interactionsFor,
   evaluate,
   fromBase64,
-  type Platform,
   sha256Hex,
 } from "@otter/core/extension-kit";
 import { publishDraft, publishVersion } from "@otter/shared/drive-upload";
@@ -46,29 +46,23 @@ function transfer(
       files: [file],
     },
     {
-      post: (path, body, signal) =>
-        Effect.runPromise(
-          request(path, {
-            init: { method: "POST", body: JSON.stringify(body) },
+      post: (path, body) =>
+        request(path, {
+          init: { method: "POST", json: body },
+          auth,
+          folder: folderId,
+        }),
+      transfer: ({ bytes, sha256, contentType }) => ({
+        put: ({ url, start, end }) =>
+          request(url, {
+            init: {
+              method: "PUT",
+              headers: { "x-content-sha256": sha256 },
+              body: HttpBody.uint8Array(bytes.subarray(start, end), contentType),
+            },
             auth,
             folder: folderId,
           }),
-          { signal },
-        ),
-      transfer: ({ bytes, sha256, contentType }) => ({
-        put: ({ url, start, end, signal }) =>
-          Effect.runPromise(
-            request(url, {
-              init: {
-                method: "PUT",
-                headers: { "content-type": contentType, "x-content-sha256": sha256 },
-                body: bytes.subarray(start, end) as BodyInit,
-              },
-              auth,
-              folder: folderId,
-            }),
-            { signal },
-          ),
       }),
     },
   ).pipe(
@@ -89,32 +83,27 @@ export const publishFile = Effect.fn("Drive.publishFile")(function* (
   const title = meta.title.trim().slice(0, 200) || file.path;
   const label = "Saved from Otter";
   return yield* publishDraft(
-    () =>
-      Effect.runPromise(
-        ask(answers.readMade, `${API}/artifacts`, {
-          init: {
-            method: "POST",
-            body: JSON.stringify({
-              slug: slugFor(title),
-              title,
-              description: meta.description.slice(0, 2_000),
-              entryPath: file.path,
-              label,
-            }),
-          },
-          auth,
-          folder: folderId,
-        }),
-      ).then(({ data }) => data),
+    ask(answers.readMade, `${API}/artifacts`, {
+      init: {
+        method: "POST",
+        json: {
+          slug: yield* slugFor(title),
+          title,
+          description: meta.description.slice(0, 2_000),
+          entryPath: file.path,
+          label,
+        },
+      },
+      auth,
+      folder: folderId,
+    }).pipe(Effect.map(({ data }) => data)),
     ({ id }) => transfer(auth, folderId, id, prepared, label, 0),
     ({ id }) =>
-      Effect.runPromise(
-        request(`${API}/artifacts/${ref(id)}/draft`, {
-          init: { method: "DELETE" },
-          auth,
-          folder: folderId,
-        }),
-      ),
+      request(`${API}/artifacts/${ref(id)}/draft`, {
+        init: { method: "DELETE" },
+        auth,
+        folder: folderId,
+      }),
   );
 });
 
@@ -134,10 +123,11 @@ const titleOf = (name: string) => name.replace(/\.[^.]+$/, "") || name;
 
 export const uploadPicked = Effect.fn("Drive.uploadPicked")(function* (
   folderId: string,
-  files: Platform["userFiles"],
+  origin?: number,
 ) {
   const auth = yield* reachable(folderId);
-  const picked = yield* attempt(() => files.pick());
+  const { userFiles } = yield* interactionsFor(origin);
+  const picked = yield* userFiles.pick();
   return yield* Effect.forEach(picked, (f) =>
     publishFile(
       auth,
@@ -173,10 +163,11 @@ export const uploadBytes = Effect.fn("Drive.uploadBytes")(function* (
 export const uploadNewVersion = Effect.fn("Drive.uploadNewVersion")(function* (
   id: string,
   folderId: string | undefined,
-  files: Platform["userFiles"],
+  origin?: number,
 ) {
   const { auth, folder, raw } = yield* documentAccess(id, folderId);
-  const [f] = yield* attempt(() => files.pick());
+  const { userFiles } = yield* interactionsFor(origin);
+  const [f] = yield* userFiles.pick();
   if (!f) return null;
   return yield* uploadVersion(
     auth,

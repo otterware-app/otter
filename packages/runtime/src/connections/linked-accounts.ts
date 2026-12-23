@@ -1,11 +1,12 @@
+import * as Clock from "effect/Clock";
+import { Google, Microsoft } from "../services.ts";
 import { isSignedOut } from "@otter/contracts/failures";
 import { readableItems } from "@otter/shared/schema";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import { attempt } from "../effects.ts";
-import { backendCache } from "../cache.ts";
+import { backendState } from "../scope.ts";
 import { AccountChanged, captureAccount } from "../account-copy.ts";
 import { ACCOUNT_SERVICES, type ImapSettings, type ResourceKind } from "@otter/contracts";
 import { mailboxKey, type MailboxFields, type MailboxRecord } from "@otter/contracts/agent-sync";
@@ -16,7 +17,6 @@ import { broadcast } from "../events.ts";
 import { runs } from "../modules.ts";
 import * as accountStore from "./account-store.ts";
 import { keepsSendAsOnDevice, keepsSignatureOnDevice } from "./account-store.ts";
-import { platform } from "../platform.ts";
 import { isSignedIn } from "./sign-in-state.ts";
 import { getKv, setKv } from "./state.ts";
 import { undisturbed } from "../sql-client.ts";
@@ -119,22 +119,24 @@ const accountRoute = (email: string) =>
 
 export const linkRequest = Effect.fnUntraced(function* (
   account: MailAccount,
-  idToken: (accountId: string) => Promise<string>,
+  idToken: (accountId: string) => Effect.Effect<string, Error>,
 ): Effect.fn.Return<PutAccountRequest, Error> {
   if (account.provider === "imap") return { provider: "imap", imap: account.imap };
   if (account.provider === "outlook")
-    return { provider: "outlook", idToken: yield* attempt(() => idToken(account.id)) };
-  return { idToken: yield* attempt(() => idToken(account.id)) };
+    return { provider: "outlook", idToken: yield* idToken(account.id) };
+  return { idToken: yield* idToken(account.id) };
 });
 
 const link = Effect.fn("Identity.linkMailbox")(function* (account: MailAccount) {
   const owner = getOtterUser();
   if (!owner) return;
-  const body = yield* linkRequest(account, (id) => {
-    const auth = account.provider === "outlook" ? platform().microsoft : platform().google;
-    if (!auth) throw new Error("This app can't sign in to Outlook.");
-    return auth.getIdToken(id);
-  });
+  const body = yield* linkRequest(account, (id) =>
+    Effect.gen(function* () {
+      const auth = account.provider === "outlook" ? yield* Microsoft : yield* Google;
+      if (!auth) return yield* Effect.fail(new Error("This app can't sign in to Outlook."));
+      return yield* auth.getIdToken(id);
+    }),
+  );
   if (owner !== getOtterUser()) return;
   yield* relayRequest("PUT", accountRoute(account.email), body);
 });
@@ -163,7 +165,10 @@ const addMailbox = Effect.fn("Identity.mailboxAdded")(function* (
   if (!owner.current()) return;
   const email = key(account.email);
   yield* mutate([
-    { op: "mailbox.add", mailbox: { ...shared(account), email, addedAt: Date.now() } },
+    {
+      op: "mailbox.add",
+      mailbox: { ...shared(account), email, addedAt: yield* Clock.currentTimeMillis },
+    },
   ]);
   if (!owner.current()) return;
   const result = yield* Effect.result(link(account));
@@ -215,7 +220,7 @@ const readAccounts = S.decodeUnknownEffect(
 export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   const owner = getOtterUser();
   if (!owner) return;
-  const raw = yield* relayRequest<unknown>("GET", "/v1/accounts" + PROVIDERS);
+  const raw = yield* relayRequest("GET", "/v1/accounts" + PROVIDERS);
   if (getOtterUser() !== owner) return;
   const { accounts } = yield* readAccounts(raw);
   const linked = new Set(accounts.map((account) => key(account.email)));
@@ -238,7 +243,7 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
   if (getOtterUser() === owner) yield* writeLinked(linked);
 }, undisturbed);
 
-const following = backendCache(() => Semaphore.makeUnsafe(1));
+const following = backendState(() => Semaphore.makeUnsafe(1));
 
 type MailboxOwner = ReturnType<typeof mailboxOwner>;
 type RemoveLocal = (accountId: string, assertActive: () => void) => Effect.Effect<void, Error>;
@@ -246,7 +251,7 @@ type RemoveLocal = (accountId: string, assertActive: () => void) => Effect.Effec
 export function followMailboxes(removeLocal: RemoveLocal) {
   const owner = mailboxOwner();
   return Semaphore.withPermit(
-    following(),
+    following.current(),
     Effect.gen(function* () {
       if (!owner.current() || !(runs("mail") || runs("calendar"))) return;
       const accounts = yield* accountStore.listSignIns();

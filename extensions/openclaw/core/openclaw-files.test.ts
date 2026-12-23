@@ -1,11 +1,12 @@
 import * as Effect from "effect/Effect";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { HttpClient } from "effect/http";
+import { testHttpClient, setTestHost, type Platform } from "@otter/core/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { OpenClawSettings } from "./settings.ts";
 import { testAgent } from "./test-agent.ts";
 
 const fixture = vi.hoisted(() => ({ request: vi.fn() }));
-setPlatform({
+setTestHost({
   kind: "desktop",
   appVersion: "test",
   onResume: () => () => {},
@@ -32,7 +33,6 @@ afterEach(() => {
   openclaw.shutdown();
   openclaw = createOpenClaw(testAgent());
   fixture.request.mockReset();
-  vi.unstubAllGlobals();
 });
 
 describe("OpenClaw image previews", () => {
@@ -85,17 +85,23 @@ describe("OpenClaw image previews", () => {
       artifact: { title: "Confirmation", mimeType: "image/png" },
       url: "/api/chat/media/outgoing/image/id/full?ticket=one-use",
     });
-    const fetch = vi.fn(
-      async () => new Response("pixels", { headers: { "Content-Type": "image/png" } }),
-    );
-    vi.stubGlobal("fetch", fetch);
+    const requests: Request[] = [];
+    const client = testHttpClient(async (input, init) => {
+      requests.push(new Request(input, init));
+      return new Response("pixels", { headers: { "Content-Type": "image/png" } });
+    });
     const file = await Effect.runPromise(
-      openclaw.readFile!(settings, "session", "otter-artifact:managed%3Aimage%3A123"),
+      openclaw.readFile!(settings, "session", "otter-artifact:managed%3Aimage%3A123").pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+      ),
     );
-    expect(fetch).toHaveBeenCalledWith(
+    expect(requests).toHaveLength(1);
+    expect(requests[0].url).toBe(
       "https://gateway.test/openclaw/api/chat/media/outgoing/image/id/full?ticket=one-use",
-      { signal: expect.any(AbortSignal) },
     );
+    expect(requests[0].headers.has("authorization")).toBe(false);
+    expect(requests[0].headers.has("traceparent")).toBe(false);
+    expect(requests[0].signal.aborted).toBe(true);
     expect(file.name).toBe("Confirmation");
     expect(file.data).toBe(btoa("pixels"));
   });

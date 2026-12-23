@@ -1,3 +1,4 @@
+import * as FiberSet from "effect/FiberSet";
 import { openBadge } from "./sync/notifier.ts";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
@@ -58,10 +59,11 @@ const openMail = Effect.gen(function* () {
   yield* Effect.addFinalizer(() => Effect.orDie(shutdown));
   yield* onShutdown(stopPaging);
   yield* openBadge;
-  yield* subscribe(followMailPreferences);
+  yield* followMailPreferences;
+  const run = yield* FiberSet.makeRuntime();
   yield* subscribe(() =>
     onExtensionChange(manifest, (enabled) => {
-      if (!enabled) pauseMail();
+      if (!enabled) run(supervised("Mail.pause", pauseMail));
     }),
   );
 

@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { getOtterUser } from "@otter/core/extension-kit";
 import * as answers from "./answers.ts";
@@ -45,7 +46,7 @@ export const artifacts = Effect.fnUntraced(function* (folderId: string, archived
     }
   } while (cursor && list.length < 500);
   yield* assertCurrent(auth);
-  seen(auth.cache, list);
+  seen(auth.cache, list, yield* Clock.currentTimeMillis);
   const documents = list.map(artifact);
   if (!archived) {
     yield* local.saveList(auth.user, `artifacts\n${folderId}`, withoutGrants(documents));
@@ -61,7 +62,7 @@ export const sharedWithMe = Effect.fnUntraced(function* () {
     item.type === "artifact" && item.artifact ? [item.artifact] : [],
   );
   yield* assertCurrent(auth);
-  seen(auth.cache, raws);
+  seen(auth.cache, raws, yield* Clock.currentTimeMillis);
   const documents = raws.map(artifact);
   yield* local.saveList(auth.user, "shared", withoutGrants(documents));
   return remember(auth.cache, sharedShown(yield* allFolders(auth), auth, documents));

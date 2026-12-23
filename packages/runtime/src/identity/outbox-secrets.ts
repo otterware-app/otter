@@ -1,10 +1,9 @@
-import { attempt } from "../effects.ts";
+import { Secrets } from "../services.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import type { AgentMutation } from "@otter/contracts/agent-sync";
 import { logger } from "../logger.ts";
-import { platform } from "../platform.ts";
 import { accountDb, save, savedAs, state } from "./account-store.ts";
 
 type Protected = {
@@ -41,7 +40,7 @@ export const protectChanges = Effect.fnUntraced(function* (
     const { value, ...fields } = change;
     const { agent, name } = fields;
     yield* save(secretRef, { agent, name, copy: yield* state("copy") });
-    yield* attempt(() => platform().secrets.set(secretRef, value));
+    yield* (yield* Secrets).set(secretRef, value);
     const bytes = new TextEncoder().encode(JSON.stringify(change)).byteLength;
     stored.push({ ...fields, secretRef, bytes });
   }
@@ -62,7 +61,7 @@ export const openChange = Effect.fnUntraced(function* (
     binding.copy !== (yield* state("copy"))
   )
     return yield* Effect.fail(new Error("This queued credential belongs to another connection."));
-  const value = yield* attempt(() => platform().secrets.get(secretRef));
+  const value = yield* (yield* Secrets).get(secretRef);
   if (value === null) return yield* Effect.fail(new Error("A queued credential is unavailable."));
   return { ...fields, value };
 });
@@ -86,7 +85,7 @@ export const clearUnusedSecrets = Effect.gen(function* () {
     if (active.has(key)) continue;
     const outcome = yield* Effect.result(
       Effect.gen(function* () {
-        yield* attempt(() => platform().secrets.delete(key));
+        yield* (yield* Secrets).delete(key);
         yield* sql`DELETE FROM agent_sync_state WHERE key = ${key}`;
       }),
     );

@@ -1,10 +1,11 @@
+import { Files } from "@otter/runtime/services";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { captureBackend } from "@otter/runtime/cache";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { captureBackend } from "@otter/runtime/scope";
+import { evaluate } from "@otter/runtime/effects";
 import { sha256Hex, toBase64 } from "@otter/shared/bytes";
-import { platform, type Platform } from "@otter/runtime/platform";
+import { UserFiles } from "@otter/runtime/interactions";
 import { mailActivity } from "../activity.ts";
 import { providerFor } from "../providers/index.ts";
 import { getDb } from "./database.ts";
@@ -42,12 +43,10 @@ const readAttachment = Effect.fnUntraced(function* (
   attachmentId: string,
 ) {
   const assertActive = evaluate(mailActivity(accountId).assertActive);
-  const { files } = platform();
+  const files = yield* Files;
   const path = yield* pathFor(accountId, messageId, attachmentId);
   yield* assertActive;
-  const cached = path
-    ? yield* attempt(() => files.read(path)).pipe(Effect.orElseSucceed(() => null))
-    : null;
+  const cached = path ? yield* files.read(path).pipe(Effect.orElseSucceed(() => null)) : null;
   yield* assertActive;
   return { assertActive, files, path, cached };
 });
@@ -66,7 +65,7 @@ export const getAttachmentBytes = Effect.fn("Mail.attachmentBytes")(function* (
   const provider = yield* evaluate(() => providerFor(accountId));
   const bytes = yield* provider.fetchAttachment(accountId, messageId, attachmentId);
   yield* assertActive;
-  if (path) yield* Effect.ignore(attempt(() => files.write(path, bytes)));
+  if (path) yield* Effect.ignore(files.write(path, bytes));
   yield* assertActive;
   return bytes;
 });
@@ -82,16 +81,16 @@ export const saveAttachment = Effect.fnUntraced(function* (
   messageId: string,
   attachmentId: string,
   filename: string,
-  files: Platform["userFiles"] = platform().userFiles,
 ) {
+  const files = yield* UserFiles;
   const bytes = yield* getAttachmentBytes(accountId, messageId, attachmentId);
-  return { saved: yield* attempt(() => files.save(filename, bytes)) };
+  return { saved: yield* files.save(filename, bytes) };
 });
 
 export const pruneAttachmentCache = Effect.gen(function* () {
   const current = captureBackend();
-  const storage = platform().files;
-  const files = yield* attempt(() => storage.list(DIR));
+  const storage = yield* Files;
+  const files = yield* storage.list(DIR);
   if (!current() || !files.length) return;
   const rows = yield* readCache(
     yield* (yield* getDb)`SELECT value FROM kv WHERE instr(key, ${PREFIX}) = 1`,
@@ -108,7 +107,7 @@ export const pruneAttachmentCache = Effect.gen(function* () {
     stale,
     ({ name }) =>
       Effect.suspend(() =>
-        current() ? Effect.ignore(attempt(() => storage.remove(DIR + "/" + name))) : Effect.void,
+        current() ? Effect.ignore(storage.remove(DIR + "/" + name)) : Effect.void,
       ),
     { concurrency: 4, discard: true },
   );

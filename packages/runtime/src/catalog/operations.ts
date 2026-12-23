@@ -14,7 +14,7 @@ import {
   activeAccountDataId,
   captureAccount,
 } from "../account-copy.ts";
-import { backendCache, captureBackend } from "../cache.ts";
+import { backendState, captureBackend } from "../scope.ts";
 import { undisturbed } from "../sql-client.ts";
 import { evaluate, type Operations } from "../effects.ts";
 import { toolChanges } from "../observers.ts";
@@ -34,17 +34,19 @@ import {
 
 export type CatalogHost = CatalogOptions & { selectedSubject?: SelectedSubject };
 
-const current = backendCache<{
+const current = backendState<{
   list?: Effect.Effect<CatalogSnapshot | undefined>;
   tools?: Effect.Effect<CatalogTool[]>;
+  title?: (name: string) => string | undefined;
 }>(() => ({}));
 
-export const catalogTools = Effect.suspend(() => current().tools ?? Effect.succeed([]));
+export const catalogTools = Effect.flatMap(current, (state) => state.tools ?? Effect.succeed([]));
+export const catalogToolTitle = (name: string) => current.current().title?.(name);
 
 export const catalogConnections = Effect.fnUntraced(function* (
   audience: "settings" | "agent" = "settings",
 ) {
-  const snapshot = yield* current().list ?? Effect.undefined;
+  const snapshot = yield* (yield* current).list ?? Effect.undefined;
   if (!snapshot) return [];
   return activeExtensions(snapshot).flatMap(({ manifest, connections }) => {
     if (audience === "agent" && !manifest.contributes.tools?.length) return [];
@@ -89,7 +91,9 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
   let directory = yield* loadDirectory(options.privateCatalog);
   if (!running()) return yield* Effect.fail(new AccountChanged());
 
+  const catalog = yield* current;
   function notify(owner: string) {
+    catalog.title = undefined;
     toolChanges.notify();
     try {
       broadcast("catalog:changed", { owner });
@@ -238,8 +242,14 @@ export const createCatalog = Effect.fn("Catalog.start")(function* (options: Cata
     }).pipe(Effect.ensuring(Effect.sync(() => notify(owner))));
   });
 
-  const tools = Effect.map(live, (found) => found?.tools ?? []);
-  current().list = Effect.map(live, (found) => found?.snapshot);
-  current().tools = tools;
+  const tools = Effect.map(live, (found) => {
+    catalog.title = (name) =>
+      running() && found?.sameAccount()
+        ? found.tools.find((tool) => tool.name === name)?.title
+        : undefined;
+    return found?.tools ?? [];
+  });
+  catalog.list = Effect.map(live, (found) => found?.snapshot);
+  catalog.tools = tools;
   return { operations, tools, replacePrivateCatalog };
 });

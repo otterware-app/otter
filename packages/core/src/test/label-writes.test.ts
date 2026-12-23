@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { gate } from "@otter/runtime/testing";
 import { attempt } from "@otter/runtime/effects";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { settleLabelWrite } from "@otter/extension-mail/core/operations/label-writes";
 import { closeMailbox, closeMailboxes, mailboxSession } from "@otter/runtime/connections/session";
 import { labels } from "@otter/extension-mail/core/operations/labels";
@@ -45,7 +46,7 @@ vi.mock("@otter/runtime/logger", () => ({ logger: { failure: vi.fn() } }));
 let db: DatabaseSync;
 beforeEach(async () => {
   db = new DatabaseSync(":memory:");
-  setPlatform({ database: () => db } as unknown as Platform);
+  setTestHost({ database: () => db } as unknown as Platform);
   await Effect.runPromise(
     upsertMessages(
       "me",

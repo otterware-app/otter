@@ -1,3 +1,8 @@
+import type { RelaySocket } from "../platform.ts";
+import { deviceInfo } from "../services.ts";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import { captureContext } from "../scope.ts";
 import {
   WATCHING_FOR_MS,
   type PresenceDevice,
@@ -5,9 +10,10 @@ import {
   type SentMessage,
   type WatchingMessage,
 } from "@otter/contracts/relay";
-import { platform, type Platform } from "../platform.ts";
+import { type Platform } from "../platform.ts";
 
-export function createPresence(connected: () => WebSocket | null) {
+export function createPresence(connected: () => RelaySocket | null) {
+  const clock = Context.get(captureContext(), Clock.Clock);
   const watching = new Map<string, string>();
   /** Active web tabs and when they last reported user activity. */
   const activeWindows = new Map<string, number>();
@@ -21,11 +27,11 @@ export function createPresence(connected: () => WebSocket | null) {
     web: "web",
     mobile: "ios",
   };
-  const deviceKind = (): PresenceDevice => DEVICES[platform().kind];
+  const deviceKind = (): PresenceDevice => DEVICES[deviceInfo().kind];
 
   const isActive = (): boolean => {
     if (systemActive) return true;
-    const now = Date.now();
+    const now = clock.currentTimeMillisUnsafe();
     for (const [win, at] of activeWindows) {
       if (now - at >= WATCHING_FOR_MS) activeWindows.delete(win);
     }
@@ -63,7 +69,7 @@ export function createPresence(connected: () => WebSocket | null) {
   /** A web tab reports whether the user is active in it right now. */
   function setWindowPresence(window: string, active: boolean): void {
     const before = isActive();
-    if (active) activeWindows.set(window, Date.now());
+    if (active) activeWindows.set(window, clock.currentTimeMillisUnsafe());
     else activeWindows.delete(window);
     if (isActive() !== before) sayWatching();
   }
@@ -83,7 +89,7 @@ export function createPresence(connected: () => WebSocket | null) {
         type: "sent",
         session,
         device: deviceKind(),
-        at: Date.now(),
+        at: clock.currentTimeMillisUnsafe(),
       } satisfies SentMessage),
     );
   }

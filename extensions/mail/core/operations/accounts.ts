@@ -3,10 +3,10 @@ import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { turnedOffMailboxes } from "../visibility.ts";
 import { readFor, captureMailActivity } from "../activity.ts";
-import { platform } from "@otter/runtime/platform";
+import { Microsoft } from "@otter/runtime/services";
 import { background } from "@otter/runtime/background";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate, type Operations } from "@otter/runtime/effects";
+import { evaluate, type Operations } from "@otter/runtime/effects";
 import type { MailOperations } from "@otter/contracts/mail-operations";
 import { accountViews } from "@otter/runtime/connections/account-view";
 import { ALIAS_PICTURES_MAX, isMailboxPicture } from "@otter/contracts/relay";
@@ -43,8 +43,8 @@ export const accounts = {
   addOutlookAccount: (p) => signIn("microsoft", p),
   mailProviders: () =>
     Effect.gen(function* () {
-      const { microsoft } = platform();
-      return { outlook: microsoft ? yield* attempt(() => microsoft.available()) : false };
+      const microsoft = yield* Microsoft;
+      return { outlook: microsoft ? yield* microsoft.available() : false };
     }),
   cancelAddAccount: cancelSignIn,
   removeAccount: (p) => removeConnection(p?.accountId).pipe(Effect.as({ ok: true })),
@@ -168,7 +168,7 @@ export const accounts = {
     undisturbed(
       Effect.gen(function* () {
         const accountId = yield* requiredMailbox(p?.accountId);
-        mailSync.syncAccount(accountId, { force: true });
+        yield* mailSync.syncAccount(accountId, { force: true });
         return yield* mailSync.getSyncStatus(accountId);
       }),
     ),

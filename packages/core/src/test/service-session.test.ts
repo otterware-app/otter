@@ -2,7 +2,8 @@ import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { serviceSession } from "@otter/runtime/identity/service-session";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { gate, answering } from "@otter/runtime/testing";
 
 function fixture() {
@@ -17,7 +18,7 @@ function fixture() {
       saved = null;
     }),
   };
-  setPlatform({ secrets } as unknown as Platform);
+  setTestHost({ secrets } as unknown as Platform);
   const grant = (token: string) => ({ token, expiresAt: Date.now() + 3_600_000 });
   const exchange = vi.fn(async () => grant("new"));
   const credentials = serviceSession({

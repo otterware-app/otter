@@ -22,8 +22,8 @@ beforeEach(async () => {
   vi.resetModules();
   providers.clear();
   db = new DatabaseSync(":memory:");
-  const { setPlatform } = await import("@otter/runtime/platform");
-  setPlatform({
+  const { setTestHost } = await import("@otter/runtime/test-host");
+  setTestHost({
     database: () => db as unknown as SqlDatabase,
     broadcast: () => {},
     log: () => {},

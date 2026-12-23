@@ -1,18 +1,32 @@
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import { TestClock } from "effect/testing";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { drainWrites, setPlatform, writesUnderway } from "@otter/core/testing";
+import {
+  drainWrites,
+  setTestHost,
+  writesUnderway,
+  testHttpClient,
+  setTestHttpClient,
+} from "@otter/core/testing";
 import { utf8Encode } from "@otter/core/extension-kit";
 
 import * as drive from "./drive.ts";
 import { readKeptArtifacts } from "./answers.ts";
 import * as local from "./local.ts";
-import { call } from "./transport.ts";
+import { download } from "./transport.ts";
 
 const run = Effect.runPromise;
+const withClock = <A, E>(effect: Effect.Effect<A, E>) =>
+  run(Effect.provide(effect, TestClock.layer()));
 
 // Drive is the Otter account's: its session comes from the relay for the account signed in.
 let user: string | null = null;
+let nextUser = 0;
+let nextToken = 0;
 let exchanged: string[] = [];
 /** Holds the relay's answer back while set. */
 let relayAnswers: Promise<void> | null = null;
@@ -20,12 +34,12 @@ vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => (user ? { id: user } : null),
   relayRequest: (method: string, route: string) =>
-    Effect.promise(async () => {
-      await relayAnswers;
-      const token = crypto.randomUUID();
+    Effect.gen(function* () {
+      if (relayAnswers) yield* Effect.promise(() => relayAnswers!);
+      const token = `token-${++nextToken}`;
       exchanged.push(`${method} ${route}`);
       tokens.add(token);
-      return { token, expiresAt: Date.now() + 3_600_000 };
+      return { token, expiresAt: (yield* Clock.currentTimeMillis) + 3_600_000 };
     }),
 }));
 /** The Drive sessions Drive still takes. */
@@ -42,7 +56,7 @@ function setActive(value: boolean) {
   for (const listener of presence) listener(active);
 }
 
-setPlatform({
+setTestHost({
   onPresence(listener: (active: boolean) => void) {
     presence.add(listener);
     listener(active);
@@ -118,7 +132,7 @@ const THUMBNAIL = "https://usercontent.otterware.app/raw/thumbnail/";
 const report = listed("a2", "report.pdf");
 const page = listed("a3", "index.html", {
   url: LINK,
-  expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+  expiresAt: new Date(5 * 60_000).toISOString(),
   contentType: "text/html",
 });
 const clip = listed("a4", "clip.mp4");
@@ -146,74 +160,80 @@ let foldersWanted = Promise.resolve();
 let listing: unknown[] = [];
 let asked: string[] = [];
 
+function useClient(respond: (url: string, init: RequestInit) => Promise<Response>) {
+  setTestHttpClient(testHttpClient((url, init) => respond(String(url), init ?? {})));
+}
+
+async function driveResponse(url: string, init?: RequestInit) {
+  const path = new URL(url).pathname;
+  asked.push(path);
+  const bearer = new Headers(init?.headers).get("authorization")?.slice(7) ?? "";
+  if (!tokens.has(bearer)) return Response.json({ error: { message: "no" } }, { status: 401 });
+  if (path === "/api/v1/folders") {
+    foldersAsked();
+    return Response.json({ data: [folder] });
+  }
+  if (path === "/api/v1/artifacts")
+    return Response.json({
+      data: listing,
+      pagination: { nextCursor: null },
+    });
+  if (path === "/api/v1/artifacts/a1") {
+    await foldersWanted;
+    return Response.json({ data: notes });
+  }
+  const one = listing.find((a) => path === `/api/v1/artifacts/${(a as { id: string }).id}`);
+  if (one) return Response.json({ data: one });
+  if (path === "/api/v1/artifacts/a2/content") {
+    contentHeld();
+    await contentAnswers;
+    return new Response("%PDF-1.4", { headers: { "content-type": "application/pdf" } });
+  }
+  if (path === "/api/v1/artifacts/a5/content")
+    return new Response("<script>", { headers: { "content-type": "application/pdf" } });
+  if (path === "/api/v1/artifacts/a5/preview")
+    return Response.json({
+      data: { url: LINK, contentType: "application/pdf", version: fakePdf.currentVersion },
+    });
+  if (path === "/api/v1/artifacts/a3/preview")
+    return Response.json({
+      data: { url: `${LINK}-asked`, contentType: "text/html", version: page.currentVersion },
+    });
+  if (path === "/api/v1/artifacts/a6/preview")
+    return Response.json({
+      data: { url: LINK, contentType: "", version: bigWorkbook.currentVersion },
+    });
+  if (path === "/api/v1/artifacts/a7/preview")
+    return Response.json({
+      data: {
+        url: LINK,
+        contentType: "text/tab-separated-values",
+        version: { ...table.currentVersion, number: 2, entryPath: "export" },
+      },
+    });
+  if (path === "/api/v1/artifacts/a7/content") return new Response("a\tb");
+  if (path === "/api/v1/artifacts/a1/content") {
+    contentHeld();
+    await contentAnswers;
+    return new Response("# Hello", { headers: { "content-type": "text/markdown" } });
+  }
+  return new Response(null, { status: 404 });
+}
+
 beforeEach(() => {
   active = true;
   files.clear();
   secrets.clear();
   // An account each: what's kept in memory is by account.
-  user = crypto.randomUUID();
+  user = `user-${++nextUser}`;
   exchanged = [];
   asked = [];
   listing = [notes];
-  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-    const path = new URL(url).pathname;
-    asked.push(path);
-    const bearer = new Headers(init?.headers).get("authorization")?.slice(7) ?? "";
-    if (!tokens.has(bearer)) return Response.json({ error: { message: "no" } }, { status: 401 });
-    if (path === "/api/v1/folders") {
-      foldersAsked();
-      return Response.json({ data: [folder] });
-    }
-    if (path === "/api/v1/artifacts")
-      return Response.json({
-        data: listing,
-        pagination: { nextCursor: null },
-      });
-    if (path === "/api/v1/artifacts/a1") {
-      await foldersWanted;
-      return Response.json({ data: notes });
-    }
-    const one = listing.find((a) => path === `/api/v1/artifacts/${(a as { id: string }).id}`);
-    if (one) return Response.json({ data: one });
-    if (path === "/api/v1/artifacts/a2/content") {
-      contentHeld();
-      await contentAnswers;
-      return new Response("%PDF-1.4", { headers: { "content-type": "application/pdf" } });
-    }
-    if (path === "/api/v1/artifacts/a5/content")
-      return new Response("<script>", { headers: { "content-type": "application/pdf" } });
-    if (path === "/api/v1/artifacts/a5/preview")
-      return Response.json({
-        data: { url: LINK, contentType: "application/pdf", version: fakePdf.currentVersion },
-      });
-    if (path === "/api/v1/artifacts/a3/preview")
-      return Response.json({
-        data: { url: `${LINK}-asked`, contentType: "text/html", version: page.currentVersion },
-      });
-    if (path === "/api/v1/artifacts/a6/preview")
-      return Response.json({
-        data: { url: LINK, contentType: "", version: bigWorkbook.currentVersion },
-      });
-    if (path === "/api/v1/artifacts/a7/preview")
-      return Response.json({
-        data: {
-          url: LINK,
-          contentType: "text/tab-separated-values",
-          version: { ...table.currentVersion, number: 2, entryPath: "export" },
-        },
-      });
-    if (path === "/api/v1/artifacts/a7/content") return new Response("a\tb");
-    if (path === "/api/v1/artifacts/a1/content") {
-      contentHeld();
-      await contentAnswers;
-      return new Response("# Hello", { headers: { "content-type": "text/markdown" } });
-    }
-    return new Response(null, { status: 404 });
-  });
+  useClient(driveResponse);
 });
 afterEach(async () => {
   await run(drainWrites);
-  vi.unstubAllGlobals();
+  setTestHttpClient();
 });
 
 describe("what this device keeps", () => {
@@ -230,14 +250,13 @@ describe("what this device keeps", () => {
   });
 
   it("shares the folder lookup across a burst of readers and retries a failed request", async () => {
-    const original = globalThis.fetch;
     let refused = true;
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    useClient(async (input: string, init?: RequestInit) => {
       if (refused) {
         refused = false;
         return new Response(null, { status: 503 });
       }
-      return original(input, init);
+      return driveResponse(input, init);
     });
     await expect(run(drive.folders())).rejects.toThrow("503");
     await Promise.all([
@@ -267,7 +286,7 @@ describe("what this device keeps", () => {
       async (_url: string, _init: RequestInit) =>
         new Response("abc", { headers: { "content-type": "image/jpeg" } }),
     );
-    vi.stubGlobal("fetch", raw);
+    useClient(raw);
     expect(await run(drive.thumbnail("a1", "f1"))).toBe("data:image/jpeg;base64,YWJj");
     expect(raw).toHaveBeenCalledExactlyOnceWith(
       thumbnailUrl,
@@ -285,7 +304,7 @@ describe("what this device keeps", () => {
       listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "gone" }];
       await run(drive.artifacts("f1"));
       const raw = vi.fn(async () => Response.json({ error: { code } }, { status }));
-      vi.stubGlobal("fetch", raw);
+      useClient(raw);
       expect(await run(drive.thumbnail("a1", "f1"))).toBeNull();
       expect(await run(drive.thumbnail("a1", "f1"))).toBeNull();
       expect(raw).toHaveBeenCalledOnce();
@@ -296,7 +315,7 @@ describe("what this device keeps", () => {
   it("reports invalid thumbnail signatures even though they also return 401", async () => {
     listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "invalid" }];
     await run(drive.artifacts("f1"));
-    vi.stubGlobal("fetch", async () =>
+    useClient(async () =>
       Response.json(
         { error: { code: "invalid_grant", message: "Invalid thumbnail grant." } },
         { status: 401 },
@@ -308,8 +327,7 @@ describe("what this device keeps", () => {
   it("does not discard a newer listing when a previous thumbnail expires in flight", async () => {
     listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "old" }];
     await run(drive.artifacts("f1"));
-    const original = globalThis.fetch;
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    useClient(async (input: string, init?: RequestInit) => {
       if (input === THUMBNAIL + "old") {
         listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "new" }];
         await run(drive.artifacts("f1"));
@@ -317,14 +335,14 @@ describe("what this device keeps", () => {
       }
       if (input === THUMBNAIL + "new")
         return new Response("abc", { headers: { "content-type": "image/jpeg" } });
-      return original(input, init);
+      return driveResponse(input, init);
     });
     expect(await run(drive.thumbnail("a1", "f1"))).toBeNull();
     expect(await run(drive.thumbnail("a1", "f1"))).toBe("data:image/jpeg;base64,YWJj");
   });
 
   it("still reports an account refused while checking a thumbnail's document", async () => {
-    vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+    useClient(async () => new Response(null, { status: 401 }));
     await expect(run(drive.thumbnail("a1", "f1"))).rejects.toThrow(
       "didn't accept your Otter account",
     );
@@ -333,21 +351,20 @@ describe("what this device keeps", () => {
   it("cannot reuse a listing's thumbnail after the account changes", async () => {
     listing = [{ ...notes, thumbnailUrl: THUMBNAIL + "first" }];
     await run(drive.artifacts("f1"));
-    user = crypto.randomUUID();
+    user = `user-${++nextUser}`;
     await run(drive.accountChanged);
     expect(await run(drive.thumbnail("a1", "f1"))).toBeNull();
     expect(asked).not.toContain("/raw/thumbnail/first");
   });
 
   it("rejects a repeated cursor even when both pages are empty", async () => {
-    const original = globalThis.fetch;
     let pages = 0;
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    useClient(async (input: string, init?: RequestInit) => {
       if (new URL(input).pathname === "/api/v1/artifacts") {
         if (++pages > 2) throw new Error("repeated page escaped");
         return Response.json({ data: [], pagination: { nextCursor: "again" } });
       }
-      return original(input, init);
+      return driveResponse(input, init);
     });
     await expect(run(drive.artifacts("f1"))).rejects.toThrow("repeated a page");
     expect(pages).toBe(2);
@@ -355,21 +372,25 @@ describe("what this device keeps", () => {
 
   it("releases the response reader after the last chunk", async () => {
     const response = Response.json({ data: [folder] });
-    vi.stubGlobal("fetch", async () => response);
+    useClient(async () => response);
     expect(await run(drive.folders())).toHaveLength(1);
     expect(response.body?.locked).toBe(false);
   });
 
   it("forwards a cancelled download to the response reader and releases its lock", async () => {
     const cancel = vi.fn();
-    const source = new ReadableStream<Uint8Array>({ cancel });
-    vi.stubGlobal("fetch", async () => new Response(source));
-    const response = await run(call("/api/v1/artifacts/a1/download", {}));
-    const reader = response.body!.getReader();
-    const pending = reader.read();
-    await reader.cancel("stopped");
-    expect(await pending).toMatchObject({ done: true });
-    expect(cancel).toHaveBeenCalledExactlyOnceWith("stopped");
+    const reading = vi.fn();
+    const source = new ReadableStream<Uint8Array>({ pull: reading, cancel }, { highWaterMark: 0 });
+    useClient(async () => new Response(source));
+    const controller = new AbortController();
+    const pending = run(download("/api/v1/artifacts/a1/download", "application/zip"), {
+      signal: controller.signal,
+    });
+    const stopped = expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+    controller.abort();
+    await stopped;
+    expect(cancel).toHaveBeenCalledOnce();
     expect(source.locked).toBe(false);
   });
 
@@ -377,7 +398,7 @@ describe("what this device keeps", () => {
     const cancel = vi.fn();
     const reading = vi.fn();
     const source = new ReadableStream<Uint8Array>({ pull: reading, cancel });
-    vi.stubGlobal("fetch", async () => new Response(source));
+    useClient(async () => new Response(source));
     const opening = run(drive.folders());
     const rejected = expect(opening).rejects.toThrow("Sign in to Otter");
     await vi.waitFor(() => expect(reading).toHaveBeenCalled());
@@ -388,67 +409,62 @@ describe("what this device keeps", () => {
     expect(source.locked).toBe(false);
   });
 
-  it("aborts a suspended folder read and starts it again on return", async () => {
-    vi.useFakeTimers();
-    try {
-      const original = globalThis.fetch;
-      let first: AbortSignal | undefined;
-      const fetch = vi.fn(async (url: string, init?: RequestInit) => {
-        if (!first) {
-          first = init!.signal!;
+  it("aborts a suspended folder read and starts it again on return", () =>
+    withClock(
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<AbortSignal>();
+        const fetch = vi.fn(driveResponse).mockImplementationOnce((_url, init) => {
+          Deferred.doneUnsafe(started, Effect.succeed(init!.signal!));
           return new Promise<Response>(() => {});
-        }
-        return original(url, init);
-      });
-      vi.stubGlobal("fetch", fetch);
-      const folders = run(drive.folders());
-      await vi.advanceTimersByTimeAsync(0);
-      expect(first?.aborted).toBe(false);
-      setActive(false);
-      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
-      expect(first?.aborted).toBe(true);
-      expect(fetch).toHaveBeenCalledOnce();
-      setActive(true);
-      expect(await folders).toEqual([folder]);
-      expect(fetch).toHaveBeenCalledTimes(2);
-      expect(presence.size).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        });
+        useClient(fetch);
+        const folders = yield* Effect.forkChild(drive.folders());
+        const first = yield* Deferred.await(started);
+        expect(first.aborted).toBe(false);
+        setActive(false);
+        yield* TestClock.adjust("3 hours");
+        expect(first.aborted).toBe(true);
+        expect(fetch).toHaveBeenCalledOnce();
+        setActive(true);
+        expect(yield* Fiber.join(folders)).toEqual([folder]);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(presence.size).toBe(0);
+      }),
+    ));
 
-  it("waits to list documents when the phone left just after loading folders", async () => {
-    vi.useFakeTimers();
-    try {
-      await run(drive.folders());
-      setActive(false);
-      const documents = run(drive.artifacts("f1"));
-      await vi.advanceTimersByTimeAsync(60_001);
-      expect(asked).toEqual(["/api/v1/folders"]);
-      setActive(true);
-      expect(await documents).toMatchObject([{ id: "a1" }]);
-      expect(asked).toEqual(["/api/v1/folders", "/api/v1/artifacts"]);
-      expect(presence.size).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it("waits to list documents when the phone left just after loading folders", () =>
+    withClock(
+      Effect.gen(function* () {
+        yield* drive.folders();
+        setActive(false);
+        const documents = yield* Effect.forkChild(drive.artifacts("f1"));
+        yield* TestClock.adjust("2 minutes");
+        expect(asked).toEqual(["/api/v1/folders"]);
+        setActive(true);
+        expect(yield* Fiber.join(documents)).toMatchObject([{ id: "a1" }]);
+        expect(asked).toEqual(["/api/v1/folders", "/api/v1/artifacts"]);
+        expect(presence.size).toBe(0);
+      }),
+    ));
 
-  it("still times out a silent foreground listing and allows the next read", async () => {
-    vi.useFakeTimers();
-    try {
-      const fetch = vi.fn(globalThis.fetch).mockImplementationOnce(() => new Promise(() => {}));
-      vi.stubGlobal("fetch", fetch);
-      const rejected = expect(run(drive.folders())).rejects.toThrow("stopped answering");
-      await vi.advanceTimersByTimeAsync(60_001);
-      await rejected;
-      expect(fetch).toHaveBeenCalledOnce();
-      expect(await run(drive.folders())).toEqual([folder]);
-      expect(presence.size).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it("still times out a silent foreground listing and allows the next read", () =>
+    withClock(
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const fetch = vi.fn(driveResponse).mockImplementationOnce(() => {
+          Deferred.doneUnsafe(started, Effect.void);
+          return new Promise<Response>(() => {});
+        });
+        useClient(fetch);
+        const folders = yield* Effect.forkChild(drive.folders());
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("1 minute");
+        expect(yield* Effect.flip(Fiber.join(folders))).toMatchObject({ _tag: "ProviderTimedOut" });
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(yield* drive.folders()).toEqual([folder]);
+        expect(presence.size).toBe(0);
+      }),
+    ));
 
   it("releases a paused listing on sign-out without fetching for the next account", async () => {
     setActive(false);
@@ -463,22 +479,56 @@ describe("what this device keeps", () => {
     expect(asked).toEqual([]);
   });
 
-  it("cancels an unresponsive download after a minute of silence", async () => {
-    vi.useFakeTimers();
-    try {
-      const cancel = vi.fn();
-      const source = new ReadableStream<Uint8Array>({ cancel });
-      vi.stubGlobal("fetch", async () => new Response(source));
-      const waiting = run(drive.folders());
-      const rejected = expect(waiting).rejects.toThrow("stopped answering");
-      await vi.advanceTimersByTimeAsync(60_001);
-      await rejected;
-      expect(cancel).toHaveBeenCalledOnce();
-      expect(source.locked).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it("cancels an unresponsive download after a minute of silence", () =>
+    withClock(
+      Effect.gen(function* () {
+        const reading = yield* Deferred.make<void>();
+        const cancel = vi.fn();
+        const source = new ReadableStream<Uint8Array>(
+          {
+            pull() {
+              Deferred.doneUnsafe(reading, Effect.void);
+            },
+            cancel,
+          },
+          { highWaterMark: 0 },
+        );
+        useClient(async () => new Response(source));
+        const waiting = yield* Effect.forkChild(drive.folders());
+        yield* Deferred.await(reading);
+        yield* TestClock.adjust("1 minute");
+        expect(yield* Effect.flip(Fiber.join(waiting))).toMatchObject({ _tag: "ProviderTimedOut" });
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(source.locked).toBe(false);
+      }),
+    ));
+
+  it("lets a download continue for more than a minute while bytes keep arriving", () =>
+    withClock(
+      Effect.gen(function* () {
+        const reading = yield* Deferred.make<ReadableStreamDefaultController<Uint8Array>>();
+        const source = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              Deferred.doneUnsafe(reading, Effect.succeed(controller));
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        useClient(async () => new Response(source));
+        const waiting = yield* Effect.forkChild(
+          download("/api/v1/artifacts/a1/download", "application/zip"),
+        );
+        const controller = yield* Deferred.await(reading);
+        yield* TestClock.adjust("45 seconds");
+        controller.enqueue(Uint8Array.of(1, 2));
+        yield* TestClock.adjust("45 seconds");
+        controller.enqueue(Uint8Array.of(3));
+        controller.close();
+        expect((yield* Fiber.join(waiting)).bytes).toEqual(Uint8Array.of(1, 2, 3));
+        expect(source.locked).toBe(false);
+      }),
+    ));
 
   it("keeps the lists, and leaves out a drive turned off", async () => {
     await run(drive.artifacts("f1"));
@@ -502,7 +552,7 @@ describe("what this device keeps", () => {
     let answer = () => {};
     relayAnswers = new Promise((resolve) => (answer = resolve));
     const asking = run(drive.folders());
-    user = crypto.randomUUID();
+    user = `user-${++nextUser}`;
     answer();
     relayAnswers = null;
     await expect(asking).rejects.toThrow("Sign in to Otter");
@@ -560,24 +610,27 @@ describe("opening a document in place", () => {
     expect([...exchanged, ...asked]).toEqual([]);
   });
 
-  it("opens a listed page by the link the list came with, while it has a minute left", async () => {
-    await run(drive.artifacts("f1"));
-    asked = [];
-    expect(await run(drive.preview("a3", "f1", 3))).toEqual({
-      kind: "frame",
-      url: LINK,
-      expiresAt: page.preview!.expiresAt,
-    });
-    expect(asked).toEqual([]);
-    page.preview!.expiresAt = new Date(Date.now() + 30_000).toISOString();
-    await run(drive.artifacts("f1"));
-    asked = [];
-    expect(await run(drive.preview("a3", "f1", 3))).toMatchObject({
-      kind: "frame",
-      url: `${LINK}-asked`,
-    });
-    expect(asked).toEqual(["/api/v1/artifacts/a3/preview"]);
-  });
+  it("opens a listed page by the link the list came with, while it has a minute left", () =>
+    withClock(
+      Effect.gen(function* () {
+        yield* drive.artifacts("f1");
+        asked = [];
+        expect(yield* drive.preview("a3", "f1", 3)).toEqual({
+          kind: "frame",
+          url: LINK,
+          expiresAt: page.preview!.expiresAt,
+        });
+        expect(asked).toEqual([]);
+        yield* TestClock.adjust("270 seconds");
+        yield* drive.artifacts("f1");
+        asked = [];
+        expect(yield* drive.preview("a3", "f1", 3)).toMatchObject({
+          kind: "frame",
+          url: `${LINK}-asked`,
+        });
+        expect(asked).toEqual(["/api/v1/artifacts/a3/preview"]);
+      }),
+    ));
 
   it("hands the iPhone's player the video's file and the session to stream it with", async () => {
     await run(drive.artifacts("f1"));
@@ -603,7 +656,7 @@ describe("opening a document in place", () => {
     await run(drive.setDriveHidden("f1", true));
     await expect(run(drive.preview("a2", "f1", 3))).rejects.toThrow("turned off");
     await run(drive.setDriveHidden("f1", false));
-    user = crypto.randomUUID();
+    user = `user-${++nextUser}`;
     await run(drive.artifacts("f1"));
     asked = [];
     await run(drive.preview("a2", "f1", 3));
@@ -674,19 +727,16 @@ describe("opening a document in place", () => {
     );
   });
 
-  it("looks a document up again after a minute, and still opens it by its list's link", async () => {
-    page.preview!.expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
-    await run(drive.artifacts("f1"));
-    const later = Date.now() + 2 * 60_000;
-    vi.spyOn(Date, "now").mockReturnValue(later);
-    try {
-      asked = [];
-      expect(await run(drive.preview("a3", "f1", 3))).toMatchObject({ kind: "frame", url: LINK });
-      expect(asked).toEqual(["/api/v1/artifacts/a3", "/api/v1/folders"]);
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
+  it("looks a document up again after a minute, and still opens it by its list's link", () =>
+    withClock(
+      Effect.gen(function* () {
+        yield* drive.artifacts("f1");
+        yield* TestClock.adjust("2 minutes");
+        asked = [];
+        expect(yield* drive.preview("a3", "f1", 3)).toMatchObject({ kind: "frame", url: LINK });
+        expect(asked).toEqual(["/api/v1/artifacts/a3", "/api/v1/folders"]);
+      }),
+    ));
 
   it("keeps nothing a download finished after signing out and back in", async () => {
     await run(drive.artifacts("f1"));
@@ -755,9 +805,8 @@ describe("keeping up with Drive", () => {
 
 describe("reading what Drive answers", () => {
   const answering = (path: string, answer: () => Response) => {
-    const original = globalThis.fetch;
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
-      new URL(input).pathname === path ? answer() : original(input, init),
+    useClient(async (input: string, init?: RequestInit) =>
+      new URL(input).pathname === path ? answer() : driveResponse(input, init),
     );
   };
 

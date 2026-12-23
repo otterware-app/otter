@@ -1,13 +1,14 @@
 import { isMailProtocolError, MailProtocolError } from "@otter/runtime/connections/protocol-errors";
+import type { MailServer } from "@otter/contracts/mail";
+import { toBase64, utf8Encode } from "@otter/shared/bytes";
+import type { ByteStream } from "@otter/runtime/platform";
+import { Sockets } from "@otter/runtime/services";
+import * as Effect from "effect/Effect";
 export {
   MailProtocolError,
   protocolFailure,
   type MailErrorKind,
 } from "@otter/runtime/connections/protocol-errors";
-import type { MailServer } from "@otter/contracts/mail";
-import { toBase64, utf8Encode } from "@otter/shared/bytes";
-import { platform, type ByteStream } from "@otter/runtime/platform";
-import * as Effect from "effect/Effect";
 
 export type MailAuth = { user: string; pass: string } | { user: string; accessToken: string };
 
@@ -26,25 +27,30 @@ export interface ServerOptions extends Omit<MailServer, "security"> {
 
 export const DEFAULT_TIMEOUT_MS = 60_000;
 
-export const openStream = (options: ServerOptions) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const connect =
-        options.connect ?? ((host, port, opts) => platform().connect(host, port, opts));
-      const stream = await connect(options.host, options.port, {
-        tls: options.security === "tls",
-        signal,
-      });
-      if (signal.aborted) stream.close();
-      return stream;
-    },
-    catch: (cause) =>
-      new MailProtocolError(
-        `Couldn't connect to ${options.host}:${options.port}: ${errorText(cause)}`,
-        "network",
-        { cause },
-      ),
-  });
+export const openStream = Effect.fnUntraced(function* (options: ServerOptions) {
+  const { connect, host, port } = options;
+  const tls = options.security === "tls";
+  const socket = connect
+    ? Effect.tryPromise({
+        try: async (signal) => {
+          const stream = await connect(host, port, { tls, signal });
+          if (signal.aborted) stream.close();
+          return stream;
+        },
+        catch: (cause) => cause,
+      })
+    : (yield* Sockets).connect(host, port, tls);
+  return yield* socket.pipe(
+    Effect.mapError(
+      (cause) =>
+        new MailProtocolError(
+          `Couldn't connect to ${host}:${port}: ${errorText(cause)}`,
+          "network",
+          { cause },
+        ),
+    ),
+  );
+});
 
 const lost = (server: string, cause: unknown) =>
   new MailProtocolError(`Lost the connection to ${server}: ${errorText(cause)}`, "network", {

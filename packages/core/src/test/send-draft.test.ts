@@ -1,10 +1,11 @@
+import { mockHttp } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { DEMO_OUTLOOK_ACCOUNT } from "@otter/shared/demo-mailboxes";
 import type { SendMessageParams } from "@otter/contracts/mail-operations";
 
-import { demoMicrosoftAuth, installFakeOutlook } from "../fake/outlook.ts";
+import { installFakeOutlook } from "../fake/outlook.ts";
 import { listAccounts } from "@otter/runtime/connections/account-store";
 import { drafts } from "@otter/extension-mail/core/operations/drafts";
 import { delivery } from "@otter/extension-mail/core/operations/send";
@@ -19,7 +20,8 @@ import { SendUncertain } from "@otter/extension-mail/core/providers/provider";
 import { toBase64 } from "@otter/shared/bytes";
 import { closeMailboxes } from "@otter/runtime/connections/session";
 import { listSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { drainWrites } from "@otter/runtime/writes";
 import { gate } from "@otter/runtime/testing";
 
@@ -67,19 +69,19 @@ beforeEach(async () => {
     remove: async () => {},
     list: async () => [],
   };
+  const outlook = await installFakeOutlook(files, async () => {
+    throw new Error("Unmocked request");
+  });
   host = {
     database: () => database,
     log: vi.fn(),
     broadcast: vi.fn(),
     files,
-    microsoft: demoMicrosoftAuth(),
+    microsoft: outlook.microsoft,
   } as unknown as Platform;
-  setPlatform(host);
-  vi.stubGlobal("fetch", async () => {
-    throw new Error("Unmocked request");
-  });
-  await installFakeOutlook(files);
-  fake = fetch;
+  setTestHost(host);
+  fake = outlook.request;
+  mockHttp(fake);
   await Effect.runPromise(listAccounts());
   await Effect.runPromise(outlookProvider.listLabels(accountId));
 });
@@ -131,7 +133,7 @@ it("sends the local recipients and bytes after a conflicting remote attachment f
   expect(
     await Effect.runPromise(drafts.saveDraft({ ...local, draftId, expectRevision: revision })),
   ).toMatchObject({ conflict: true, revision: changed.revision });
-  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+  mockHttp(async (input: string, init?: RequestInit) => {
     if (input.endsWith("/$value")) throw new Error("Attachment unavailable");
     return fake(input, init);
   });
@@ -160,7 +162,8 @@ it.each([false, true])(
   async (later) => {
     const { draftId, revision } = await save();
     await Effect.runPromise(outlookProvider.saveDraft(accountId, { ...remote, draftId }));
-    const sending = vi.spyOn(globalThis, "fetch");
+    const sending = vi.fn(fake);
+    mockHttp(sending);
     await expect(
       send({
         draftId,
@@ -180,7 +183,7 @@ it.each([true, false])(
     const { draftId, revision } = await Effect.runPromise(
       outlookProvider.saveDraft(accountId, local),
     );
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    mockHttp(async (input: string, init?: RequestInit) => {
       if (input.endsWith("/send"))
         await Effect.runPromise(outlookProvider.saveDraft(accountId, { ...remote, draftId }));
       return fake(input, init);
@@ -216,7 +219,7 @@ it("claims the staged draft before Outlook answers, even for a send without a co
   const started = gate();
   const release = gate();
   const staged: string[] = [];
-  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+  mockHttp(async (input: string, init?: RequestInit) => {
     if (input.endsWith("/send")) {
       staged.push(decodeURIComponent(input.split("/").at(-2)!));
       if (staged.length === 1) {
@@ -252,7 +255,7 @@ it("keeps the provider id protected across restart if SQLite cannot save the rev
   expect(await send()).toEqual({ status: "uncertain" });
   expect(await Effect.runPromise(listSchedules())).toEqual([]);
   await Effect.runPromise(closeMailboxes);
-  setPlatform({ ...host });
+  setTestHost({ ...host });
   await Effect.runPromise(listAccounts());
   const reopened = { sessionKey: "reopened", draftId: draft.draftId };
   expect(await Effect.runPromise(drafts.saveDraft({ ...local, ...reopened }))).toMatchObject({
@@ -317,7 +320,7 @@ it("keeps an Outlook edit made after the discard preflight", async () => {
 
 it("treats a refused Outlook move as a changed draft", async () => {
   const { draftId, revision } = await save();
-  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+  mockHttp(async (input: string, init?: RequestInit) => {
     if (!input.endsWith("/move")) return fake(input, init);
     expect(new Headers(init?.headers).get("If-Match")).toBe(`W/"${revision}"`);
     return new Response(null, { status: 412 });
@@ -330,7 +333,7 @@ it("treats a refused Outlook move as a changed draft", async () => {
 it("doesn't recreate an Outlook draft removed after the save preflight", async () => {
   const { draftId, revision } = await save();
   const writes: string[] = [];
-  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+  mockHttp(async (input: string, init?: RequestInit) => {
     if (init?.method === "PATCH")
       await Effect.runPromise(
         tellGraph(accountId, messagePath(draftId) + "/permanentDelete", { method: "POST" }),
@@ -350,7 +353,7 @@ it.each([false, true])(
   async (replaceFiles) => {
     const { draftId, revision } = await save();
     let edited = false;
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    mockHttp(async (input: string, init?: RequestInit) => {
       const response = await fake(input, init);
       if (!edited && init?.method === "PATCH") {
         edited = true;
@@ -386,7 +389,7 @@ it.each(["body", "attachment"])(
     const { draftId, revision } = await save();
     const edited = { ...local, draftId, attachments: remote.attachments };
     let replaced = false;
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    mockHttp(async (input: string, init?: RequestInit) => {
       const response = await fake(input, init);
       if (!replaced && input.endsWith("/attachments") && init?.method === "POST") {
         replaced = true;
@@ -431,7 +434,7 @@ it.each(["receipt", "missing receipt", "replaced file"])(
     };
     let reads = 0;
     let completed = 0;
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    mockHttp(async (input: string, init?: RequestInit) => {
       if (input.endsWith("/$value")) reads++;
       const response = await fake(input, init);
       if (init?.method !== "PUT" || response.status !== 201) return response;

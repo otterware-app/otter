@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import * as Option from "effect/Option";
@@ -200,7 +201,7 @@ export const create = Effect.fnUntraced(function* (owner: string, target: Target
     id: crypto.randomUUID(),
     title,
     completed: 0,
-    created: Date.now(),
+    created: yield* Clock.currentTimeMillis,
   };
   yield* sql`INSERT INTO extension_items
     ${sql.insert({ owner, extension: target.id, folded: fold(title), ...row })}`;

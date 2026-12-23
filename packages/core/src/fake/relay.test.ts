@@ -1,27 +1,23 @@
 import * as S from "effect/Schema";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
-import {
-  DEMO_ID_TOKEN,
-  FAKE_RELAY_URL,
-  answerRelay,
-  installFakeRelay,
-  startSignedIn,
-} from "./relay.ts";
+import type { Platform } from "@otter/runtime/platform";
+import { DEMO_ID_TOKEN, FAKE_RELAY_URL, installFakeRelay } from "./relay.ts";
 
 const readSessions = S.decodeUnknownSync(S.Array(S.Struct({ userAgent: S.String })));
 const call = async (method: string, path: string, body?: unknown) => {
-  const response = await answerRelay(
-    new URL(path, FAKE_RELAY_URL),
+  const response = await request(new URL(path, FAKE_RELAY_URL), {
     method,
-    body === undefined ? undefined : JSON.stringify(body),
-  );
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   const bodyValue: unknown = await response.json().catch(() => null);
   return { status: response.status, body: bodyValue };
 };
 
+let request: typeof globalThis.fetch;
 let files: Platform["files"];
+const start = (relaySession: Platform["relaySession"] = "cookie") =>
+  installFakeRelay({ appVersion: "1.0", deviceName: "Robin's iPad", files, relaySession });
 
 beforeEach(async () => {
   const saved = new Map<string, Uint8Array | string>();
@@ -32,11 +28,17 @@ beforeEach(async () => {
     },
     write: async (path: string, data: Uint8Array | string) => void saved.set(path, data),
   } as unknown as Platform["files"];
-  setPlatform({ appVersion: "1.0", deviceName: "Robin's iPad" } as Platform);
-  await installFakeRelay(files);
+  request = await start();
 });
 
 describe("the made-up relay's Otter account", () => {
+  it("keeps live sessions separate when two backends are running", async () => {
+    const second = await start();
+    await call("POST", "/v1/auth/sign-out");
+    expect((await call("GET", "/v1/me")).status).toBe(401);
+    expect((await second(new URL("/v1/me", FAKE_RELAY_URL))).status).toBe(200);
+  });
+
   it("lists this device and two others, and signs one out", async () => {
     const names = async () =>
       readSessions((await call("GET", "/v1/auth/list-sessions")).body).map((s) =>
@@ -57,11 +59,10 @@ describe("the made-up relay's Otter account", () => {
     expect(
       (await call("POST", "/v1/auth/sign-in/social", { idToken: { token: "other" } })).status,
     ).toBe(401);
-    const signedIn = await answerRelay(
-      new URL("/v1/auth/sign-in/social", FAKE_RELAY_URL),
-      "POST",
-      JSON.stringify({ provider: "google", idToken: { token: DEMO_ID_TOKEN } }),
-    );
+    const signedIn = await request(new URL("/v1/auth/sign-in/social", FAKE_RELAY_URL), {
+      method: "POST",
+      body: JSON.stringify({ provider: "google", idToken: { token: DEMO_ID_TOKEN } }),
+    });
     expect(signedIn.headers.get("set-auth-token")).toBe("demo");
     expect((await call("GET", "/v1/me")).status).toBe(200);
   });
@@ -70,9 +71,9 @@ describe("the made-up relay's Otter account", () => {
     await call("POST", "/v1/auth/delete-user", {});
     expect((await call("GET", "/v1/me")).status).toBe(401);
     await new Promise((resolve) => setTimeout(resolve, 250));
-    await installFakeRelay(files);
+    request = await start();
     expect((await call("GET", "/v1/me")).status).toBe(401);
-    startSignedIn();
+    request = await start("bearer");
     expect((await call("GET", "/v1/me")).status).toBe(200);
   });
 });

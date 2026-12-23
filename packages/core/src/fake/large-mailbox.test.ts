@@ -1,5 +1,6 @@
+let ask: typeof globalThis.fetch;
 import * as S from "effect/Schema";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import { DEMO_ACCOUNTS } from "@otter/shared/demo-mailboxes";
 import type { Platform } from "@otter/runtime/platform";
@@ -37,14 +38,12 @@ const readProfile = S.decodeUnknownSync(S.Struct({ historyId: S.String }));
 const readError = S.decodeUnknownSync(S.Struct({ error: S.Struct({ code: S.Finite }) }));
 const readSent = S.decodeUnknownSync(S.Struct({ id: S.String }));
 async function gmail(path: string, init: RequestInit = {}): Promise<unknown> {
-  const response = await fetch(`${GMAIL}${path}`, {
+  const response = await ask(`${GMAIL}${path}`, {
     ...init,
     headers: { Authorization: `Bearer demo:${EMAIL}` },
   });
   return response.status === 204 ? {} : response.json();
 }
-
-afterEach(() => vi.unstubAllGlobals());
 
 describe("largeMailbox", () => {
   const generate = () => [...largeMailbox(5000, "19a", me, ["Label_1"], 1_700_000_000_000)];
@@ -69,9 +68,8 @@ describe("largeMailbox", () => {
 
 describe("the fake Gmail", () => {
   it("saves only a generated message's labels, and keeps them", async () => {
-    vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
     const files = memoryFiles();
-    await installFakeGmail(files, { messages: 1000 });
+    ask = (await installFakeGmail(files, { messages: 1000 })).request;
 
     const first = readMessages(await gmail("/messages?maxResults=500"));
     expect(first.messages).toHaveLength(500);
@@ -114,14 +112,13 @@ describe("the fake Gmail", () => {
     });
     expect(saved.mailboxes[EMAIL].generatedEdits[deleted]).toBeNull();
     expect(saved.mailboxes[EMAIL].messages[id]).toBeUndefined();
-    await installFakeGmail(files, { messages: 1000 });
+    ask = (await installFakeGmail(files, { messages: 1000 })).request;
     expect(readMessage(await gmail(`/messages/${id}?format=full`)).labelIds).toContain("STARRED");
     expect(readError(await gmail(`/messages/${deleted}`)).error.code).toBe(404);
   });
 
   it("says a message's type in metadata without writing its body", async () => {
-    vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
-    await installFakeGmail(memoryFiles(), { messages: 1000 });
+    ask = (await installFakeGmail(memoryFiles(), { messages: 1000 })).request;
     const { messages } = readMessages(await gmail("/messages?maxResults=100"));
     const types = new Set<string>();
     for (const { id } of messages) {
@@ -139,8 +136,7 @@ describe("the fake Gmail", () => {
   }, 30_000);
 
   it("keeps its listing newest first as mail comes and goes", async () => {
-    vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
-    await installFakeGmail(memoryFiles(), { messages: 1000 });
+    ask = (await installFakeGmail(memoryFiles(), { messages: 1000 })).request;
     const before = readMessages(await gmail("/messages?maxResults=500")).messages;
     const raw = btoa(`From: a@example.com\r\nTo: ${EMAIL}\r\nSubject: Hi\r\n\r\nHello`);
     const sent = readSent(
@@ -155,9 +151,8 @@ describe("the fake Gmail", () => {
   });
 
   it("saves the seed alone as it always has", async () => {
-    vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
     const files = memoryFiles();
-    await installFakeGmail(files);
+    ask = (await installFakeGmail(files)).request;
     expect(files.text("demo-gmail.json")).not.toContain('"generated"');
   });
 });

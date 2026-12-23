@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as ManagedRuntime from "effect/ManagedRuntime";
+import { backendState, hostLayer, type Platform } from "@otter/core";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { Page } from "./platform";
 import type { FromWorker, ToWorker } from "./protocol";
@@ -6,7 +9,10 @@ const { rpc, platform } = vi.hoisted(() => ({
   rpc: vi.fn(),
   platform: vi.fn(async (_page: Page) => ({})),
 }));
-vi.mock("@otter/core", () => ({ startCore: async () => ({ rpc }) }));
+vi.mock("@otter/core", async (original) => ({
+  ...(await original<typeof import("@otter/core")>()),
+  startCore: async () => ({ rpc }),
+}));
 vi.mock("./extensions", () => ({ webExtensions: [] }));
 vi.mock("./platform", () => ({ webPlatform: platform }));
 
@@ -83,4 +89,25 @@ it("turns an uncloneable result into an invocation error and reports unreadable 
     type: "failed",
     error: expect.stringMatching(/request/),
   });
+});
+
+it("restores the registered backend when the worker resumes or comes online", async () => {
+  const { page, send, worker } = await boot();
+  const runtime = ManagedRuntime.make(hostLayer({} as Platform, []));
+  const marker = backendState(() => ({}));
+  const resumed = vi.fn(() => marker.current());
+  const own = await runtime.runPromise(marker);
+  expect(own).not.toBe(marker.current());
+  const remove = runtime.runSync(Effect.sync(() => page.onResume(resumed)));
+  try {
+    send({ type: "resume" });
+    worker.dispatchEvent(new Event("online"));
+    remove();
+    send({ type: "resume" });
+    expect(resumed).toHaveBeenCalledTimes(2);
+    expect(resumed.mock.results[0]!.value).toBe(own);
+    expect(resumed.mock.results[1]!.value).toBe(own);
+  } finally {
+    await runtime.dispose();
+  }
 });

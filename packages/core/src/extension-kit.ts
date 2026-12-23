@@ -5,7 +5,8 @@ export type {
   ExtensionOperations,
 } from "@otter/runtime/extensions";
 export type { ConnectionProvider } from "@otter/runtime/connections/registry";
-export { platform, interactionsFor, type Platform } from "@otter/runtime/platform";
+export type { Platform } from "@otter/runtime/platform";
+export { interactionsFor } from "@otter/runtime/interactions";
 export {
   connectionFailure,
   providerFailure,
@@ -20,10 +21,10 @@ export { attempt, evaluate } from "@otter/runtime/effects";
 export { subscribe, supervised, background } from "@otter/runtime/background";
 export { broadcast } from "@otter/runtime/events";
 export { logger, UserError } from "@otter/runtime/logger";
-export { backendCache } from "@otter/runtime/cache";
+export { backendState } from "@otter/runtime/scope";
 export { localState } from "@otter/runtime/local-state";
 export { readJson } from "@otter/runtime/json-file";
-export { commit } from "@otter/runtime/writes";
+export { commit, commitLater } from "@otter/runtime/writes";
 export { fromBase64, sha256Hex, toBase64, utf8Decode, utf8Encode } from "@otter/shared/bytes";
 
 export { activeAccountDataId, accountDataId, captureAccount } from "@otter/runtime/account-copy";
@@ -74,7 +75,11 @@ export {
   providersState,
   saveAgentSettings,
 } from "@otter/extension-agents/core/providers";
-export { agentActivity, type AgentActivity } from "@otter/extension-agents/core/activity";
+export {
+  agentActivity,
+  makeAgentActivity,
+  type AgentActivity,
+} from "@otter/extension-agents/core/activity";
 export { gatewayConnectionProvider } from "@otter/extension-agents/core/connections";
 export { deleteAgentChannel, makeAgentChannel } from "@otter/extension-agents/core/channels";
 export { dataUrl, readAttachment, TurnRefused } from "@otter/extension-agents/core/attachments";
@@ -98,3 +103,9 @@ export {
 } from "@otter/extension-agents/core/tools/index";
 export { optInt, optStr } from "@otter/runtime/tool-input";
 export { makeSqlClient } from "@otter/runtime/sql-client";
+
+export { httpClient, httpCause, sdkFetch } from "@otter/runtime/http";
+
+export { Device, deviceInfo, Files, Secrets, Notifications } from "@otter/runtime/services";
+
+export { captureContext, bindCallback } from "@otter/runtime/scope";

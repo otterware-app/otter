@@ -1,6 +1,11 @@
 import * as Effect from "effect/Effect";
-import { bindAccountEvents, setPlatform } from "@otter/core/testing";
-import { platform, type Platform } from "@otter/core/extension-kit";
+import {
+  bindAccountEvents,
+  setTestHost,
+  testHttpClient,
+  setTestHttpClient,
+} from "@otter/core/testing";
+import type { Platform } from "@otter/core/extension-kit";
 import { beforeEach, afterEach, it, expect, vi } from "vite-plus/test";
 import {
   signInTodoist,
@@ -14,6 +19,7 @@ vi.mock("@otter/core/extension-kit", async (original) => ({
   canImportLocalPreferences: Effect.sync(() => canImport),
 }));
 let canImport = true;
+let host: Platform;
 const secrets = new Map<string, string>();
 const fetchMock = vi.fn<typeof fetch>();
 let callbackState: "valid" | "wrong" | "denied" = "valid";
@@ -24,8 +30,8 @@ beforeEach(() => {
   canImport = true;
   fetchMock.mockReset();
   callbackState = "valid";
-  vi.stubGlobal("fetch", fetchMock);
-  setPlatform({
+  setTestHttpClient(testHttpClient(fetchMock));
+  host = {
     broadcast: vi.fn(),
     secrets: {
       get: async (k) => secrets.get(k) ?? null,
@@ -40,9 +46,10 @@ beforeEach(() => {
       authorization = new URL(await build(redirect));
       return `${redirect}?${new URLSearchParams({ state: callbackState === "wrong" ? "wrong" : authorization.searchParams.get("state")!, ...(callbackState === "denied" ? { error: "access_denied" } : { code: "test-code" }) })}`;
     },
-  } as Partial<Platform> as Platform);
+  } as Partial<Platform> as Platform;
+  setTestHost(host);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => setTestHttpClient());
 function ready() {
   fetchMock.mockResolvedValueOnce(Response.json({ client_id: "tdd_public" }));
   fetchMock.mockResolvedValueOnce(
@@ -53,7 +60,9 @@ it("uses S256 PKCE without a client secret and keeps tokens in backend secrets",
   ready();
   await Effect.runPromise(signInTodoist());
   expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
-  const form = fetchMock.mock.calls[1]![1]!.body as URLSearchParams;
+  const bytes = fetchMock.mock.calls[1]![1]!.body;
+  if (!(bytes instanceof Uint8Array)) throw new Error("Missing token exchange form");
+  const form = new URLSearchParams(new TextDecoder().decode(bytes));
   const verifier = form.get("code_verifier")!;
   const digest = new Uint8Array(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)),
@@ -172,12 +181,12 @@ it("a failed PKCE setup releases the sign-in lock", async () => {
 it("keeps the previous token if removing it after OAuth sign-in fails", async () => {
   secrets.set("todoist-token", "old");
   const owner = connection();
-  vi.spyOn(platform().secrets, "delete").mockRejectedValueOnce(new Error("locked"));
+  vi.spyOn(host.secrets, "delete").mockRejectedValueOnce(new Error("locked"));
   ready();
   await expect(Effect.runPromise(signInTodoist())).rejects.toThrow("locked");
   expect(await Effect.runPromise(todoistAccessToken())).toBe("old");
   expect(connection()).toBe(owner);
-  expect(platform().broadcast).not.toHaveBeenCalled();
+  expect(host.broadcast).not.toHaveBeenCalled();
 });
 
 it("releases the old sign-in lock on disconnect and ignores consent from the earlier connection", async () => {
@@ -190,7 +199,7 @@ it("releases the old sign-in lock on disconnect and ignores consent from the ear
     answer = resolve;
   });
   let previousState = "";
-  vi.spyOn(platform(), "todoistSignIn").mockImplementationOnce(async (build) => {
+  vi.spyOn(host, "todoistSignIn").mockImplementationOnce(async (build) => {
     previousState = new URL(await build(redirect)).searchParams.get("state")!;
     begin();
     return oldConsent;
@@ -250,7 +259,7 @@ it("uses a still-valid stored token when the original exchange returned a null r
       clientId: "client",
       accessToken: "access",
       refreshToken: null,
-      expiresAt: Date.now() + 3600_000,
+      expiresAt: Date.parse("2099-01-01T00:00:00Z"),
     }),
   );
   expect(await Effect.runPromise(todoistAccessToken())).toBe("access");

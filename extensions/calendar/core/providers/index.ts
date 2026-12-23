@@ -16,7 +16,7 @@ export function calendarProvider(account: MailAccount | string): CalendarProvide
   const id = typeof account === "string" ? account : account.id;
   if (
     !isUserExtensionEnabled(manifest) ||
-    calendarRuntime().turnedOff.has(id) ||
+    calendarRuntime.current().turnedOff.has(id) ||
     !grantsService(account, "calendar")
   )
     return;

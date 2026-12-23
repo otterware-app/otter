@@ -4,10 +4,11 @@ import type { SyncContext } from "../provider.ts";
 import { fillOverImap } from "./imap-fill.ts";
 
 const state = vi.hoisted(() => ({ rows: [] as { labelIds: string[] }[] }));
-vi.mock("@otter/runtime/platform", async (original) => ({
-  ...(await original<typeof import("@otter/runtime/platform")>()),
-  platform: () => ({ google: { getAccessToken: async () => "token" }, log: () => {} }),
-}));
+import { setTestHost } from "@otter/runtime/testing";
+setTestHost({
+  google: { getAccessToken: () => Effect.succeed("token") },
+  log: () => {},
+});
 vi.mock("@otter/runtime/connections/account-store", () => ({
   getAccount: () => Effect.succeed(null),
 }));

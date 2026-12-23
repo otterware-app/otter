@@ -74,7 +74,7 @@ type State = {
   docs: Doc[];
   apiKeys: ApiKey[];
 };
-const readBody = S.decodeUnknownSync(S.fromJsonString(S.Record(recordKey, S.Unknown)));
+const readBody = S.decodeUnknownOption(S.fromJsonString(S.Record(recordKey, S.Unknown)));
 const isState = S.is(
   S.Struct({
     version: S.Literal(STATE_VERSION),
@@ -873,50 +873,13 @@ function seed(now: number): State {
   };
 }
 
-let files: Platform["files"];
-let state: State;
-const uploads = new Map<string, Upload>();
-
-const save = () => files.write(FILE, JSON.stringify(state));
-const nextId = (prefix: string) => `${prefix}-${state.next++}`;
-
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const fail = (status: number, message: string) => json({ error: { message } }, status);
 const data = (value: unknown) => json({ data: value });
 
-const folderById = (id: string | null | undefined) => state.folders.find((f) => f.id === id);
-
-function driveOf(folder: Folder): Folder {
-  let current = folder;
-  for (let parent = folderById(current.parentId); parent; parent = folderById(parent.parentId))
-    current = parent;
-  return current;
-}
-
 const mine = (people: Entry[]) => people.find((e) => e.userId === ME)?.role ?? null;
-
-function folderRole(folder: Folder | undefined): Role | null {
-  for (let f = folder; f; f = folderById(f.parentId)) {
-    if (f.ownerId === ME) return "owner";
-    const role = mine(f.people);
-    if (role) return role;
-  }
-  return null;
-}
-
-const docRole = (doc: Doc): Role | null => mine(doc.people) ?? folderRole(folderById(doc.folderId));
 const canEdit = (role: Role | null) => role === "owner" || role === "editor";
-
-const folderJson = (f: Folder) => ({
-  id: f.id,
-  name: f.name,
-  slug: f.slug,
-  parentId: f.parentId,
-  kind: f.kind,
-  role: folderRole(f),
-  shared: f.people.length > 0 || f.link !== null,
-});
 
 const versionJson = (v: Version) => ({
   id: `version-${v.createdAt}-${v.number}`,
@@ -960,335 +923,6 @@ const previewUrl = (v: Version) => (v.contentType === "application/pdf" ? pdfPag
 
 const currentOf = (doc: Doc) => doc.versions.find((v) => v.number === doc.current) ?? null;
 
-function docJson(doc: Doc) {
-  const current = currentOf(doc);
-  return {
-    id: doc.id,
-    ownerUserId: driveOf(folderById(doc.folderId)!).ownerId ?? null,
-    createdAt: doc.versions[0]?.createdAt ?? doc.updatedAt,
-    folderId: doc.folderId,
-    role: docRole(doc),
-    shared: doc.people.length > 0 || doc.link !== null,
-    slug: doc.slug,
-    title: doc.title,
-    description: doc.description,
-    updatedAt: doc.updatedAt,
-    archivedAt: doc.archivedAt,
-    url: `${DEFAULT_API_URL}/${folderById(doc.folderId)?.slug ?? "shared"}/a/${doc.slug}`,
-    thumbnailUrl:
-      current?.contentType.startsWith("image/") && (current.base64?.length ?? 0) < 300_000
-        ? dataUrl(current)
-        : null,
-    versionCount: doc.versions.length,
-    currentVersion: current ? versionJson(current) : null,
-  };
-}
-
-function sharingJson(target: Folder | Doc) {
-  const isFolder = "kind" in target;
-  const home = isFolder ? target : folderById(target.folderId)!;
-  const drive = driveOf(home);
-  const role = isFolder ? folderRole(target) : docRole(target);
-  const inherited: { entry: Entry; from: Folder }[] = [];
-  let inheritedLink = null;
-  for (
-    let f = isFolder ? folderById(target.parentId) : home;
-    f?.parentId;
-    f = folderById(f.parentId)
-  ) {
-    for (const e of f.people) inherited.push({ entry: e, from: f });
-    if (f.link && !inheritedLink)
-      inheritedLink = { folderId: f.id, folderName: f.name, role: f.link.role };
-  }
-  const owner = PEOPLE.find((p) => p.userId === drive.ownerId) ?? ROBIN;
-  const person = (e: Entry, from: Folder | null) => ({
-    id: e.id,
-    userId: e.userId,
-    email: e.email,
-    name: e.name,
-    image: null,
-    role: e.role,
-    viaLink: e.viaLink,
-    inheritedFrom: from ? { id: from.id, name: from.name } : null,
-  });
-  return {
-    resource: {
-      type: isFolder ? "folder" : "artifact",
-      id: target.id,
-      name: isFolder ? target.name : target.title,
-      folderKind: isFolder ? target.kind : null,
-    },
-    drive: {
-      id: drive.id,
-      name: drive.name,
-      kind: drive.kind === "shared" ? "shared" : "personal",
-      memberCount: drive.kind === "shared" ? drive.people.length + 1 : 1,
-    },
-    owner: { ...owner, image: null },
-    role: role ?? "viewer",
-    canShare: canEdit(role),
-    people: [
-      ...inherited.map(({ entry, from }) => person(entry, from)),
-      ...target.people.map((e) => person(e, null)),
-    ],
-    link: target.link
-      ? { url: `${DEFAULT_API_URL}/s/${target.link.token}`, role: target.link.role }
-      : null,
-    inheritedLink,
-  };
-}
-
-async function answerSharing(
-  target: Folder | Doc,
-  rest: string[],
-  method: string,
-  body: Record<string, unknown>,
-): Promise<Response> {
-  const role = "kind" in target ? folderRole(target) : docRole(target);
-  const route = `${method} ${rest.join("/")}`;
-  if (route === "GET ") return data(sharingJson(target));
-  if (route === "POST people") {
-    if (!canEdit(role)) return fail(403, "Only editors can share this.");
-    const home = "kind" in target ? target : folderById(target.folderId)!;
-    const owner = PEOPLE.find((p) => p.userId === driveOf(home).ownerId);
-    for (const raw of (body.emails as string[] | undefined) ?? []) {
-      const email = raw.trim().toLowerCase();
-      if (!email || email === owner?.email) continue;
-      const existing = target.people.find((e) => e.email === email);
-      if (existing) existing.role = body.role as ShareRole;
-      else
-        target.people.push(
-          entry(
-            nextId("entry"),
-            PEOPLE.find((p) => p.email === email) ?? { userId: null, email, name: null },
-            body.role as ShareRole,
-          ),
-        );
-    }
-    await save();
-    return json({ data: sharingJson(target), notified: body.notify === true });
-  }
-  if (rest[0] === "people" && rest[1]) {
-    const found = target.people.find((e) => e.id === rest[1]);
-    if (!found) return fail(404, "They don't have access.");
-    const self = found.userId === ME;
-    if (!canEdit(role) && !(self && method === "DELETE"))
-      return fail(403, "Only editors can change who has access.");
-    if (method === "PATCH") found.role = body.role as ShareRole;
-    else if (method === "DELETE") target.people = target.people.filter((e) => e !== found);
-    else return fail(405, "Not allowed.");
-    await save();
-    return self && method === "DELETE"
-      ? new Response(null, { status: 204 })
-      : data(sharingJson(target));
-  }
-  if (rest[0] === "link" && (method === "PUT" || method === "DELETE")) {
-    if (!canEdit(role)) return fail(403, "Only editors can change the link.");
-    target.link =
-      method === "PUT"
-        ? { token: target.link?.token ?? nextId("link"), role: body.role as ShareRole }
-        : null;
-    await save();
-    return data(sharingJson(target));
-  }
-  return fail(404, "The made-up Otter Drive doesn't do that.");
-}
-
-function findDoc(ref: string, folderId: string | null): Doc | undefined {
-  const doc =
-    state.docs.find((d) => d.id === ref) ??
-    (folderId ? state.docs.find((d) => d.slug === ref && d.folderId === folderId) : undefined);
-  return doc && docRole(doc) ? doc : undefined;
-}
-
-const sharedWithMe = () => [
-  ...state.folders
-    .filter((f) => f.kind === "folder" && mine(f.people) && !folderRole(folderById(f.parentId)))
-    .map((f) => ({ type: "folder", folderSlug: f.slug, folder: folderJson(f) })),
-  ...state.docs
-    .filter(
-      (d) =>
-        mine(d.people) &&
-        !folderRole(folderById(d.folderId)) &&
-        d.current !== null &&
-        !d.archivedAt,
-    )
-    .map((d) => ({
-      type: "artifact",
-      folderSlug: folderById(d.folderId)?.slug ?? "",
-      artifact: docJson(d),
-    })),
-];
-
-const within = (folder: Folder, ancestor: Folder) => {
-  for (let f: Folder | undefined = folder; f; f = folderById(f.parentId))
-    if (f.id === ancestor.id) return true;
-  return false;
-};
-
-async function answerArtifact(
-  doc: Doc,
-  rest: string[],
-  method: string,
-  url: URL,
-  body: Record<string, unknown>,
-): Promise<Response> {
-  const role = docRole(doc);
-  const route = `${method} ${rest.join("/")}`;
-  const versionAsked = Number(url.searchParams.get("version")) || doc.current;
-  const asked = doc.versions.find((v) => v.number === versionAsked);
-  if (rest[0] === "sharing") return answerSharing(doc, rest.slice(1), method, body);
-  switch (route) {
-    case "GET ":
-      return data(docJson(doc));
-    case "GET versions":
-      return data(doc.versions.map(versionJson).sort((a, b) => b.number - a.number));
-    case "GET preview":
-      if (!asked) return fail(404, "That version isn't there.");
-      return data({
-        url: previewUrl(asked),
-        contentType: asked.contentType,
-        version: versionJson(asked),
-      });
-    case "GET content":
-      if (!asked || url.searchParams.get("path") !== asked.entryPath)
-        return fail(404, "That file isn't in this version.");
-      return new Response(versionBytes(asked) as BodyInit, {
-        headers: { "Content-Type": asked.contentType },
-      });
-    case "GET download":
-      return new Response(new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...Array<number>(18).fill(0)]), {
-        headers: { "Content-Type": "application/zip" },
-      });
-  }
-  if (!canEdit(role)) return fail(403, "You can only view this document.");
-  const now = new Date().toISOString();
-  switch (route) {
-    case "PATCH ":
-      if (typeof body.title === "string") doc.title = body.title;
-      if (typeof body.description === "string") doc.description = body.description;
-      doc.updatedAt = now;
-      break;
-    case "DELETE ":
-      doc.archivedAt = now;
-      break;
-    case "POST restore":
-      doc.archivedAt = null;
-      break;
-    case "DELETE permanent":
-    case "DELETE draft":
-      if (route === "DELETE draft" && doc.versions.length) return fail(409, "It isn't a draft.");
-      state.docs = state.docs.filter((d) => d !== doc);
-      await save();
-      return data({ id: doc.id });
-    case "POST move": {
-      const destination = folderById(body.folderId as string);
-      if (!destination || !canEdit(folderRole(destination)))
-        return fail(403, "You can't add documents to that folder.");
-      doc.folderId = destination.id;
-      break;
-    }
-    case "POST promote": {
-      if (!doc.versions.some((v) => v.number === body.version))
-        return fail(404, "That version isn't there.");
-      doc.current = body.version as number;
-      doc.updatedAt = now;
-      break;
-    }
-    case "POST uploads": {
-      if (body.expectedCurrentVersion !== doc.versions.length)
-        return fail(409, "A newer version was added meanwhile. Open it again and retry.");
-      const file = (body.files as { path: string; contentType: string }[] | undefined)?.[0];
-      if (!file) return fail(400, "Upload a file.");
-      const upload: Upload = {
-        id: nextId("upload"),
-        docId: doc.id,
-        label: String(body.label ?? ""),
-        entryPath: String(body.entryPath ?? file.path),
-        contentType: file.contentType,
-        bytes: null,
-      };
-      uploads.set(upload.id, upload);
-      return data({
-        id: upload.id,
-        artifactId: doc.id,
-        expiresAt: new Date(Date.now() + 2 * HOUR).toISOString(),
-        files: [
-          {
-            path: file.path,
-            uploadUrl: `${DEFAULT_API_URL}/api/${API_VERSION}/uploads/${upload.id}/file`,
-          },
-        ],
-      });
-    }
-    default:
-      return fail(404, "The made-up Otter Drive doesn't do that.");
-  }
-  await save();
-  return data(docJson(doc));
-}
-
-async function answerFolder(
-  folder: Folder,
-  rest: string[],
-  method: string,
-  body: Record<string, unknown>,
-): Promise<Response> {
-  const role = folderRole(folder);
-  if (rest[0] === "sharing") return answerSharing(folder, rest.slice(1), method, body);
-  const route = `${method} ${rest.join("/")}`;
-  if (route === "GET members")
-    return data(
-      folder.people.map((e) => ({ id: e.id, email: e.email, role: e.role, userId: e.userId })),
-    );
-  if (route === "GET storage") {
-    const docs = state.docs.filter((d) => within(folderById(d.folderId)!, folder));
-    const versions = docs.flatMap((d) => d.versions);
-    return data({
-      defaultBackendId: null,
-      otterware: {
-        fileCount: versions.length,
-        byteSize: versions.reduce((sum, v) => sum + v.byteSize, 0),
-      },
-      backends: [],
-    });
-  }
-  if (rest[0] === "storage")
-    return fail(400, "The made-up Otter Drive keeps its documents itself.");
-  if (!canEdit(role)) return fail(403, "You can only view this folder.");
-  if (route === "PATCH ") {
-    if (typeof body.name === "string") folder.name = body.name;
-    if (typeof body.parentId === "string") {
-      const parent = folderById(body.parentId);
-      if (!parent || within(parent, folder) || !canEdit(folderRole(parent)))
-        return fail(400, "It can't move there.");
-      folder.parentId = parent.id;
-    }
-  } else if (route === "DELETE ") {
-    if (folder.kind === "personal") return fail(400, "My Drive can't be deleted.");
-    if (folder.kind === "shared" && role !== "owner")
-      return fail(403, "Only its owner can delete a drive.");
-    const live = state.docs.some((d) => d.folderId === folder.id && !d.archivedAt);
-    if (live || state.folders.some((f) => f.parentId === folder.id))
-      return fail(409, "Only an empty folder can be deleted.");
-    state.docs = state.docs.filter((d) => d.folderId !== folder.id);
-    state.folders = state.folders.filter((f) => f !== folder);
-  } else if (route === "POST owner") {
-    if (role !== "owner" || !folder.ownerId) return fail(403, "Only its owner can give it away.");
-    const next = folder.people.find((e) => e.userId === body.userId);
-    if (!next) return fail(400, "Only a member can own it.");
-    folder.ownerId = next.userId!;
-    folder.people = [
-      ...folder.people.filter((e) => e !== next),
-      entry(nextId("entry"), ROBIN, "editor"),
-    ];
-  } else {
-    return fail(404, "The made-up Otter Drive doesn't do that.");
-  }
-  await save();
-  return method === "DELETE" ? data({ id: folder.id }) : data(folderJson(folder));
-}
-
 const slugify = (name: string) =>
   name
     .toLowerCase()
@@ -1304,202 +938,567 @@ const requestBytes = (body: unknown): Uint8Array =>
         ? new Uint8Array(body)
         : new Uint8Array();
 
-/** The made-up Drive's answer to a request the app made of drive.otterware.app. */
-export async function answerDrive(
-  url: URL,
-  method: string,
-  headers: Headers,
-  rawBody: unknown,
-): Promise<Response> {
-  const path = url.pathname;
-  const parse = () => {
-    try {
-      return typeof rawBody === "string" && rawBody ? readBody(rawBody) : {};
-    } catch {
-      return {};
-    }
-  };
-  if (headers.get("authorization") !== `Bearer ${DRIVE_TOKEN}`) return fail(401, "Unauthorized");
-  const body = parse();
-
-  if (path === "/api/auth/api-key/list") return json({ apiKeys: state.apiKeys });
-  if (path === "/api/auth/api-key/create") {
-    const id = nextId("key");
-    state.apiKeys.push({
-      id,
-      name: String(body.name ?? ""),
-      start: "otw_de",
-      createdAt: new Date().toISOString(),
-    });
-    await save();
-    return json({ key: `otw_demo_${id}` });
-  }
-  if (path === "/api/auth/api-key/delete") {
-    state.apiKeys = state.apiKeys.filter((k) => k.id !== body.keyId);
-    await save();
-    return json({ success: true });
-  }
-
-  const parts = path
-    .replace(new RegExp(`^/api/${API_VERSION}/?`), "")
-    .split("/")
-    .filter(Boolean)
-    .map(decodeURIComponent);
-  const folderHeader = headers.get("x-otterdrive-folder");
-  const [kind, id, ...rest] = parts;
-
-  if (kind === "me") return data({ userId: ME });
-  if (kind === "people") {
-    const q = (url.searchParams.get("q") ?? "").toLowerCase();
-    return data(
-      PEOPLE.filter((p) => p.userId !== ME && `${p.name} ${p.email}`.toLowerCase().includes(q)).map(
-        (p) => ({ ...p, image: null }),
-      ),
-    );
-  }
-  if (kind === "shared") return data(sharedWithMe());
-  if (kind === "links" && id && method === "POST") {
-    const target =
-      state.folders.find((f) => f.link?.token === id) ??
-      state.docs.find((d) => d.link?.token === id);
-    if (!target) return fail(404, "This link was turned off.");
-    const reached = "kind" in target ? folderRole(target) : docRole(target);
-    if (!reached) {
-      target.people.push({ ...entry(nextId("entry"), ROBIN, target.link!.role), viaLink: true });
-      await save();
-    }
-    return "kind" in target
-      ? data({ type: "folder", folderId: target.id, slug: null })
-      : data({ type: "artifact", folderId: target.folderId, slug: target.slug });
-  }
-
-  if (kind === "uploads" && id) {
-    const upload = uploads.get(id);
-    if (!upload) return fail(404, "That upload expired. Try again.");
-    if (method === "PUT") {
-      upload.bytes = requestBytes(rawBody);
-      return new Response(null, { status: 200 });
-    }
-    if (method === "POST" && rest[0] === "complete") {
-      const doc = state.docs.find((d) => d.id === upload.docId);
-      if (!doc || !upload.bytes) return fail(400, "The file never arrived.");
-      uploads.delete(id);
-      const created = makeVersion(
-        doc.versions.length + 1,
-        upload.label,
-        upload.entryPath,
-        upload.contentType,
-        new Date().toISOString(),
-        ROBIN.name,
-        upload.bytes,
-      );
-      doc.versions.push(created);
-      doc.current = created.number;
-      doc.updatedAt = created.createdAt;
-      await save();
-      return data({ artifact: docJson(doc), version: versionJson(created) });
-    }
-  }
-
-  if (kind === "folders") {
-    if (!id && method === "GET")
-      return data(state.folders.filter((f) => folderRole(f)).map(folderJson));
-    if (!id && method === "POST") {
-      const name = String(body.name ?? "").trim();
-      if (!name) return fail(400, "Give it a name.");
-      const parent = folderById(body.parentId as string | undefined);
-      const drive = body.kind === "shared";
-      if (!drive && (!parent || !canEdit(folderRole(parent))))
-        return fail(403, "You can't add folders there.");
-      const created: Folder = {
-        id: nextId(drive ? "drive" : "folder"),
-        name,
-        slug: `${slugify(name)}-${state.next}`,
-        parentId: drive ? null : parent!.id,
-        kind: drive ? "shared" : "folder",
-        ...(drive ? { ownerId: ME } : {}),
-        people: [],
-        link: null,
-      };
-      state.folders.push(created);
-      await save();
-      return data(folderJson(created));
-    }
-    const folder = folderById(id);
-    if (!folder || !folderRole(folder)) return fail(404, "That folder isn't there.");
-    return answerFolder(folder, rest, method, body);
-  }
-
-  if (kind === "artifacts") {
-    if (!id && method === "GET") {
-      const folder = folderById(folderHeader);
-      if (!folder || !folderRole(folder)) return fail(404, "That folder isn't there.");
-      const archived = url.searchParams.get("archived") === "only";
-      const list = state.docs
-        .filter(
-          (d) => d.folderId === folder.id && d.current !== null && !!d.archivedAt === archived,
-        )
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      const start = Number(url.searchParams.get("cursor") ?? 0);
-      const limit = Number(url.searchParams.get("limit") ?? 50);
-      const links = url.searchParams.get("preview") === "true";
-      return json({
-        data: list.slice(start, start + limit).map((d) => {
-          const current = currentOf(d);
-          return links && current
-            ? {
-                ...docJson(d),
-                preview: {
-                  url: previewUrl(current),
-                  expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-                  contentType: current.contentType,
-                },
-              }
-            : docJson(d);
-        }),
-        pagination: { nextCursor: start + limit < list.length ? String(start + limit) : null },
-      });
-    }
-    if (!id && method === "POST") {
-      const folder = folderById(folderHeader);
-      if (!folder || !canEdit(folderRole(folder)))
-        return fail(403, "You can't add documents to that folder.");
-      const created: Doc = {
-        id: nextId("doc"),
-        folderId: folder.id,
-        slug: String(body.slug ?? nextId("document")),
-        title: String(body.title ?? "Untitled"),
-        description: String(body.description ?? ""),
-        updatedAt: new Date().toISOString(),
-        archivedAt: null,
-        current: null,
-        versions: [],
-        people: [],
-        link: null,
-      };
-      state.docs.push(created);
-      await save();
-      return data(docJson(created));
-    }
-    const doc = id ? findDoc(id, folderHeader) : undefined;
-    if (!doc) return fail(404, "That document isn't there.");
-    return answerArtifact(doc, rest, method, url, body);
-  }
-
-  return fail(404, "The made-up Otter Drive doesn't do that.");
-}
-
-export async function installFakeDrive(demoFiles: Platform["files"]): Promise<void> {
-  files = demoFiles;
+export async function installFakeDrive(
+  files: Platform["files"],
+  next: typeof globalThis.fetch = globalThis.fetch,
+): Promise<typeof globalThis.fetch> {
   const bytes = await files.read(FILE);
   const saved = bytes ? Option.getOrNull(readState(JSON.parse(utf8Decode(bytes)))) : null;
-  if (saved) state = saved;
-  else {
-    state = seed(Date.now());
-    await save();
+  const state = saved ?? seed(Date.now());
+  if (!saved) await files.write(FILE, JSON.stringify(state));
+
+  const uploads = new Map<string, Upload>();
+
+  const save = () => files.write(FILE, JSON.stringify(state));
+  const nextId = (prefix: string) => `${prefix}-${state.next++}`;
+
+  const folderById = (id: string | null | undefined) => state.folders.find((f) => f.id === id);
+
+  function driveOf(folder: Folder): Folder {
+    let current = folder;
+    for (let parent = folderById(current.parentId); parent; parent = folderById(parent.parentId))
+      current = parent;
+    return current;
   }
-  const next = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
+
+  function folderRole(folder: Folder | undefined): Role | null {
+    for (let f = folder; f; f = folderById(f.parentId)) {
+      if (f.ownerId === ME) return "owner";
+      const role = mine(f.people);
+      if (role) return role;
+    }
+    return null;
+  }
+
+  const docRole = (doc: Doc): Role | null =>
+    mine(doc.people) ?? folderRole(folderById(doc.folderId));
+
+  const folderJson = (f: Folder) => ({
+    id: f.id,
+    name: f.name,
+    slug: f.slug,
+    parentId: f.parentId,
+    kind: f.kind,
+    role: folderRole(f),
+    shared: f.people.length > 0 || f.link !== null,
+  });
+
+  function docJson(doc: Doc) {
+    const current = currentOf(doc);
+    return {
+      id: doc.id,
+      ownerUserId: driveOf(folderById(doc.folderId)!).ownerId ?? null,
+      createdAt: doc.versions[0]?.createdAt ?? doc.updatedAt,
+      folderId: doc.folderId,
+      role: docRole(doc),
+      shared: doc.people.length > 0 || doc.link !== null,
+      slug: doc.slug,
+      title: doc.title,
+      description: doc.description,
+      updatedAt: doc.updatedAt,
+      archivedAt: doc.archivedAt,
+      url: `${DEFAULT_API_URL}/${folderById(doc.folderId)?.slug ?? "shared"}/a/${doc.slug}`,
+      thumbnailUrl:
+        current?.contentType.startsWith("image/") && (current.base64?.length ?? 0) < 300_000
+          ? dataUrl(current)
+          : null,
+      versionCount: doc.versions.length,
+      currentVersion: current ? versionJson(current) : null,
+    };
+  }
+
+  function sharingJson(target: Folder | Doc) {
+    const isFolder = "kind" in target;
+    const home = isFolder ? target : folderById(target.folderId)!;
+    const drive = driveOf(home);
+    const role = isFolder ? folderRole(target) : docRole(target);
+    const inherited: { entry: Entry; from: Folder }[] = [];
+    let inheritedLink = null;
+    for (
+      let f = isFolder ? folderById(target.parentId) : home;
+      f?.parentId;
+      f = folderById(f.parentId)
+    ) {
+      for (const e of f.people) inherited.push({ entry: e, from: f });
+      if (f.link && !inheritedLink)
+        inheritedLink = { folderId: f.id, folderName: f.name, role: f.link.role };
+    }
+    const owner = PEOPLE.find((p) => p.userId === drive.ownerId) ?? ROBIN;
+    const person = (e: Entry, from: Folder | null) => ({
+      id: e.id,
+      userId: e.userId,
+      email: e.email,
+      name: e.name,
+      image: null,
+      role: e.role,
+      viaLink: e.viaLink,
+      inheritedFrom: from ? { id: from.id, name: from.name } : null,
+    });
+    return {
+      resource: {
+        type: isFolder ? "folder" : "artifact",
+        id: target.id,
+        name: isFolder ? target.name : target.title,
+        folderKind: isFolder ? target.kind : null,
+      },
+      drive: {
+        id: drive.id,
+        name: drive.name,
+        kind: drive.kind === "shared" ? "shared" : "personal",
+        memberCount: drive.kind === "shared" ? drive.people.length + 1 : 1,
+      },
+      owner: { ...owner, image: null },
+      role: role ?? "viewer",
+      canShare: canEdit(role),
+      people: [
+        ...inherited.map(({ entry, from }) => person(entry, from)),
+        ...target.people.map((e) => person(e, null)),
+      ],
+      link: target.link
+        ? { url: `${DEFAULT_API_URL}/s/${target.link.token}`, role: target.link.role }
+        : null,
+      inheritedLink,
+    };
+  }
+
+  async function answerSharing(
+    target: Folder | Doc,
+    rest: string[],
+    method: string,
+    body: Record<string, unknown>,
+  ): Promise<Response> {
+    const role = "kind" in target ? folderRole(target) : docRole(target);
+    const route = `${method} ${rest.join("/")}`;
+    if (route === "GET ") return data(sharingJson(target));
+    if (route === "POST people") {
+      if (!canEdit(role)) return fail(403, "Only editors can share this.");
+      const home = "kind" in target ? target : folderById(target.folderId)!;
+      const owner = PEOPLE.find((p) => p.userId === driveOf(home).ownerId);
+      for (const raw of (body.emails as string[] | undefined) ?? []) {
+        const email = raw.trim().toLowerCase();
+        if (!email || email === owner?.email) continue;
+        const existing = target.people.find((e) => e.email === email);
+        if (existing) existing.role = body.role as ShareRole;
+        else
+          target.people.push(
+            entry(
+              nextId("entry"),
+              PEOPLE.find((p) => p.email === email) ?? { userId: null, email, name: null },
+              body.role as ShareRole,
+            ),
+          );
+      }
+      await save();
+      return json({ data: sharingJson(target), notified: body.notify === true });
+    }
+    if (rest[0] === "people" && rest[1]) {
+      const found = target.people.find((e) => e.id === rest[1]);
+      if (!found) return fail(404, "They don't have access.");
+      const self = found.userId === ME;
+      if (!canEdit(role) && !(self && method === "DELETE"))
+        return fail(403, "Only editors can change who has access.");
+      if (method === "PATCH") found.role = body.role as ShareRole;
+      else if (method === "DELETE") target.people = target.people.filter((e) => e !== found);
+      else return fail(405, "Not allowed.");
+      await save();
+      return self && method === "DELETE"
+        ? new Response(null, { status: 204 })
+        : data(sharingJson(target));
+    }
+    if (rest[0] === "link" && (method === "PUT" || method === "DELETE")) {
+      if (!canEdit(role)) return fail(403, "Only editors can change the link.");
+      target.link =
+        method === "PUT"
+          ? { token: target.link?.token ?? nextId("link"), role: body.role as ShareRole }
+          : null;
+      await save();
+      return data(sharingJson(target));
+    }
+    return fail(404, "The made-up Otter Drive doesn't do that.");
+  }
+
+  function findDoc(ref: string, folderId: string | null): Doc | undefined {
+    const doc =
+      state.docs.find((d) => d.id === ref) ??
+      (folderId ? state.docs.find((d) => d.slug === ref && d.folderId === folderId) : undefined);
+    return doc && docRole(doc) ? doc : undefined;
+  }
+
+  const sharedWithMe = () => [
+    ...state.folders
+      .filter((f) => f.kind === "folder" && mine(f.people) && !folderRole(folderById(f.parentId)))
+      .map((f) => ({ type: "folder", folderSlug: f.slug, folder: folderJson(f) })),
+    ...state.docs
+      .filter(
+        (d) =>
+          mine(d.people) &&
+          !folderRole(folderById(d.folderId)) &&
+          d.current !== null &&
+          !d.archivedAt,
+      )
+      .map((d) => ({
+        type: "artifact",
+        folderSlug: folderById(d.folderId)?.slug ?? "",
+        artifact: docJson(d),
+      })),
+  ];
+
+  const within = (folder: Folder, ancestor: Folder) => {
+    for (let f: Folder | undefined = folder; f; f = folderById(f.parentId))
+      if (f.id === ancestor.id) return true;
+    return false;
+  };
+
+  async function answerArtifact(
+    doc: Doc,
+    rest: string[],
+    method: string,
+    url: URL,
+    body: Record<string, unknown>,
+  ): Promise<Response> {
+    const role = docRole(doc);
+    const route = `${method} ${rest.join("/")}`;
+    const versionAsked = Number(url.searchParams.get("version")) || doc.current;
+    const asked = doc.versions.find((v) => v.number === versionAsked);
+    if (rest[0] === "sharing") return answerSharing(doc, rest.slice(1), method, body);
+    switch (route) {
+      case "GET ":
+        return data(docJson(doc));
+      case "GET versions":
+        return data(doc.versions.map(versionJson).sort((a, b) => b.number - a.number));
+      case "GET preview":
+        if (!asked) return fail(404, "That version isn't there.");
+        return data({
+          url: previewUrl(asked),
+          contentType: asked.contentType,
+          version: versionJson(asked),
+        });
+      case "GET content":
+        if (!asked || url.searchParams.get("path") !== asked.entryPath)
+          return fail(404, "That file isn't in this version.");
+        return new Response(versionBytes(asked) as BodyInit, {
+          headers: { "Content-Type": asked.contentType },
+        });
+      case "GET download":
+        return new Response(
+          new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...Array<number>(18).fill(0)]),
+          {
+            headers: { "Content-Type": "application/zip" },
+          },
+        );
+    }
+    if (!canEdit(role)) return fail(403, "You can only view this document.");
+    const now = new Date().toISOString();
+    switch (route) {
+      case "PATCH ":
+        if (typeof body.title === "string") doc.title = body.title;
+        if (typeof body.description === "string") doc.description = body.description;
+        doc.updatedAt = now;
+        break;
+      case "DELETE ":
+        doc.archivedAt = now;
+        break;
+      case "POST restore":
+        doc.archivedAt = null;
+        break;
+      case "DELETE permanent":
+      case "DELETE draft":
+        if (route === "DELETE draft" && doc.versions.length) return fail(409, "It isn't a draft.");
+        state.docs = state.docs.filter((d) => d !== doc);
+        await save();
+        return data({ id: doc.id });
+      case "POST move": {
+        const destination = folderById(body.folderId as string);
+        if (!destination || !canEdit(folderRole(destination)))
+          return fail(403, "You can't add documents to that folder.");
+        doc.folderId = destination.id;
+        break;
+      }
+      case "POST promote": {
+        if (!doc.versions.some((v) => v.number === body.version))
+          return fail(404, "That version isn't there.");
+        doc.current = body.version as number;
+        doc.updatedAt = now;
+        break;
+      }
+      case "POST uploads": {
+        if (body.expectedCurrentVersion !== doc.versions.length)
+          return fail(409, "A newer version was added meanwhile. Open it again and retry.");
+        const file = (body.files as { path: string; contentType: string }[] | undefined)?.[0];
+        if (!file) return fail(400, "Upload a file.");
+        const upload: Upload = {
+          id: nextId("upload"),
+          docId: doc.id,
+          label: String(body.label ?? ""),
+          entryPath: String(body.entryPath ?? file.path),
+          contentType: file.contentType,
+          bytes: null,
+        };
+        uploads.set(upload.id, upload);
+        return data({
+          id: upload.id,
+          artifactId: doc.id,
+          expiresAt: new Date(Date.now() + 2 * HOUR).toISOString(),
+          files: [
+            {
+              path: file.path,
+              uploadUrl: `${DEFAULT_API_URL}/api/${API_VERSION}/uploads/${upload.id}/file`,
+            },
+          ],
+        });
+      }
+      default:
+        return fail(404, "The made-up Otter Drive doesn't do that.");
+    }
+    await save();
+    return data(docJson(doc));
+  }
+
+  async function answerFolder(
+    folder: Folder,
+    rest: string[],
+    method: string,
+    body: Record<string, unknown>,
+  ): Promise<Response> {
+    const role = folderRole(folder);
+    if (rest[0] === "sharing") return answerSharing(folder, rest.slice(1), method, body);
+    const route = `${method} ${rest.join("/")}`;
+    if (route === "GET members")
+      return data(
+        folder.people.map((e) => ({ id: e.id, email: e.email, role: e.role, userId: e.userId })),
+      );
+    if (route === "GET storage") {
+      const docs = state.docs.filter((d) => within(folderById(d.folderId)!, folder));
+      const versions = docs.flatMap((d) => d.versions);
+      return data({
+        defaultBackendId: null,
+        otterware: {
+          fileCount: versions.length,
+          byteSize: versions.reduce((sum, v) => sum + v.byteSize, 0),
+        },
+        backends: [],
+      });
+    }
+    if (rest[0] === "storage")
+      return fail(400, "The made-up Otter Drive keeps its documents itself.");
+    if (!canEdit(role)) return fail(403, "You can only view this folder.");
+    if (route === "PATCH ") {
+      if (typeof body.name === "string") folder.name = body.name;
+      if (typeof body.parentId === "string") {
+        const parent = folderById(body.parentId);
+        if (!parent || within(parent, folder) || !canEdit(folderRole(parent)))
+          return fail(400, "It can't move there.");
+        folder.parentId = parent.id;
+      }
+    } else if (route === "DELETE ") {
+      if (folder.kind === "personal") return fail(400, "My Drive can't be deleted.");
+      if (folder.kind === "shared" && role !== "owner")
+        return fail(403, "Only its owner can delete a drive.");
+      const live = state.docs.some((d) => d.folderId === folder.id && !d.archivedAt);
+      if (live || state.folders.some((f) => f.parentId === folder.id))
+        return fail(409, "Only an empty folder can be deleted.");
+      state.docs = state.docs.filter((d) => d.folderId !== folder.id);
+      state.folders = state.folders.filter((f) => f !== folder);
+    } else if (route === "POST owner") {
+      if (role !== "owner" || !folder.ownerId) return fail(403, "Only its owner can give it away.");
+      const next = folder.people.find((e) => e.userId === body.userId);
+      if (!next) return fail(400, "Only a member can own it.");
+      folder.ownerId = next.userId!;
+      folder.people = [
+        ...folder.people.filter((e) => e !== next),
+        entry(nextId("entry"), ROBIN, "editor"),
+      ];
+    } else {
+      return fail(404, "The made-up Otter Drive doesn't do that.");
+    }
+    await save();
+    return method === "DELETE" ? data({ id: folder.id }) : data(folderJson(folder));
+  }
+
+  async function answerDrive(
+    url: URL,
+    method: string,
+    headers: Headers,
+    rawBody: unknown,
+  ): Promise<Response> {
+    const path = url.pathname;
+    if (headers.get("authorization") !== `Bearer ${DRIVE_TOKEN}`) return fail(401, "Unauthorized");
+    const text =
+      rawBody instanceof Uint8Array &&
+      headers.get("content-type") === "application/json" &&
+      !path.startsWith(`/api/${API_VERSION}/uploads/`)
+        ? utf8Decode(rawBody)
+        : rawBody;
+    const body: Record<string, unknown> =
+      typeof text === "string" ? Option.getOrElse(readBody(text), () => ({})) : {};
+
+    if (path === "/api/auth/api-key/list") return json({ apiKeys: state.apiKeys });
+    if (path === "/api/auth/api-key/create") {
+      const id = nextId("key");
+      state.apiKeys.push({
+        id,
+        name: String(body.name ?? ""),
+        start: "otw_de",
+        createdAt: new Date().toISOString(),
+      });
+      await save();
+      return json({ key: `otw_demo_${id}` });
+    }
+    if (path === "/api/auth/api-key/delete") {
+      state.apiKeys = state.apiKeys.filter((k) => k.id !== body.keyId);
+      await save();
+      return json({ success: true });
+    }
+
+    const parts = path
+      .replace(new RegExp(`^/api/${API_VERSION}/?`), "")
+      .split("/")
+      .filter(Boolean)
+      .map(decodeURIComponent);
+    const folderHeader = headers.get("x-otterdrive-folder");
+    const [kind, id, ...rest] = parts;
+
+    if (kind === "me") return data({ userId: ME });
+    if (kind === "people") {
+      const q = (url.searchParams.get("q") ?? "").toLowerCase();
+      return data(
+        PEOPLE.filter(
+          (p) => p.userId !== ME && `${p.name} ${p.email}`.toLowerCase().includes(q),
+        ).map((p) => ({ ...p, image: null })),
+      );
+    }
+    if (kind === "shared") return data(sharedWithMe());
+    if (kind === "links" && id && method === "POST") {
+      const target =
+        state.folders.find((f) => f.link?.token === id) ??
+        state.docs.find((d) => d.link?.token === id);
+      if (!target) return fail(404, "This link was turned off.");
+      const reached = "kind" in target ? folderRole(target) : docRole(target);
+      if (!reached) {
+        target.people.push({ ...entry(nextId("entry"), ROBIN, target.link!.role), viaLink: true });
+        await save();
+      }
+      return "kind" in target
+        ? data({ type: "folder", folderId: target.id, slug: null })
+        : data({ type: "artifact", folderId: target.folderId, slug: target.slug });
+    }
+
+    if (kind === "uploads" && id) {
+      const upload = uploads.get(id);
+      if (!upload) return fail(404, "That upload expired. Try again.");
+      if (method === "PUT") {
+        upload.bytes = requestBytes(rawBody);
+        return new Response(null, { status: 200 });
+      }
+      if (method === "POST" && rest[0] === "complete") {
+        const doc = state.docs.find((d) => d.id === upload.docId);
+        if (!doc || !upload.bytes) return fail(400, "The file never arrived.");
+        uploads.delete(id);
+        const created = makeVersion(
+          doc.versions.length + 1,
+          upload.label,
+          upload.entryPath,
+          upload.contentType,
+          new Date().toISOString(),
+          ROBIN.name,
+          upload.bytes,
+        );
+        doc.versions.push(created);
+        doc.current = created.number;
+        doc.updatedAt = created.createdAt;
+        await save();
+        return data({ artifact: docJson(doc), version: versionJson(created) });
+      }
+    }
+
+    if (kind === "folders") {
+      if (!id && method === "GET")
+        return data(state.folders.filter((f) => folderRole(f)).map(folderJson));
+      if (!id && method === "POST") {
+        const name = String(body.name ?? "").trim();
+        if (!name) return fail(400, "Give it a name.");
+        const parent = folderById(body.parentId as string | undefined);
+        const drive = body.kind === "shared";
+        if (!drive && (!parent || !canEdit(folderRole(parent))))
+          return fail(403, "You can't add folders there.");
+        const created: Folder = {
+          id: nextId(drive ? "drive" : "folder"),
+          name,
+          slug: `${slugify(name)}-${state.next}`,
+          parentId: drive ? null : parent!.id,
+          kind: drive ? "shared" : "folder",
+          ...(drive ? { ownerId: ME } : {}),
+          people: [],
+          link: null,
+        };
+        state.folders.push(created);
+        await save();
+        return data(folderJson(created));
+      }
+      const folder = folderById(id);
+      if (!folder || !folderRole(folder)) return fail(404, "That folder isn't there.");
+      return answerFolder(folder, rest, method, body);
+    }
+
+    if (kind === "artifacts") {
+      if (!id && method === "GET") {
+        const folder = folderById(folderHeader);
+        if (!folder || !folderRole(folder)) return fail(404, "That folder isn't there.");
+        const archived = url.searchParams.get("archived") === "only";
+        const list = state.docs
+          .filter(
+            (d) => d.folderId === folder.id && d.current !== null && !!d.archivedAt === archived,
+          )
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        const start = Number(url.searchParams.get("cursor") ?? 0);
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const links = url.searchParams.get("preview") === "true";
+        return json({
+          data: list.slice(start, start + limit).map((d) => {
+            const current = currentOf(d);
+            return links && current
+              ? {
+                  ...docJson(d),
+                  preview: {
+                    url: previewUrl(current),
+                    expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+                    contentType: current.contentType,
+                  },
+                }
+              : docJson(d);
+          }),
+          pagination: { nextCursor: start + limit < list.length ? String(start + limit) : null },
+        });
+      }
+      if (!id && method === "POST") {
+        const folder = folderById(folderHeader);
+        if (!folder || !canEdit(folderRole(folder)))
+          return fail(403, "You can't add documents to that folder.");
+        const created: Doc = {
+          id: nextId("doc"),
+          folderId: folder.id,
+          slug: String(body.slug ?? nextId("document")),
+          title: String(body.title ?? "Untitled"),
+          description: String(body.description ?? ""),
+          updatedAt: new Date().toISOString(),
+          archivedAt: null,
+          current: null,
+          versions: [],
+          people: [],
+          link: null,
+        };
+        state.docs.push(created);
+        await save();
+        return data(docJson(created));
+      }
+      const doc = id ? findDoc(id, folderHeader) : undefined;
+      if (!doc) return fail(404, "That document isn't there.");
+      return answerArtifact(doc, rest, method, url, body);
+    }
+
+    return fail(404, "The made-up Otter Drive doesn't do that.");
+  }
+  return async (input, init) => {
     const request = input instanceof Request ? input : null;
     const url = new URL(request ? request.url : String(input));
     if (url.origin !== DEFAULT_API_URL) return next(input, init);

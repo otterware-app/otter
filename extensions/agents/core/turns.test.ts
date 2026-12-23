@@ -161,16 +161,14 @@ describe("an agent's turn", () => {
 it("ignores an agent's late event after shutdown", async () => {
   const send = vi.spyOn(provider, "sendTurn");
   const started = Deferred.makeUnsafe<(event: unknown) => void>();
-  const finish = Deferred.makeUnsafe<void>();
-  const completed = Deferred.makeUnsafe<void>();
+  const interrupted = Deferred.makeUnsafe<void>();
   send.mockImplementationOnce((_input, _settings, emit) =>
     Effect.gen(function* () {
       Deferred.doneUnsafe(
         started,
         Effect.succeed((event: unknown) => emit(event)),
       );
-      yield* Deferred.await(finish);
-      Deferred.doneUnsafe(completed, Effect.void);
+      yield* Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)));
     }),
   );
   const session = Scope.makeUnsafe();
@@ -181,8 +179,7 @@ it("ignores an agent's late event after shutdown", async () => {
   broadcast.mockClear();
   emit({ requestId: "stopped", type: "done" });
   expect(broadcast).not.toHaveBeenCalled();
-  Deferred.doneUnsafe(finish, Effect.void);
-  await Effect.runPromise(Deferred.await(completed));
+  expect(Deferred.isDoneUnsafe(interrupted)).toBe(true);
   send.mockRestore();
 });
 

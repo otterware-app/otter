@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { setTestHost, type Platform } from "@otter/core/testing";
 import type { ChatEvent } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { OpenClawSettings } from "./settings.ts";
@@ -9,7 +9,7 @@ const fixture = vi.hoisted(() => ({
   request: vi.fn(),
   onEvent: (_event: { event: string; payload: unknown }) => {},
 }));
-setPlatform({
+setTestHost({
   kind: "desktop",
   appVersion: "test",
   log: () => {},

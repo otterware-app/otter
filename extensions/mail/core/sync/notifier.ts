@@ -1,10 +1,11 @@
+import * as Clock from "effect/Clock";
 import { evaluate } from "@otter/runtime/effects";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as FiberSet from "effect/FiberSet";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Effect from "effect/Effect";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 
 import { aliasMailboxName, validAliasMailboxes, type AliasMailbox } from "@otter/contracts";
 import type { NotificationsMode } from "@otter/contracts/settings";
@@ -12,7 +13,7 @@ import type { NotificationsMode } from "@otter/contracts/settings";
 import { findVerificationCode, mentionsVerificationCode } from "@otter/shared/verification-code";
 import { logger } from "@otter/runtime/logger";
 import { CurrentLane } from "@otter/runtime/connections/requests";
-import { platform } from "@otter/runtime/platform";
+import { Notifications } from "@otter/runtime/services";
 import { providerFor } from "../providers/index.ts";
 import { accountLabel, getAccount, listAccounts } from "@otter/runtime/connections/account-store";
 import { aliasMailboxFor } from "../accounts/alias-mailboxes.ts";
@@ -25,15 +26,16 @@ import type { MailAccount, MessageSummary } from "@otter/contracts/mail-model";
 
 const MAX_INDIVIDUAL_NOTIFICATIONS = 3;
 
-const notified = backendCache(() => new Map<string, number>());
+const notified = backendState(() => new Map<string, number>());
 const NOTIFIED_MS = 15 * 60_000;
 
-export function firstCopy(accountId: string, m: MessageSummary, now = Date.now()): boolean {
-  for (const [key, at] of notified()) if (now - at > NOTIFIED_MS) notified().delete(key);
+export function firstCopy(accountId: string, m: MessageSummary, now: number): boolean {
+  for (const [key, at] of notified.current())
+    if (now - at > NOTIFIED_MS) notified.current().delete(key);
   if (!m.messageIdHeader) return true;
   const key = `${accountId}:${m.messageIdHeader}`;
-  if (notified().has(key)) return false;
-  notified().set(key, now);
+  if (notified.current().has(key)) return false;
+  notified.current().set(key, now);
   return true;
 }
 
@@ -67,6 +69,7 @@ function worthNotifying(
   added: MessageSummary[],
   lastSyncAt: number,
   mode: NotificationsMode,
+  now: number,
 ): MessageSummary[] {
   const own = new Set([account.email, ...(account.sendAs ?? [])].map((a) => a.toLowerCase()));
   return added.filter(
@@ -75,19 +78,19 @@ function worthNotifying(
       m.unread &&
       !own.has(m.fromEmail.toLowerCase()) &&
       (mode === "all" || m.labelIds.includes("INBOX")) &&
-      firstCopy(account.id, m),
+      firstCopy(account.id, m, now),
   );
 }
 
-function notifyOfAll(account: MailAccount, messages: MessageSummary[]): void {
+const notifyOfAll = Effect.fnUntraced(function* (account: MailAccount, messages: MessageSummary[]) {
   const newest = messages.reduce((a, b) => (b.date > a.date ? b : a));
-  platform().notify({
+  yield* (yield* Notifications).notify({
     category: "mail",
     title: `Mail · ${accountLabel(account)}`,
     body: `${messages.length} new messages`,
     open: { accountId: account.id, messageId: newest.id },
   });
-}
+});
 
 const notifyOfEach = Effect.fnUntraced(function* (
   session: MailboxSession,
@@ -100,7 +103,7 @@ const notifyOfEach = Effect.fnUntraced(function* (
     const code = yield* codeIn(session, m);
     if (!session.current()) return;
     const alias = aliasMailboxFor(aliases, m);
-    platform().notify({
+    yield* (yield* Notifications).notify({
       category: "mail",
       title: `Mail · ${alias ? aliasMailboxName(alias) : accountLabel(account)}`,
       subtitle: m.fromName || m.fromEmail,
@@ -127,7 +130,13 @@ export const notifyNewMail = Effect.fnUntraced(function* (
       if (notificationsMode === "off" || !session.current()) return;
       const account = yield* getAccount(session.accountId);
       if (!account || !session.current()) return;
-      const fresh = worthNotifying(account, added, prevLastSyncAt ?? 0, notificationsMode);
+      const fresh = worthNotifying(
+        account,
+        added,
+        prevLastSyncAt ?? 0,
+        notificationsMode,
+        yield* Clock.currentTimeMillis,
+      );
       if (fresh.length === 0) return;
       const off = turnedOffMailboxes();
       const addresses = (yield* listAccounts()).map((a) => a.email);
@@ -135,7 +144,7 @@ export const notifyNewMail = Effect.fnUntraced(function* (
         (alias) => !off.has(alias.address.toLowerCase()),
       );
       if (!session.current()) return;
-      if (fresh.length > MAX_INDIVIDUAL_NOTIFICATIONS) notifyOfAll(account, fresh);
+      if (fresh.length > MAX_INDIVIDUAL_NOTIFICATIONS) yield* notifyOfAll(account, fresh);
       else yield* notifyOfEach(session, account, fresh, aliases);
     }),
   );
@@ -146,17 +155,17 @@ export const notifyNewMail = Effect.fnUntraced(function* (
 export const updateDockBadge = () =>
   Effect.gen(function* () {
     const unread = mailAvailable() ? yield* mailStore.countInboxUnreadAll(turnedOffMailboxes()) : 0;
-    platform().setUnreadCount(unread);
+    yield* (yield* Notifications).setUnreadCount(unread);
   }).pipe(
     undisturbed,
     Effect.catchCause((cause) =>
       Effect.sync(() => logger.failure("notifier", "badge update failed", Cause.squash(cause))),
     ),
   );
-const badge = backendCache((): { refresh?: () => void } => ({}));
+const badge = backendState((): { refresh?: () => void } => ({}));
 export const openBadge = Effect.gen(function* () {
   const run = yield* FiberSet.makeRuntime();
-  const state = badge();
+  const state = yield* badge;
   state.refresh = () => run(updateDockBadge());
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
@@ -164,4 +173,4 @@ export const openBadge = Effect.gen(function* () {
     }),
   );
 });
-export const requestBadgeUpdate = () => badge().refresh?.();
+export const requestBadgeUpdate = () => badge.current().refresh?.();

@@ -10,7 +10,7 @@ import { manifest as mailManifest } from "@otter/extension-mail/manifest";
 import { manifest as calendarManifest } from "@otter/extension-calendar/manifest";
 import { selectedSubject } from "@otter/extension-mail/core/sharing";
 import { createCatalog } from "@otter/runtime/catalog/operations";
-import { attempt } from "@otter/runtime/effects";
+import { DeviceInfo, PrivateCatalog } from "@otter/runtime/services";
 import { agentDelivered } from "@otter/extension-agents/core/sessions";
 import { openAgents } from "@otter/extension-agents/core/start";
 import { openCalendar } from "@otter/extension-calendar/core/start";
@@ -20,18 +20,16 @@ import { openPreferences } from "@otter/runtime/preferences/start";
 import { followErrorReportsConfig } from "@otter/runtime/support/error-reports";
 import { reports, support } from "./support/operations.ts";
 import { activateExtensions, watchExtension, type CoreExtension } from "@otter/runtime/extensions";
-import { Host, hostLayer } from "@otter/runtime/host";
+import type { HostLayer } from "@otter/runtime/host";
 import {
   operationRegistry,
   type OperationTable,
   type OperationRegistry,
 } from "@otter/runtime/operations";
-import type { CoreModule } from "@otter/runtime/modules";
-import type { Platform } from "@otter/runtime/platform";
+
 import { drainWrites } from "@otter/runtime/writes";
 
 export type CoreOptions = AccountImport & {
-  modules?: readonly CoreModule[];
   operations?: OperationTable;
 };
 
@@ -43,7 +41,7 @@ function backendLayer(extensions: readonly CoreExtension[], options: CoreOptions
   return Layer.effect(
     Backend,
     Effect.gen(function* () {
-      const host = yield* Host;
+      const host = yield* DeviceInfo;
       const identity = yield* Identity;
       const mail = yield* Mail;
       const calendar = yield* openCalendar;
@@ -61,9 +59,7 @@ function backendLayer(extensions: readonly CoreExtension[], options: CoreOptions
       registry.bind("otter", identity.operations);
       registry.bind("connections", identity.connections);
       if (host.kind !== "mobile") {
-        const privateCatalog = host.privateCatalog
-          ? yield* attempt(host.privateCatalog).pipe(Effect.catch(() => Effect.succeed(null)))
-          : undefined;
+        const privateCatalog = yield* yield* PrivateCatalog;
         const catalog = yield* createCatalog({
           platform: host.kind === "web" ? "web" : (host.desktopPlatform ?? "mac"),
           developerMode: host.releaseTrack === "dev",
@@ -104,14 +100,18 @@ function backendLayer(extensions: readonly CoreExtension[], options: CoreOptions
   );
 }
 
-export type Core = {
+export type Core = Pick<
+  ManagedRuntime.ManagedRuntime<never, Error>,
+  "runPromise" | "runFork" | "runSync"
+> & {
+  bindCallback<Args extends unknown[], A>(callback: (...args: Args) => A): (...args: Args) => A;
   rpc: Port;
   channels(): string[];
   shutdown(): Promise<void>;
 };
 
 export function openBackend(
-  platform: Platform,
+  host: HostLayer,
   extensions: readonly CoreExtension[] = [],
   options: CoreOptions = {},
 ) {
@@ -119,7 +119,7 @@ export function openBackend(
   const services = Layer.provideMerge(mailLayer, identityLayer(options));
   const layer = backendLayer(extensions, options).pipe(
     Layer.provide(services),
-    Layer.provide(hostLayer(platform, options.modules)),
+    Layer.provideMerge(host),
   );
   const runtime = ManagedRuntime.make(layer);
   return Effect.runPromise(
@@ -129,10 +129,17 @@ export function openBackend(
         let closed = false;
         const core: Core = {
           rpc,
+          runSync: runtime.runSync,
+          runPromise: runtime.runPromise,
+          runFork: runtime.runFork,
+          bindCallback:
+            (callback) =>
+            (...args) =>
+              runtime.runSync(Effect.sync(() => callback(...args))),
           channels: () => (closed ? [] : registry.channels()),
           shutdown: () => {
             closed = true;
-            return Effect.runPromise(runtime.disposeEffect);
+            return runtime.dispose();
           },
         };
         return { core, registry, scope, runtime };

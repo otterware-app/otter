@@ -17,7 +17,8 @@ import {
   openMailSync,
   syncAccount,
 } from "@otter/extension-mail/core/sync/mail-sync";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 
 const accountId = "me@example.test";
 const detail: MessageDetail = {
@@ -73,7 +74,7 @@ beforeEach(() => {
   files.read.mockReset().mockResolvedValue(null);
   files.write.mockReset();
   provider.fetchAttachment.mockReset();
-  setPlatform({
+  setTestHost({
     files,
     database: () => database,
     log: vi.fn(),
@@ -169,10 +170,10 @@ it("lets a reconnected mailbox sync immediately and ignores a late failure of it
     ctx.update({ synced: 99 });
     throw new Error("old connection failed");
   });
-  syncAccount(accountId, { force: true });
+  await Effect.runPromise(syncAccount(accountId, { force: true }));
   await started.promise;
   await Effect.runPromise(forgetAccount(accountId));
-  syncAccount(accountId, { force: true });
+  await Effect.runPromise(syncAccount(accountId, { force: true }));
   await Effect.runPromise(Effect.yieldNow);
   const calls = provider.sync.mock.calls.length;
   release.resolve();
@@ -194,12 +195,12 @@ it("a late not-found from the offline download cannot delete a replacement's mes
     await release.promise;
     throw new ProviderNotFound({ message: "gone" });
   });
-  syncAccount(accountId, { force: true });
+  await Effect.runPromise(syncAccount(accountId, { force: true }));
   await started.promise;
   await Effect.runPromise(forgetAccount(accountId));
   await Effect.runPromise(store.removeAccountData(accountId));
   await Effect.runPromise(store.upsertMessageDetail(accountId, fresh));
-  syncAccount(accountId, { force: true });
+  await Effect.runPromise(syncAccount(accountId, { force: true }));
   release.resolve();
   await Effect.runPromise(Effect.yieldNow);
   expect((await Effect.runPromise(store.getMessageDetail(accountId, detail.id)))?.bodyText).toBe(

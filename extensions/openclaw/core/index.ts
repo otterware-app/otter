@@ -2,13 +2,15 @@ import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import {
   background,
+  supervised,
   evaluate,
   extensionAgent,
   gatewayConnectionProvider,
   logger,
-  platform,
+  Device,
   providersState,
   type AgentId,
   type CoreExtension,
@@ -29,9 +31,9 @@ function agentOf(params: unknown): AgentId {
 }
 
 /** A secure page (and its worker) can't open a plain `ws://` socket, except to this machine. */
-function reachable(url: string): string {
+function reachable(url: string, web: boolean): string {
   if (
-    platform().kind === "web" &&
+    web &&
     /^ws:\/\//i.test(url) &&
     !/^ws:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/i.test(url)
   )
@@ -41,23 +43,27 @@ function reachable(url: string): string {
   return url;
 }
 
-function credentials(input: Parameters<OpenClawCalls["agent:connectOpenClaw"]>[0]) {
+function credentials(
+  input: Parameters<OpenClawCalls["agent:connectOpenClaw"]>[0],
+  web: boolean,
+  now: number,
+) {
   let url: string;
   if ("code" in input) {
     const code = parseOpenClawSetupCode(str(input.code));
     if (!code)
       throw new Error("That isn't a setup code. Copy what openclaw qr --setup-code-only prints.");
-    if (code.expiresAtMs && code.expiresAtMs < Date.now())
+    if (code.expiresAtMs && code.expiresAtMs < now)
       throw new Error(
         "That setup code has expired. Make a new one with openclaw qr --setup-code-only.",
       );
-    url = reachable(normalizeOpenClawUrl(code.url));
+    url = reachable(normalizeOpenClawUrl(code.url), web);
     return { url, token: null, bootstrapToken: code.bootstrapToken };
   }
   url = str(input.url);
   const token = str(input.token);
   if (!url || !token) throw new Error("Paste a setup code, or the gateway address and token.");
-  return { url: reachable(normalizeOpenClawUrl(url)), token, bootstrapToken: null };
+  return { url: reachable(normalizeOpenClawUrl(url), web), token, bootstrapToken: null };
 }
 
 const agent = Effect.fn("OpenClaw.agent")(function* (params: unknown) {
@@ -69,7 +75,11 @@ const operations = {
   "agent:connectOpenClaw": (params) =>
     Effect.gen(function* () {
       const connection = yield* agent(params);
-      const { url, token, bootstrapToken } = yield* evaluate(() => credentials(params));
+      const { kind } = yield* Device;
+      const now = yield* Clock.currentTimeMillis;
+      const { url, token, bootstrapToken } = yield* evaluate(() =>
+        credentials(params, kind === "web", now),
+      );
       yield* connection.save(
         { url },
         { "device-token": null, "bootstrap-token": bootstrapToken, token },
@@ -85,9 +95,7 @@ const operations = {
     Effect.gen(function* () {
       const { provider, settings, run, refresh } = yield* agent(params);
       yield* run(() =>
-        provider.allowFullAccess(settings, () => {
-          Effect.runFork(refresh());
-        }),
+        provider.allowFullAccess(settings, supervised("OpenClaw.refresh", Effect.suspend(refresh))),
       );
       return yield* run(() => providersState());
     }),

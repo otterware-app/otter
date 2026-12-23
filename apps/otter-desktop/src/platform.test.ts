@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -32,7 +34,7 @@ beforeEach(async () => {
   vi.stubEnv("OTTER_APP_INFO", appInfoEnv({ ...app, errorReports: false }).OTTER_APP_INFO);
   vi.resetModules();
   ({ UserError } = await import("@otter/core"));
-  ({ secrets } = (await import("./platform.ts")).desktopPlatform());
+  ({ secrets } = await Effect.runPromise((await import("./platform.ts")).desktopPlatform()));
 });
 
 afterEach(async () => {
@@ -77,4 +79,17 @@ it("refuses to write over secrets it couldn't open, and reads them once it can",
   await fs.rename(aside, file);
   requestMain.mockResolvedValueOnce("kept");
   expect(await secrets.get("todoist-token")).toBe("kept");
+});
+
+it("takes the relay address from this backend's configuration", async () => {
+  const { desktopPlatform } = await import("./platform.ts");
+  const build = (url: string) =>
+    Effect.runPromise(
+      desktopPlatform().pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ OTTER_RELAY_URL: url }))),
+      ),
+    );
+  const [local, production] = await Promise.all([build("  http://localhost:8787  "), build(" ")]);
+  expect(local.relayUrl).toBe("http://localhost:8787");
+  expect(production.relayUrl).toBe("https://relay.otterware.app");
 });

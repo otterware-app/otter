@@ -135,7 +135,7 @@ describe("connection ownership", () => {
         services: ["mail"],
       }),
     ).rejects.toThrow("available on this device");
-    platform.microsoft!.available = async () => false;
+    platform.microsoft!.available = () => Effect.succeed(false);
     expect(await options()).toMatchObject([
       { id: "google", resources: ["calendar"] },
       { id: "microsoft", actions: ["disconnect"] },
@@ -300,11 +300,12 @@ describe("connection ownership", () => {
       [personal],
       [{ id: "board", title: "Board", resources: [], list: () => Effect.succeed([]) }],
     );
-    platform.microsoft!.available = async () => {
-      started.resolve();
-      await finish.promise;
-      return true;
-    };
+    platform.microsoft!.available = () =>
+      Effect.promise(async () => {
+        started.resolve();
+        await finish.promise;
+        return true;
+      });
     const pending = backend.invoke("connections:providers");
     await started.promise;
     await backend.invoke("preferences:setUi", {

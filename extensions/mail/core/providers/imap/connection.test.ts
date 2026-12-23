@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { resetImapConnection } from "./index.ts";
 import { foldersOf } from "./folders.ts";
 import { ImapError, type ScopedImapClient as ImapClient } from "../../protocols/imap/client.ts";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
 import { closeImap, closeImapConnections, suspendImap, useImapClient } from "./connection.ts";
 
 const clients: { isOpen: boolean; close: () => void }[] = [];
@@ -80,7 +81,7 @@ beforeEach(() => {
   unsubscribe.mockClear();
   clients.length = 0;
   nextConnect = null;
-  setPlatform({
+  setTestHost({
     onResume: (listener: () => void) => {
       resume = listener;
       return unsubscribe;
@@ -125,7 +126,7 @@ describe("an IMAP account's command connection", () => {
     const waiting = runCommand(ME, read, undefined, "sync");
     const rejected = expect(waiting).rejects.toThrow();
     await Effect.runPromise(stopMailActivity(ME));
-    suspendImap(ME);
+    await Effect.runPromise(suspendImap(ME));
     await rejected;
     expect(clients[0]!.isOpen).toBe(true);
     release.resolve();
@@ -143,7 +144,7 @@ describe("an IMAP account's command connection", () => {
       return "committed";
     });
     await started.promise;
-    suspendImap(ME);
+    await Effect.runPromise(suspendImap(ME));
     expect(clients[0]!.isOpen).toBe(true);
     release.resolve();
     await expect(writing).resolves.toBe("committed");
@@ -151,7 +152,7 @@ describe("an IMAP account's command connection", () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
     await runCommand(ME, async () => {});
     expect(clients[1]!.isOpen).toBe(true);
-    suspendImap(ME);
+    await Effect.runPromise(suspendImap(ME));
     expect(clients[1]!.isOpen).toBe(false);
     expect(unsubscribe).toHaveBeenCalledTimes(2);
   });
@@ -202,7 +203,7 @@ describe("an IMAP account's command connection", () => {
     });
     await started.promise;
     const clearing = Effect.runPromise(resetImapConnection(ME));
-    setPlatform({} as Platform);
+    setTestHost({} as Platform);
     const list = vi.fn(() => Effect.succeed([]));
     const client = { list, has: () => false } as unknown as ImapClient;
     const current = await Effect.runPromise(foldersOf(ME, client));

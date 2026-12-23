@@ -49,23 +49,23 @@ export const notificationOperations = Effect.gen(function* () {
       signal(() => {
         const window = windowId(p?.window);
         const session = p.session === null ? null : sessionId(p.session);
-        realtime().setWatching(window, session);
+        realtime.current().setWatching(window, session);
       }),
     presence: (p) =>
       signal(() => {
         const window = windowId(p?.window);
         if (typeof p.active !== "boolean") throw new Error("Invalid window presence.");
-        realtime().setWindowPresence(window, p.active);
+        realtime.current().setWindowPresence(window, p.active);
       }),
     noteSent: (p) =>
       signal(() => {
         const session = sessionId(p?.session);
-        realtime().noteAgentSent(session);
+        realtime.current().noteAgentSent(session);
       }),
     noteResolved: (p) =>
       signal(() => {
         const session = sessionId(p?.session);
-        realtime().noteAgentResolved(session, text(p?.id) || undefined);
+        realtime.current().noteAgentResolved(session, text(p?.id) || undefined);
       }),
   } satisfies AgentHandlers;
 });

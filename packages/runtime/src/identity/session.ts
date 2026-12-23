@@ -1,3 +1,4 @@
+import { Device } from "../services.ts";
 import * as Effect from "effect/Effect";
 import * as FiberHandle from "effect/FiberHandle";
 import * as FiberSet from "effect/FiberSet";
@@ -11,7 +12,6 @@ import { followPreferences } from "../preferences/preferences.ts";
 import { periodic, subscribe, supervised } from "../background.ts";
 import { broadcast } from "../events.ts";
 import { runs } from "../modules.ts";
-import { platform } from "../platform.ts";
 import { CHATS_CHANGED, accountDataId, onArrived, syncAccountData } from "./account-sync.ts";
 import { followMailboxes, forgetLinked, linkMailboxes } from "../connections/linked-accounts.ts";
 import {
@@ -31,7 +31,7 @@ export function otterState(): OtterAccountState {
   const { flags, entitlements } = getOtterAccountFlags();
   return {
     user: user && { id: user.id, email: user.email, name: user.name, picture: user.picture },
-    realtime: realtime().state,
+    realtime: realtime.current().state,
     accountDataId: accountDataId(),
     ...(user && { flags, entitlements: [...entitlements] }),
   };
@@ -95,8 +95,8 @@ const signedIn = (agentDelivered: AgentDelivery) =>
         ),
       );
       const syncData = supervised("Identity.sync", syncAccountData());
-      if (platform().kind === "mobile") run(syncData);
-      realtime().start({
+      if ((yield* Device).kind === "mobile") run(syncData);
+      (yield* realtime).start({
         onConnected: () => {
           requestRefresh();
           run(syncData);
@@ -116,7 +116,7 @@ const signedIn = (agentDelivered: AgentDelivery) =>
         onRefused: () => run(refreshOtterAccount().pipe(Effect.ignore)),
       });
       const update = Effect.sync(() => {
-        if (realtime().state === "live") requestRefresh();
+        if (realtime.current().state === "live") requestRefresh();
       });
       yield* periodic("Identity.check", REFRESH_EVERY_MS, update).pipe(
         Effect.delay(REFRESH_EVERY_MS),
@@ -125,7 +125,7 @@ const signedIn = (agentDelivered: AgentDelivery) =>
   );
 
 function stop() {
-  realtime().stop();
+  realtime.current().stop();
   for (const resource of activeResources()) resource.onRelayOffline?.();
 }
 

@@ -25,11 +25,11 @@ const editing = Effect.fnUntraced(function* <A, E>(
   state.revision++;
   return yield* work.pipe(
     Effect.ensuring(
-      Effect.sync(() => {
+      Effect.gen(function* () {
         state.editing--;
         state.revision++;
         changed(session);
-        syncAccountSoon(session);
+        yield* syncAccountSoon(session);
       }),
     ),
   );
@@ -56,7 +56,7 @@ export const changeEvent = Effect.fnUntraced(function* <A extends CalendarEvent 
     if (!calendarId) {
       return yield* calendarValue(write).pipe(
         Effect.flatten,
-        Effect.ensuring(Effect.sync(() => syncAccountSoon(session))),
+        Effect.ensuring(syncAccountSoon(session)),
       );
     }
     return yield* editing(
@@ -120,7 +120,7 @@ export function createEvent(
         return event;
       }),
     );
-    if (made.seriesId === made.id) syncAccountSoon(session, 0);
+    if (made.seriesId === made.id) yield* syncAccountSoon(session, 0);
     return made;
   }).pipe(Effect.uninterruptible);
 }

@@ -2,7 +2,8 @@ import { mailProvider } from "./mail-provider.ts";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { closeMailbox } from "@otter/runtime/connections/session";
 import {
   getAttachmentBytes,
@@ -24,7 +25,7 @@ const write = vi.fn(async (path: string, value: Uint8Array) => {
   contents.set(path, value);
 });
 const host = () =>
-  setPlatform({
+  setTestHost({
     database: () => database,
     files: {
       read: async (path: string) => contents.get(path) ?? null,

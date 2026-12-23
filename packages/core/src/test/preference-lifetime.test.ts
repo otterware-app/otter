@@ -14,7 +14,8 @@ import {
 import { onSettingsChanged } from "@otter/runtime/preferences/settings-store";
 import { openPreferences } from "@otter/runtime/preferences/start";
 import { bindAccountEvents } from "@otter/runtime/account-copy";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { gate } from "@otter/runtime/testing";
 
 const account = vi.hoisted(() => ({
@@ -43,7 +44,9 @@ vi.mock("@otter/runtime/identity/account-sync", () => ({
     ),
 }));
 vi.mock("@otter/runtime/modules", () => ({ runs: () => false, followUiPreferences: vi.fn() }));
-vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({ followMailboxArrangement: vi.fn() }));
+vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
+  followMailboxArrangement: vi.fn(() => Effect.void),
+}));
 
 function fixture() {
   const files = new Map<string, string>();
@@ -56,7 +59,7 @@ function fixture() {
   const write = vi.fn(async (file: string, data: Uint8Array | string) => {
     files.set(file, content(data));
   });
-  setPlatform({
+  setTestHost({
     relaySession: "cookie",
     files: { read, write, remove: async (file: string) => void files.delete(file) },
     broadcast,

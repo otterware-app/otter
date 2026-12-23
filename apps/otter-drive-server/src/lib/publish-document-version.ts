@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import type { CreateUploadInput } from "@otter/contracts/drive";
 import { publishVersion } from "@otter/shared/drive-upload";
+import { attempt } from "@otter/shared/effects";
 import { api } from "./api";
 
 export async function prepareBlob(
@@ -22,19 +23,23 @@ export function publishBlobs(
   onStatus?: (status: string) => void,
 ) {
   return publishVersion(reference, version, {
-    post: (path, body, signal) =>
-      api(path, { method: "POST", folderId, signal, body: JSON.stringify(body) }),
+    post: (path, body) =>
+      attempt((signal) =>
+        api(path, { method: "POST", folderId, signal, body: JSON.stringify(body) }),
+      ),
     transfer: (file, index) => {
       onStatus?.(`Uploading ${index + 1}/${version.files.length}: ${file.path}`);
       return {
-        put: ({ url, start, end, signal }) =>
-          api(url, {
-            method: "PUT",
-            folderId,
-            signal,
-            headers: { "content-type": file.contentType, "x-content-sha256": file.sha256 },
-            body: file.blob.slice(start, end),
-          }),
+        put: ({ url, start, end }) =>
+          attempt((signal) =>
+            api(url, {
+              method: "PUT",
+              folderId,
+              signal,
+              headers: { "content-type": file.contentType, "x-content-sha256": file.sha256 },
+              body: file.blob.slice(start, end),
+            }),
+          ),
       };
     },
     publishing: () => onStatus?.("Publishing…"),

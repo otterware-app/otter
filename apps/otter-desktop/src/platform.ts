@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Config from "effect/Config";
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
@@ -9,7 +10,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { type Platform, type SqlDatabase } from "@otter/core";
+import { bindCallback, type Platform, type SqlDatabase } from "@otter/core";
 import { releaseChannel } from "@otter/shared/release-channel";
 
 import { appInfo } from "./backend-protocol.ts";
@@ -111,7 +112,11 @@ export function setDesktopPresence(active: boolean): void {
   for (const listener of presenceListeners) listener(active);
 }
 
-export function desktopPlatform(): Platform {
+export const desktopPlatform = Effect.fn("desktopPlatform")(function* (): Effect.fn.Return<
+  Platform,
+  Config.ConfigError
+> {
+  const relay = yield* Config.String("OTTER_RELAY_URL").pipe(Config.withDefault(""));
   let database: SqlDatabase | null = null;
   return {
     kind: "desktop",
@@ -189,7 +194,7 @@ export function desktopPlatform(): Platform {
     google: googleAuth,
     microsoft: microsoftAuth,
     todoistSignIn,
-    relayUrl: process.env.OTTER_RELAY_URL?.trim() || "https://relay.otterware.app",
+    relayUrl: relay.trim() || "https://relay.otterware.app",
     relaySession: "bearer",
     deviceName: backendOS.deviceName(),
 
@@ -199,16 +204,18 @@ export function desktopPlatform(): Platform {
     setUnreadCount: (count) => tellMain({ kind: "unread", count }),
     showUpcoming: (events) => tellMain({ kind: "upcoming", events }),
     onResume(listener) {
-      resumeListeners.add(listener);
-      return () => resumeListeners.delete(listener);
+      const resume = bindCallback(listener);
+      resumeListeners.add(resume);
+      return () => resumeListeners.delete(resume);
     },
     onPresence(listener) {
-      presenceListeners.add(listener);
-      listener(currentPresence);
-      return () => presenceListeners.delete(listener);
+      const report = bindCallback(listener);
+      presenceListeners.add(report);
+      report(currentPresence);
+      return () => presenceListeners.delete(report);
     },
 
     offlineDownloads: true,
     translator: backendOS.translator,
   };
-}
+});

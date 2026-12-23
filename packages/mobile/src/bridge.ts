@@ -7,6 +7,7 @@
 
 import type { Port } from "@otter/contracts/rpc/transport";
 import type { BridgeFeatures, DesktopBridge, ThemeSource, UpdateState } from "@otter/contracts";
+import type { bindCallback } from "@otter/runtime/scope";
 import { writesUnderway } from "@otter/runtime/writes";
 import { getLocales } from "expo-localization";
 import { AccessibilityInfo, Appearance, Linking } from "react-native";
@@ -16,8 +17,6 @@ import { holdUpdateRestart } from "./updates.ts";
 type Listener = (params: unknown) => void;
 
 const listeners = new Map<string, Set<Listener>>();
-/** Calls core has yet to answer, including slow uploads and writes. */
-let calls = 0;
 
 /** What core broadcasts (the Platform's `broadcast`), to the screens listening. */
 export function emit(channel: string, params?: unknown): void {
@@ -47,11 +46,17 @@ const FEATURES: BridgeFeatures = {
 
 const THEME_SOURCE_KEY = "otter:theme-source";
 
-export function installBridge(options: {
+export type MobileBackend = {
   rpc: Port;
+  bindCallback: typeof bindCallback;
+};
+
+export function installBridge(options: {
+  core: MobileBackend;
   appVersion: string;
   storage: { get(key: string): string | null; set(key: string, value: string): void };
 }): void {
+  let calls = 0;
   const themeSource = (): ThemeSource => {
     const stored = options.storage.get(THEME_SOURCE_KEY);
     return stored === "light" || stored === "dark" ? stored : "system";
@@ -76,7 +81,7 @@ export function installBridge(options: {
     features: FEATURES,
     rpc(message, respond) {
       if (message._tag === "Request") calls++;
-      options.rpc(structuredClone(message), (response) => {
+      options.core.rpc(structuredClone(message), (response) => {
         if (response._tag === "Exit") calls--;
         respond(structuredClone(response));
       });
@@ -116,5 +121,5 @@ export function installBridge(options: {
   };
   (globalThis as { desktopBridge?: DesktopBridge }).desktopBridge = bridge;
   // Restarting into an update would drop what core is still doing for them.
-  holdUpdateRestart(() => calls > 0 || writesUnderway());
+  holdUpdateRestart(options.core.bindCallback(() => calls > 0 || writesUnderway()));
 }

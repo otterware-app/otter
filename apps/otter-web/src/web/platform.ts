@@ -133,8 +133,8 @@ export async function webPlatform(page: Page): Promise<Platform> {
     secrets: webSecrets(files),
     ...interactions(page),
     interactions: (origin) => interactions(page, origin),
-    google: webGoogleAuth({ relayUrl: RELAY_URL, page, files }),
-    microsoft: webMicrosoftAuth({ relayUrl: RELAY_URL, page, files }),
+    google: webGoogleAuth({ relayUrl: RELAY_URL, page }),
+    microsoft: webMicrosoftAuth({ relayUrl: RELAY_URL, page }),
     relayUrl: RELAY_URL,
     relaySession: "cookie",
 
@@ -150,7 +150,7 @@ export async function webPlatform(page: Page): Promise<Platform> {
   const { withFakeServices } = await import("@otter/core/fake");
   const { installFakeAccounting } = await import("@otter/extension-otter-accounting/fake");
   const fake = await withFakeServices(platform);
-  installFakeAccounting(fake);
+  fake.request = installFakeAccounting(fake, fake.request);
   return fake;
 }
 

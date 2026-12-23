@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const log = vi.hoisted(() => vi.fn());
-vi.mock("./platform.ts", () => ({ platform: () => ({ log }) }));
+import { setTestHost } from "./test-host.ts";
+setTestHost({ log });
 
 import { logger, UserError } from "./logger.ts";
 import { MailProtocolError } from "./connections/protocol-errors.ts";

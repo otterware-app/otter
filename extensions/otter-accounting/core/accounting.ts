@@ -1,6 +1,15 @@
+import * as Clock from "effect/Clock";
 import * as Option from "effect/Option";
 import { readableItems } from "@otter/shared/schema";
-import type { Scope } from "effect/Scope";
+import {
+  FetchHttpClient,
+  HttpBody,
+  HttpClient,
+  HttpClientRequest,
+  type HttpClientResponse,
+  type HttpClientError,
+  type HttpMethod,
+} from "effect/http";
 import { recordKey } from "@otter/contracts/formats";
 import {
   OperationFailed,
@@ -13,17 +22,17 @@ import * as api from "@otter/contracts/accounting";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import {
+  httpClient,
   providerRefusal,
   providerFailure,
   retryAt,
   type ProviderFailure,
-  attempt,
   evaluate,
-  backendCache,
+  backendState,
   broadcast,
   selectMailFile,
   getOtterUser,
-  platform,
+  interactionsFor,
   relayRequest,
   serviceSession,
   utf8Encode,
@@ -37,7 +46,6 @@ import {
   type Proof,
   type ApiSuccess,
 } from "@otter/contracts/accounting";
-import type { AccountingSessionResponse } from "@otter/contracts/relay";
 
 import * as local from "./local.ts";
 
@@ -56,87 +64,89 @@ const changed = <T>(data: S.Decoder<T>) => S.Struct({ data, batch: S.NullOr(S.St
 
 const refusal = S.Struct({ error: S.Struct({ message: S.String }) });
 const readRefusal = S.decodeUnknownOption(refusal);
-const refused = (status: number, body?: unknown, retry: string | null = null) =>
+const refused = (status: number, body?: unknown, deadline: number | null = null) =>
   providerRefusal(
     status,
     status === 401
       ? "Otter Accounting didn't accept your Otter account. Try again."
       : (Option.getOrUndefined(readRefusal(body))?.error.message ??
           `Otter Accounting answered ${status}.`),
-    retryAt(retry),
+    deadline,
   );
 const signedOut = () => Effect.fail(new ProviderSignedOut({ message: SIGN_IN }));
 
-const state = backendCache(() => ({
+const state = backendState(() => ({
   online: undefined as (() => void) | undefined,
   flushPermit: Semaphore.makeUnsafe(1),
   credentials: serviceSession({
     key: SECRET,
     signInMessage: SIGN_IN,
     user: getOtterUser,
-    exchange: () => relayRequest<AccountingSessionResponse>("POST", "/v1/accounting/session"),
+    exchange: () => relayRequest("POST", "/v1/accounting/session"),
   }),
 }));
 
 export const accountChanged = Effect.fnUntraced(function* () {
-  const host = state();
-  if (!(yield* host.credentials.clearIfChanged) || host !== state()) return;
+  const host = yield* state;
+  if (!(yield* host.credentials.clearIfChanged) || host !== (yield* state)) return;
   broadcast("otterAccounting:account", null);
   yield* local.forgetLists();
 });
 
-/** `type`: what a body that isn't JSON is (a proof's file). */
+const accountingClient = Effect.map(httpClient, (client) =>
+  client.pipe(
+    HttpClient.mapRequest(HttpClientRequest.prependUrl(DEFAULT_API_URL)),
+    HttpClient.mapRequest(HttpClientRequest.acceptJson),
+    HttpClient.transformResponse(
+      Effect.provideService(FetchHttpClient.RequestInit, {
+        credentials: "omit",
+        redirect: "error",
+      }),
+    ),
+    HttpClient.withScope,
+  ),
+);
+
 const call = Effect.fnUntraced(function* <T>(
-  path: string,
-  init: RequestInit & { type?: string },
-  decode: (response: Response) => Effect.Effect<T, Error>,
+  request: HttpClientRequest.HttpClientRequest,
+  decode: (
+    response: HttpClientResponse.HttpClientResponse,
+  ) => Effect.Effect<T, OperationFailed | HttpClientError.HttpClientError>,
   renewed?: { user: string; token: string },
 ): Effect.fn.Return<T, ProviderFailure | OperationFailed> {
-  const host = state();
+  const host = yield* state;
   const user = getOtterUser()?.id;
   const auth = renewed ?? (yield* host.credentials.get().pipe(Effect.mapError(providerFailure)));
-  const current = () => host === state() && auth.user === user && getOtterUser()?.id === user;
+  const current = () =>
+    host === state.current() && auth.user === user && getOtterUser()?.id === user;
   if (!current()) return yield* signedOut();
-  let received: Response | undefined;
-  const exchange: Effect.Effect<T, OperationFailed | ProviderFailure, Scope> = Effect.gen(
-    function* () {
-      const signal = yield* Effect.abortSignal;
-      const response = yield* attempt(() =>
-        fetch(`${DEFAULT_API_URL}${path}`, {
-          ...init,
-          headers: {
-            accept: "application/json",
-            authorization: `Bearer ${auth.token}`,
-            ...(init.body ? { "content-type": init.type ?? "application/json" } : {}),
-          },
-          credentials: "omit",
-          redirect: "error",
-          signal,
-        }),
-      ).pipe(
+  let received: number | undefined;
+  const exchange = Effect.gen(function* () {
+    const client = yield* accountingClient;
+    const response = yield* client
+      .execute(HttpClientRequest.bearerToken(request, auth.token))
+      .pipe(
         Effect.mapError(() =>
           current() ? offline() : new ProviderSignedOut({ message: SIGN_IN }),
         ),
       );
-      received = response;
-      if (!current() || (response.status === 401 && !renewed)) {
-        if (response.body) yield* attempt(() => response.body!.cancel());
-        if (!current()) return yield* signedOut();
-        return yield* Effect.fail(refused(response.status));
-      }
-      if (!response.ok) {
-        const body = yield* attempt(() => response.json()).pipe(Effect.orElseSucceed(() => null));
-        if (!current()) return yield* signedOut();
-        return yield* Effect.fail(
-          refused(response.status, body, response.headers.get("retry-after")),
-        );
-      }
-      const value = yield* decode(response);
+    received = response.status;
+    if (!current()) return yield* signedOut();
+    if (response.status === 401 && !renewed) return yield* refused(response.status);
+    if (response.status < 200 || response.status >= 300) {
+      const body = yield* response.json.pipe(Effect.orElseSucceed(() => null));
       if (!current()) return yield* signedOut();
-      if (!init.method) host.online?.();
-      return value;
-    },
-  ).pipe(Effect.mapError(providerFailure));
+      return yield* refused(
+        response.status,
+        body,
+        retryAt(response.headers["retry-after"] ?? null, yield* Clock.currentTimeMillis),
+      );
+    }
+    const value = yield* decode(response);
+    if (!current()) return yield* signedOut();
+    if (request.method === "GET") host.online?.();
+    return value;
+  }).pipe(Effect.mapError(providerFailure));
   const result = yield* exchange.pipe(
     Effect.map((value) => ({ renew: false as const, value })),
     Effect.catchTag("ProviderSignedOut", (failure) =>
@@ -151,9 +161,9 @@ const call = Effect.fnUntraced(function* <T>(
         if (!current()) return signedOut();
         if (!received) return Effect.fail(offline());
         return Effect.fail(
-          received.ok
+          received >= 200 && received < 300
             ? new ProviderTimedOut({ message: "The operation was aborted due to timeout" })
-            : refused(received.status),
+            : refused(received),
         );
       },
     }),
@@ -161,10 +171,15 @@ const call = Effect.fnUntraced(function* <T>(
   if (!result.renew) return result.value;
   const fresh = yield* host.credentials.get(auth.token).pipe(Effect.mapError(providerFailure));
   if (!current() || fresh.user !== auth.user) return yield* signedOut();
-  return yield* call(path, init, decode, fresh);
+  return yield* call(request, decode, fresh);
 });
 
-const json = (response: Response): Effect.Effect<unknown, Error> => attempt(() => response.json());
+const json = (response: HttpClientResponse.HttpClientResponse) =>
+  response.json.pipe(
+    Effect.mapError(
+      () => new OperationFailed({ message: "Otter Accounting returned an unreadable response." }),
+    ),
+  );
 
 /** What a list is kept under: its own path. A search isn't kept: there's no end of them. */
 const read = Effect.fnUntraced(function* <T>(
@@ -172,7 +187,7 @@ const read = Effect.fnUntraced(function* <T>(
   path: string,
 ) {
   const user = getOtterUser()?.id;
-  const value = yield* call(path, {}, json);
+  const value = yield* call(HttpClientRequest.get(path), json);
   if (user !== getOtterUser()?.id) return yield* signedOut();
   const body = yield* decode(value);
   if (user && !/[?&](q|cursor)=/.test(path)) yield* local.saveList(user, path, value);
@@ -181,14 +196,17 @@ const read = Effect.fnUntraced(function* <T>(
 
 const change = Effect.fnUntraced(function* <T>(
   decode: (value: unknown) => Effect.Effect<T, S.SchemaError>,
-  method: string,
+  method: HttpMethod.HttpMethod,
   path: string,
   body?: unknown,
   fromOutbox = false,
 ): Effect.fn.Return<T, ProviderFailure | OperationFailed> {
-  const host = state();
-  const encoded = JSON.stringify(body);
-  const result = yield* call(path, { method, body: encoded }, json);
+  const host = yield* state;
+  const encoded =
+    body === undefined
+      ? undefined
+      : yield* HttpBody.json(body).pipe(Effect.mapError(providerFailure));
+  const result = yield* call(HttpClientRequest.make(method)(path, { body: encoded }), json);
   const decoded = yield* decode(result).pipe(Effect.mapError(providerFailure));
   if (!fromOutbox) host.online?.();
   return decoded;
@@ -402,23 +420,20 @@ export const addProof = Effect.fnUntraced(function* (
 ) {
   if (file.bytes.length > MAX_PROOF_BYTES)
     return yield* Effect.fail(new Error(`${file.name} is over 25 MB.`));
-  return yield* call(
-    within(
-      workspace,
-      `proofs${search({
-        name: file.name,
-        entry: more.entryId,
-        source: more.source,
-        origin: more.origin && JSON.stringify(more.origin),
-      })}`,
-    ),
-    {
-      method: "POST",
-      body: file.bytes as BodyInit,
-      type: file.type || "application/octet-stream",
-    },
-    json,
-  ).pipe(Effect.flatMap(changedProof), Effect.uninterruptible);
+  const path = within(
+    workspace,
+    `proofs${search({
+      name: file.name,
+      entry: more.entryId,
+      source: more.source,
+      origin: more.origin && JSON.stringify(more.origin),
+    })}`,
+  );
+  const body = HttpBody.uint8Array(file.bytes, file.type || "application/octet-stream");
+  return yield* call(HttpClientRequest.post(path, { body }), json).pipe(
+    Effect.flatMap(changedProof),
+    Effect.uninterruptible,
+  );
 });
 
 const escaped = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -432,10 +447,10 @@ export const proofFromMessage = Effect.fnUntraced(function* (
   from: { accountId: string; messageId: string; attachmentId?: string },
   entryId?: string,
 ) {
-  const host = state();
+  const host = yield* state;
   const user = getOtterUser()?.id;
   const message = yield* Effect.flatten(evaluate(() => selectMailFile(from)));
-  if (!user || user !== getOtterUser()?.id || host !== state())
+  if (!user || user !== getOtterUser()?.id || host !== (yield* state))
     return yield* Effect.fail(new ProviderSignedOut({ message: SIGN_IN }));
   const origin = { accountId: from.accountId, messageId: from.messageId, subject: message.subject };
   if (!message.attachment)
@@ -494,8 +509,8 @@ export const setRecurring = (workspace: string, id: string, off: boolean) =>
   change(changedEmpty, "PATCH", within(workspace, `recurring/${id}`), { off });
 
 export const proofBytes = Effect.fnUntraced(function* (workspace: string, id: string) {
-  return yield* call(within(workspace, `proofs/${id}/content`), {}, (response) =>
-    attempt(() => response.arrayBuffer()).pipe(Effect.map((bytes) => new Uint8Array(bytes))),
+  return yield* call(HttpClientRequest.get(within(workspace, `proofs/${id}/content`)), (response) =>
+    response.arrayBuffer.pipe(Effect.map((bytes) => new Uint8Array(bytes))),
   );
 });
 
@@ -504,10 +519,11 @@ export const openProof = Effect.fnUntraced(function* (
   workspace: string,
   id: string,
   name: string,
-  files: ReturnType<typeof platform>["userFiles"] = platform().userFiles,
+  origin?: number,
 ) {
+  const { userFiles } = yield* interactionsFor(origin);
   const bytes = yield* proofBytes(workspace, id);
-  yield* attempt(() => files.open(name, bytes));
+  yield* userFiles.open(name, bytes);
 });
 
 /** The account's own Enable Banking application: one, for every workspace it owns. */
@@ -565,7 +581,7 @@ export const addEntry = Effect.fnUntraced(function* (workspace: string, input: C
     Effect.catchTag("ProviderOffline", (error) =>
       Effect.gen(function* () {
         if (!user || getOtterUser()?.id !== user) return yield* Effect.fail(error);
-        yield* local.keepWaiting({ user, workspace, input, at: Date.now() });
+        yield* local.keepWaiting({ user, workspace, input, at: yield* Clock.currentTimeMillis });
         if (getOtterUser()?.id !== user)
           return yield* Effect.fail(new ProviderSignedOut({ message: SIGN_IN }));
         return { entry: null, batch: null, waiting: true };
@@ -587,7 +603,7 @@ export const discardWaiting = (key: string) => {
 };
 
 export function onOnline(listener: () => void) {
-  const host = state();
+  const host = state.current();
   host.online = listener;
   return () => {
     if (host.online === listener) host.online = undefined;
@@ -596,7 +612,8 @@ export function onOnline(listener: () => void) {
 
 /** Send in creation order. Keep refusals visible. Stop at the first network failure. */
 export const flush = Effect.suspend(() =>
-  state()
+  state
+    .current()
     .flushPermit.withPermitsIfAvailable(1)(
       Effect.gen(function* () {
         const user = getOtterUser()?.id;
@@ -633,15 +650,18 @@ export const flush = Effect.suspend(() =>
 export const exportFile = Effect.fnUntraced(function* (
   workspace: string,
   query: Record<string, unknown>,
-  files: ReturnType<typeof platform>["userFiles"] = platform().userFiles,
+  origin?: number,
 ) {
-  const file = yield* call(within(workspace, `export${search(query)}`), {}, (response) =>
-    Effect.gen(function* () {
-      const name =
-        /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ??
-        `accounting.${query.format === "json" ? "json" : "csv"}`;
-      return { name, bytes: utf8Encode(yield* attempt(() => response.text())) };
-    }),
+  const { userFiles } = yield* interactionsFor(origin);
+  const file = yield* call(
+    HttpClientRequest.get(within(workspace, `export${search(query)}`)),
+    (response) =>
+      Effect.gen(function* () {
+        const name =
+          /filename="([^"]+)"/.exec(response.headers["content-disposition"] ?? "")?.[1] ??
+          `accounting.${query.format === "json" ? "json" : "csv"}`;
+        return { name, bytes: utf8Encode(yield* response.text) };
+      }),
   );
-  return yield* attempt(() => files.save(file.name, file.bytes));
+  return yield* userFiles.save(file.name, file.bytes);
 });

@@ -6,9 +6,8 @@ import * as FiberSet from "effect/FiberSet";
 import {
   evaluate,
   fromBase64,
-  interactionsFor,
   onOtterAccountChange,
-  platform,
+  Device,
   subscribe,
   supervised,
   type CoreExtension,
@@ -139,7 +138,7 @@ const operations = {
         workspace(p),
         ref(p?.id),
         typeof p?.name === "string" ? p.name.slice(0, 255) : "proof",
-        interactionsFor(origin).userFiles,
+        origin,
       ),
     ),
   "otterAccounting:removeProof": (p) =>
@@ -197,9 +196,7 @@ const operations = {
     validated(() => accounting.addCounterpart(workspace(p), ref(p?.id), ref(p?.accountId))),
   "otterAccounting:undo": (p) => validated(() => accounting.undo(workspace(p), ref(p?.batch))),
   "otterAccounting:exportFile": (p, origin) =>
-    validated(() =>
-      accounting.exportFile(workspace(p), query(p), interactionsFor(origin).userFiles),
-    ),
+    validated(() => accounting.exportFile(workspace(p), query(p), origin)),
 } satisfies ExtensionOperations<AccountingCalls>;
 
 export default {
@@ -219,7 +216,8 @@ export default {
     const run = yield* FiberSet.makeRuntime();
     const flush = () => run(supervised("Accounting.flush", accounting.flush));
     yield* subscribe(() => accounting.onOnline(flush));
-    yield* subscribe(() => platform().onResume(flush));
+    const device = yield* Device;
+    yield* subscribe(() => device.onResume(flush));
     flush();
   }),
 } satisfies CoreExtension;

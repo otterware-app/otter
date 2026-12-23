@@ -9,7 +9,8 @@ import {
   NoCalendarAccess,
   type CalendarProvider as Provider,
 } from "@otter/extension-calendar/core/providers/provider";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { gate, type Promised } from "@otter/runtime/testing";
 import * as store from "@otter/extension-calendar/core/calendar-store";
 import { forgetCalendarAccount } from "@otter/extension-calendar/core/calendar-sync";
@@ -86,7 +87,7 @@ let db: DatabaseSync;
 beforeEach(() => {
   vi.resetAllMocks();
   db = new DatabaseSync(":memory:");
-  setPlatform({ database: () => db, broadcast, log: vi.fn() } as unknown as Platform);
+  setTestHost({ database: () => db, broadcast, log: vi.fn() } as unknown as Platform);
   const stop = openCalendarSync();
   provider.stopWatchingEvents.mockResolvedValue(undefined);
   return async () => {
@@ -250,7 +251,7 @@ it("reopens the calendar schema and statements when a database bridge is reused 
     exec: (sql: string) => db.exec(sql),
     prepare: (sql: string) => db.prepare(sql),
   };
-  const host = () => setPlatform({ database: () => bridge } as unknown as Platform);
+  const host = () => setTestHost({ database: () => bridge } as unknown as Platform);
   const events = () =>
     Effect.runSync(store.eventsIn(accountId, calendarId, 0, Date.parse("2030-01-01")));
   host();

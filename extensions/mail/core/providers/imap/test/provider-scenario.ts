@@ -1,3 +1,4 @@
+import * as Fiber from "effect/Fiber";
 import { mailMessage } from "../../errors.ts";
 import * as S from "effect/Schema";
 import { recordKey } from "@otter/contracts/formats";
@@ -590,7 +591,16 @@ export function providerScenario(
 
   it("hears new mail while idling", async () => {
     let changes = 0;
-    const stop = provider.watch!(accountId, () => changes++);
+    const watch = Effect.runFork(
+      Effect.scoped(
+        provider.watch!(
+          accountId,
+          Effect.sync(() => {
+            changes++;
+          }),
+        ),
+      ),
+    );
     try {
       await waitFor(() => (changes > 0 ? true : undefined));
       changes = 0;
@@ -606,7 +616,7 @@ export function providerScenario(
       await runProtocol(seed.append("INBOX", mail({ subject: "After waking" }).raw));
       await waitFor(() => (changes > 0 ? true : undefined));
     } finally {
-      await Effect.runPromise(stop());
+      await Effect.runPromise(Fiber.interrupt(watch));
     }
   }, 20_000);
 
@@ -899,9 +909,17 @@ export function providerScenario(
 
       await Effect.runPromise(setImapPassword(accountId, "nope"));
       let told = 0;
-      const stop = provider.watch!(accountId, () => told++);
-      await waitFor(() => (told > 0 ? true : undefined));
-      await Effect.runPromise(stop());
+      await Effect.runPromise(
+        Effect.scoped(
+          provider.watch!(
+            accountId,
+            Effect.sync(() => {
+              told++;
+            }),
+          ),
+        ),
+      );
+      expect(told).toBe(1);
       expect(provider.isSignedIn(accountId)).toBe(false);
     } finally {
       await Effect.runPromise(setImapPassword(accountId, password));

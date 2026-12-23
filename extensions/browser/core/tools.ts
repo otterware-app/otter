@@ -1,8 +1,8 @@
-import { attempt } from "@otter/runtime/effects";
+import { currentService } from "@otter/runtime/scope";
 import * as Effect from "effect/Effect";
-import { platform } from "@otter/runtime/platform";
+import { Browser, BrowserCommands } from "@otter/runtime/services";
 import { readUiPreferences } from "@otter/runtime/preferences/preferences";
-import type { AgentTool, ToolArgs } from "@otter/runtime/tools";
+import type { AgentTool } from "@otter/runtime/tools";
 
 const tabId = { type: "number", description: "The tab, from browser_tabs or the last snapshot." };
 const ref = {
@@ -18,18 +18,12 @@ const SNAPSHOT_HELP =
 
 export function hasBrowser(): boolean {
   try {
-    return Boolean(platform().browser);
+    return Boolean(currentService(BrowserCommands));
   } catch {
     // Core not started (its tests): no browser.
     return false;
   }
 }
-
-const run = (command: string, args: ToolArgs) => {
-  const browser = platform().browser;
-  if (!browser) throw new Error("This app has no browser.");
-  return browser.run(command, args);
-};
 
 const tool = (
   name: string,
@@ -55,9 +49,12 @@ const tool = (
       }
       // The chat asking: pages it opens are its own, in its browser beside the conversation.
       const { chatId } = ctx;
-      const result = yield* attempt(() =>
-        run(name.replace(/^browser_/, ""), { ...args, ...(chatId && { chatId }) }),
-      );
+      const run = yield* Browser;
+      if (!run) return yield* Effect.fail(new Error("This app has no browser."));
+      const result = yield* run(name.replace(/^browser_/, ""), {
+        ...args,
+        ...(chatId && { chatId }),
+      });
       return typeof result === "string" && name !== "browser_diagnostics" && CAPTCHA.test(result)
         ? result + (yield* captchaNote)
         : result;

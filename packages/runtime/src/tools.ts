@@ -1,6 +1,6 @@
-import { catalogTools } from "./catalog/operations.ts";
+import { catalogTools, catalogToolTitle } from "./catalog/operations.ts";
 import { toolChanges } from "./observers.ts";
-import { backendCache } from "./cache.ts";
+import { backendState } from "./scope.ts";
 import type { Activation } from "./operations.ts";
 import type { ChatChange } from "@otter/contracts";
 import type { AgentAccess } from "@otter/contracts/agent-tokens";
@@ -41,12 +41,17 @@ export type AgentTool = {
   run(args: ToolArgs, ctx: ToolContext): Effect.Effect<unknown, Error>;
 };
 
-const contributed = backendCache(() => new Map<string, () => AgentTool | undefined>());
+const contributed = backendState(() => new Map<string, () => AgentTool | undefined>());
 
 export const contributedTools = Effect.map(catalogTools, (catalog): AgentTool[] => [
-  ...Array.from(contributed().values(), (get) => get()).filter((tool) => tool !== undefined),
+  ...Array.from(contributed.current().values(), (get) => get()).filter(
+    (tool) => tool !== undefined,
+  ),
   ...catalog,
 ]);
+
+export const contributedToolTitle = (name: string) =>
+  contributed.current().get(name)?.()?.title ?? catalogToolTitle(name);
 
 const reserved = new Set<string>();
 
@@ -60,7 +65,7 @@ export function registerAgentTools(
   on: () => boolean,
   activation?: Activation,
 ): () => void {
-  const registry = contributed();
+  const registry = contributed.current();
   const taken = new Set([...reserved, ...registry.keys()]);
   for (const tool of tools) {
     if (tool.name.startsWith("ext_") || taken.has(tool.name))

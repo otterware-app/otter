@@ -8,16 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const secrets = new Map<string, string>();
 const database = new DatabaseSync(":memory:");
 let user: { id: string } | null = { id: "u1" };
-vi.mock("@otter/runtime/platform", () => ({
-  platform: () => ({
-    database: () => database,
-    secrets: {
-      get: async (name: string) => secrets.get(name) ?? null,
-      set: async (name: string, value: string) => void secrets.set(name, value),
-      delete: async (name: string) => void secrets.delete(name),
-    },
-  }),
-}));
+import { setTestHost } from "@otter/runtime/test-host";
+setTestHost({
+  database: () => database,
+  secrets: {
+    get: async (name: string) => secrets.get(name) ?? null,
+    set: async (name: string, value: string) => void secrets.set(name, value),
+    delete: async (name: string) => void secrets.delete(name),
+  },
+});
 vi.mock("@otter/runtime/identity/otter-account", () => ({
   getOtterUser: () => user,
   onOtterAccountChange: () => {},

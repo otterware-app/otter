@@ -242,7 +242,7 @@ const sendPrepared = Effect.fn("Mail.sendPrepared")(function* (
   const { accountId, provider, session, fingerprint, claim } = message;
   const { owner } = session;
   if (time !== undefined) {
-    yield* evaluate(() => futureTime(time));
+    yield* futureTime(time);
     if (!(yield* getAccount(accountId)))
       return yield* Effect.fail(new Error("Mailbox no longer exists."));
     yield* evaluate(owner.assertActive);
@@ -344,5 +344,5 @@ const sendMessage = Effect.fn("Mail.sendMessage")(function* (params: SendMessage
 export const delivery: Pick<Operations<MailOperations>, "sendMessage" | "scheduleMessage"> = {
   sendMessage,
   scheduleMessage: (params) =>
-    evaluate(() => futureTime(params?.scheduledAt)).pipe(Effect.flatMap(() => sendMessage(params))),
+    futureTime(params?.scheduledAt).pipe(Effect.flatMap(() => sendMessage(params))),
 };

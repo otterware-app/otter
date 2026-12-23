@@ -1,3 +1,4 @@
+let ask: typeof globalThis.fetch;
 import * as Effect from "effect/Effect";
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
@@ -45,14 +46,14 @@ const offline = async () =>
 
 async function install() {
   vi.resetModules();
-  vi.stubGlobal("fetch", offline);
   const fake = await import("@otter/core/fake");
-  await fake.installFakeOutlook(memoryFiles());
-  return fake;
+  const { request, microsoft } = await fake.installFakeOutlook(memoryFiles(), offline);
+  ask = request;
+  return microsoft;
 }
 
 async function request(path: string, init: RequestInit = {}): Promise<unknown> {
-  const response = await fetch(path.startsWith("https://") ? path : `${GRAPH}${path}`, {
+  const response = await ask(path.startsWith("https://") ? path : `${GRAPH}${path}`, {
     ...init,
     headers: { ...AUTH, "Content-Type": "application/json", ...init.headers },
   });
@@ -213,7 +214,7 @@ describe("the pretend Graph", () => {
       "",
       "Yes!",
     ].join("\r\n");
-    await fetch(`${GRAPH}/me/sendMail`, {
+    await ask(`${GRAPH}/me/sendMail`, {
       method: "POST",
       headers: { ...AUTH, "Content-Type": "text/plain" },
       body: btoa(mime),
@@ -248,7 +249,7 @@ async function until(check: () => boolean | Promise<boolean>, what: string) {
 }
 
 async function boot() {
-  const fake = await install();
+  const microsoft = await install();
   const { startCore, mailStore } = await import("@otter/core/testing");
   const sqlite = "node:sqlite";
   const { DatabaseSync } = (await import(/* @vite-ignore */ sqlite)) as {
@@ -259,6 +260,7 @@ async function boot() {
     throw new Error("Not in this test.");
   };
   const platform: Platform = {
+    request: (input, init) => ask(input, init),
     kind: "web",
     appVersion: "test",
     log: () => {},
@@ -267,15 +269,15 @@ async function boot() {
     secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
     userFiles: { open: unused, save: unused, pick: unused },
     google: {
-      load: async () => {},
+      load: () => Effect.void,
       addAccount: unused,
       cancelSignIn: () => {},
       isSignedIn: () => false,
       getAccessToken: unused,
       getIdToken: unused,
-      removeTokens: async () => {},
+      removeTokens: () => Effect.void,
     },
-    microsoft: fake.demoMicrosoftAuth(),
+    microsoft,
     connect: unused,
     relayUrl: "https://relay.demo.invalid",
     relaySession: "cookie",
@@ -406,9 +408,9 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       "gmail:saveDraft",
       { accountId: EMAIL, to: EMAIL, subject: "Race", body: "Initial" },
     );
-    const transport = globalThis.fetch;
+    const transport = ask;
     let raced = false;
-    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    ask = async (input: string | URL | Request, init?: RequestInit) => {
       if (!raced && init?.method === "PATCH" && new Headers(init.headers).has("If-Match")) {
         raced = true;
         await transport(`${GRAPH}/me/messages/${draft.messageId}`, {
@@ -418,7 +420,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
         });
       }
       return transport(input, init);
-    });
+    };
     expect(
       await invoke("gmail:saveDraft", {
         accountId: EMAIL,
@@ -487,8 +489,8 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
         Effect.map(mailStore.getMessageDetail(EMAIL, id), (detail) => !detail),
       ),
     );
-    const answer = globalThis.fetch;
-    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const answer = ask;
+    ask = (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
       const error = (status: number, code: string) =>
         new Response(JSON.stringify({ error: { code, message: code } }), { status });
@@ -496,7 +498,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
         return Promise.resolve(error(404, "ErrorItemNotFound"));
       if (url.includes(`/messages/${refused}`)) return Promise.resolve(error(400, "BadRequest"));
       return answer(input, init);
-    });
+    };
     const revision = (
       await invoke<{ revision: number }>("gmail:getSyncStatus", { accountId: EMAIL })
     ).revision;

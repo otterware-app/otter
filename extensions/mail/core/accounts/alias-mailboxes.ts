@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { validAliasMailboxes, type AliasMailbox } from "@otter/contracts";
 
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { getAccount, listAccounts } from "@otter/runtime/connections/account-store";
@@ -72,7 +72,7 @@ export const aliasScope = Effect.fnUntraced(function* (accountId: string, alias:
  * Parents, by address lower-cased, whose tab leaves out their alias mailboxes' mail: the
  * renderer's synced UI preference `mail:alias-mail-apart`.
  */
-const apart = backendCache(() => new Set<string>());
+const apart = backendState(() => new Set<string>());
 
 export function followAliasMailApart(value: string | undefined): void {
   let next: string[] = [];
@@ -82,7 +82,7 @@ export function followAliasMailApart(value: string | undefined): void {
   } catch {
     // Unreadable: every parent shows all of its mail.
   }
-  const current = apart();
+  const current = apart.current();
   const addresses = new Set(next);
   if (addresses.size === current.size && next.every((key) => current.has(key))) return;
   current.clear();
@@ -98,7 +98,7 @@ function restScopeOf(
   account: MailAccount | undefined,
   accounts: MailAccount[],
 ): RestScope | undefined {
-  if (!account || !apart().has(account.email.toLowerCase())) return undefined;
+  if (!account || !apart.current().has(account.email.toLowerCase())) return undefined;
   const emails = accounts.map((a) => a.email);
   const off = turnedOffMailboxes();
   const aliases = validAliasMailboxes(account, emails)

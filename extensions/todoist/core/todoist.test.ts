@@ -1,7 +1,10 @@
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import { TestClock } from "effect/testing";
 import * as S from "effect/Schema";
 import { recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
-import { setPlatform } from "@otter/core/testing";
+import { setTestHost, testHttpClient, setTestHttpClient } from "@otter/core/testing";
 import { selectedMessageLink, type Platform } from "@otter/core/extension-kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { operations } from "./operations.ts";
@@ -34,6 +37,7 @@ vi.mock("@otter/core/extension-kit", async (original) => ({
 const secrets = new Map<string, string>();
 const fetchMock = vi.fn<typeof fetch>();
 const broadcast = vi.fn();
+const moveRequestId = "fe3f1380-b9e0-4b1f-b99e-e2067a51cc6a";
 const requestId = "b97b5a38-868b-4dcf-91d2-945626345245";
 const success = () => Response.json({ sync_status: { [requestId]: "ok" } });
 const readCommands = S.decodeUnknownSync(
@@ -51,17 +55,20 @@ const readCommands = S.decodeUnknownSync(
     ),
   ),
 );
-const body = () => {
-  const form = fetchMock.mock.calls.at(-1)?.[1]?.body as URLSearchParams;
-  return readCommands(form.get("commands")!)[0]!;
-};
+function commands(options?: RequestInit) {
+  const bytes = options?.body;
+  if (!(bytes instanceof Uint8Array)) throw new Error("Missing Todoist form");
+  const form = new URLSearchParams(new TextDecoder().decode(bytes));
+  return readCommands(form.get("commands")!);
+}
+const body = () => commands(fetchMock.mock.calls.at(-1)?.[1])[0]!;
 
 beforeEach(() => {
   secrets.clear();
   broadcast.mockClear();
   fetchMock.mockReset();
-  vi.stubGlobal("fetch", fetchMock);
-  setPlatform({
+  setTestHttpClient(testHttpClient(fetchMock));
+  setTestHost({
     secrets: {
       get: async (key) => secrets.get(key) ?? null,
       set: async (key, value) => {
@@ -74,7 +81,7 @@ beforeEach(() => {
     broadcast,
   } as Partial<Platform> as Platform);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => setTestHttpClient());
 
 async function connect() {
   fetchMock.mockResolvedValueOnce(Response.json({ results: [], next_cursor: null }));
@@ -120,6 +127,19 @@ describe("Todoist connection", () => {
       await expect(Effect.runPromise(todoistTasks())).rejects.toThrow(/Todoist/);
     },
   );
+
+  it("reports a retry deadline without repeating the command", async () => {
+    await connect();
+    const retry = "Fri, 01 Jan 2038 12:00:00 GMT";
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, { status: 429, headers: { "Retry-After": retry } }),
+    );
+    await expect(Effect.runPromise(completeTodoistTask("one", requestId))).rejects.toMatchObject({
+      _tag: "ProviderRateLimited",
+      retryAt: Date.parse(retry),
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
 
   it("reports network failure and does not automatically repeat a write", async () => {
     await connect();
@@ -195,8 +215,8 @@ describe("Todoist projects and tasks", () => {
     expect(body()).toEqual(first);
     const options = fetchMock.mock.calls[0]?.[1];
     expect(options?.headers).toEqual({
-      Authorization: "Bearer test-token",
-      "Content-Type": "application/x-www-form-urlencoded",
+      authorization: "Bearer test-token",
+      "content-type": "application/x-www-form-urlencoded",
     });
     expect(options?.credentials).toBe("omit");
     expect(broadcast).toHaveBeenCalledWith("todoist:tasksChanged", undefined);
@@ -300,7 +320,7 @@ describe("Todoist task management", () => {
         labels: [],
         assigneeId: null,
         requestId,
-        moveRequestId: crypto.randomUUID(),
+        moveRequestId,
       }),
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -314,9 +334,8 @@ describe("Todoist task management", () => {
   });
   it("can clear the due date and resume a failed save after moving", async () => {
     await connect();
-    const moveRequestId = crypto.randomUUID();
     fetchMock.mockImplementation(async (_url, options) => {
-      const c = readCommands((options!.body as URLSearchParams).get("commands")!)[0]!;
+      const c = commands(options)[0]!;
       return Response.json({ sync_status: { [c.uuid]: "ok" } });
     });
     const input = {
@@ -328,9 +347,7 @@ describe("Todoist task management", () => {
       moveRequestId,
     };
     await Effect.runPromise(updateTodoistTask(input));
-    const first = readCommands(
-      (fetchMock.mock.calls[0]![1]!.body as URLSearchParams).get("commands")!,
-    )[0];
+    const first = commands(fetchMock.mock.calls[0]![1])[0];
     expect(first).toEqual({
       type: "item_move",
       uuid: moveRequestId,
@@ -338,9 +355,7 @@ describe("Todoist task management", () => {
     });
     expect(body().args.due).toBeNull();
     await Effect.runPromise(updateTodoistTask(input));
-    expect(
-      readCommands((fetchMock.mock.calls[2]![1]!.body as URLSearchParams).get("commands")!)[0],
-    ).toEqual(first);
+    expect(commands(fetchMock.mock.calls[2]![1])[0]).toEqual(first);
   });
   it("keeps a reminder date when the provider supplies an unreadable display string", async () => {
     await connect();
@@ -385,7 +400,6 @@ describe("Todoist task management", () => {
 describe("Todoist connection changes", () => {
   it("does not apply the second part of a task edit or publish its old result after reconnect", async () => {
     await connect();
-    const moveRequestId = crypto.randomUUID();
     fetchMock.mockImplementationOnce(async () => {
       await Effect.runPromise(connectTodoist("replacement"));
       return Response.json({ sync_status: { [moveRequestId]: "ok" } });
@@ -451,40 +465,29 @@ describe("Todoist connection changes", () => {
   });
 });
 
-it("aborts an unanswered task write at its deadline without replaying it", async () => {
+it.each([
+  { phase: "request", failure: "ProviderTimedOut", message: "Check your connection" },
+  { phase: "response", failure: "OperationFailed", message: "unreadable response" },
+])("aborts a stalled $phase without repeating the command", async ({ phase, failure, message }) => {
   await connect();
-  vi.useFakeTimers();
-  try {
-    fetchMock.mockImplementationOnce(() => new Promise<Response>(() => {}));
-    const failed = expect(Effect.runPromise(completeTodoistTask("one", requestId))).rejects.toThrow(
-      "Check your connection",
-    );
-    await vi.advanceTimersByTimeAsync(20_001);
-    await failed;
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("reports a stalled response body as unreadable without repeating the command", async () => {
-  await connect();
-  vi.useFakeTimers();
-  try {
-    fetchMock.mockResolvedValueOnce(
-      Object.assign(success(), {
-        text: () => new Promise<string>(() => {}),
-      }),
-    );
-    const failed = expect(Effect.runPromise(completeTodoistTask("one", requestId))).rejects.toThrow(
-      "unreadable response",
-    );
-    await vi.advanceTimersByTimeAsync(20_001);
-    await failed;
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-  } finally {
-    vi.useRealTimers();
-  }
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const stall = () => {
+        Deferred.doneUnsafe(started, Effect.void);
+        return new Promise<never>(() => {});
+      };
+      if (phase === "request") fetchMock.mockImplementationOnce(stall);
+      else fetchMock.mockResolvedValueOnce(Object.assign(success(), { arrayBuffer: stall }));
+      const writing = yield* Effect.forkChild(completeTodoistTask("one", requestId));
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("20 seconds");
+      expect(yield* Effect.flip(Fiber.join(writing))).toMatchObject({
+        _tag: failure,
+        message: expect.stringContaining(message),
+      });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
 });

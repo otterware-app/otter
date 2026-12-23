@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { getAccount } from "@otter/runtime/connections/account-store";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { ARCHIVE_LABEL_ID } from "@otter/contracts";
 
@@ -168,11 +168,11 @@ function labelName(path: string, delimiter: string | null): string {
   return delimiter && delimiter !== "/" ? name.split(delimiter).join("/") : name;
 }
 
-const folderCache = backendCache(() => new Map<string, Folders>());
+const folderCache = backendState(() => new Map<string, Folders>());
 
 export const foldersOf = (accountId: string, client: ImapClient): Effect.Effect<Folders, Error> =>
   Effect.suspend(() => {
-    const cached = folderCache().get(accountId);
+    const cached = folderCache.current().get(accountId);
     return cached ? Effect.succeed(cached) : listFolders(accountId, client);
   });
 
@@ -196,12 +196,12 @@ export const listFolders = Effect.fnUntraced(function* (accountId: string, clien
   }
   const folders = new Folders(list, client.has("X-GM-EXT-1"));
   yield* assertActive;
-  folderCache().set(accountId, folders);
+  (yield* folderCache).set(accountId, folders);
   return folders;
 });
 
 export function forgetFolders(accountId: string): void {
-  folderCache().delete(accountId);
+  folderCache.current().delete(accountId);
 }
 
 const SPECIAL_USE: Record<Exclude<Role, "INBOX">, SpecialUse> = {

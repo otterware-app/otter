@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { testClock, setTestHost, type Platform } from "@otter/core/testing";
 import type { ChatEvent } from "@otter/core/extension-kit";
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -28,7 +28,7 @@ const fixture = vi.hoisted(() => ({
   onEvent: (_event: { event: string; payload: unknown }) => {},
   wake: () => {},
 }));
-setPlatform({
+setTestHost({
   kind: "desktop",
   appVersion: "test",
   log: () => {},
@@ -87,12 +87,14 @@ const settings = { url: "wss://gateway.test" } as OpenClawSettings;
 let agent: ReturnType<typeof testAgent>;
 let openclaw: OpenClawProvider;
 const pairingRequest = async () =>
-  (await Effect.runPromise(openclaw.settingsView!(settings))).pairingRequest;
+  (await time.run(openclaw.settingsView!(settings))).pairingRequest;
 
-beforeEach(() => {
-  vi.useFakeTimers();
+let time: Awaited<ReturnType<typeof testClock>>;
+beforeEach(async () => {
+  time = await testClock();
+  await time.run(time.clock.setTime(Date.parse("2026-11-09T10:00:00Z")));
   agent = testAgent();
-  openclaw = createOpenClaw(agent);
+  openclaw = time.sync(Effect.sync(() => createOpenClaw(agent)));
   fixture.hello = {};
   fixture.fail = null;
   fixture.deferHello = false;
@@ -103,7 +105,7 @@ afterEach(() => {
   openclaw.shutdown();
   fixture.request.mockReset();
   fixture.request.mockImplementation(async () => ({}));
-  vi.useRealTimers();
+  return time.close();
 });
 
 const sent = { role: "user", content: "Hi", __openclaw: { idempotencyKey: "req-1:user" } };
@@ -127,13 +129,13 @@ function gateway(extra: (method: string, params: unknown) => unknown = () => und
 }
 const calls = (method: string) =>
   fixture.request.mock.calls.filter(([name]) => name === method).map(([, params]) => params);
-const flush = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+const flush = (ms = 0) => time.adjust(ms);
 const final = () =>
   fixture.onEvent({ event: "chat", payload: { sessionKey: "s", runId: "req-1", state: "final" } });
 
 function send(input = "Hi") {
   const events: ChatEvent[] = [];
-  const ended = Effect.runPromise(
+  const ended = time.run(
     openclaw.sendTurn({ requestId: "req-1", input, sessionId: "s" }, settings, (e) =>
       events.push(e),
     ),
@@ -143,7 +145,7 @@ function send(input = "Hi") {
 
 function resume() {
   const events: ChatEvent[] = [];
-  const ended = Effect.runPromise(
+  const ended = time.run(
     openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
   );
   return { events, ended };
@@ -152,13 +154,13 @@ function resume() {
 describe("an OpenClaw connection", () => {
   it("ignores an old socket's late close after a new connection to the same gateway", async () => {
     gateway();
-    await Effect.runPromise(openclaw.checkStatus(settings));
+    await time.run(openclaw.checkStatus(settings));
     const stale = fixture.clients[0]!;
     openclaw.reset(settings.url);
-    await Effect.runPromise(openclaw.checkStatus(settings));
+    await time.run(openclaw.checkStatus(settings));
     expect(fixture.clients).toHaveLength(2);
     stale.options.onClose();
-    await Effect.runPromise(openclaw.checkStatus(settings));
+    await time.run(openclaw.checkStatus(settings));
     expect(fixture.clients).toHaveLength(2);
     expect(fixture.clients[1]!.connected).toBe(true);
   });
@@ -180,7 +182,7 @@ describe("an OpenClaw connection", () => {
   it("stops an unfinished handshake immediately and ignores its late answer", async () => {
     gateway();
     fixture.deferHello = true;
-    const connecting = Effect.runPromise(openclaw.checkStatus(settings));
+    const connecting = time.run(openclaw.checkStatus(settings));
     await flush();
     const stale = fixture.clients[0]!;
     openclaw.shutdown();
@@ -189,13 +191,13 @@ describe("an OpenClaw connection", () => {
     await flush();
     expect((await connecting).status).not.toBe("ready");
     expect(fixture.request).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
+    expect(time.pending()).toBe(0);
   });
 
   it("announces a delivery once and resumes watching if the connection drops during catch-up", async () => {
     const started = vi.fn();
     const read = vi.fn();
-    const now = Date.now();
+    const now = time.clock.currentTimeMillisUnsafe();
     gateway((method) => {
       if (method === "sessions.list") return { sessions: [{ key: "s", updatedAt: now }] };
       if (method === "chat.history")
@@ -237,7 +239,7 @@ describe("an OpenClaw connection", () => {
     fixture.clients[0]!.options.onClose();
     openclaw.shutdown();
     await flush();
-    expect(vi.getTimerCount()).toBe(0);
+    expect(time.pending()).toBe(0);
     await flush(65_000);
     expect(fixture.clients).toHaveLength(1);
   });
@@ -266,7 +268,9 @@ describe("an OpenClaw connection", () => {
     resume();
     await flush();
     // Asleep, the clock moves on but no timer runs.
-    vi.setSystemTime(Date.now() + 10 * 60_000);
+    vi.spyOn(time.clock, "currentTimeMillisUnsafe").mockReturnValue(
+      time.clock.currentTimeMillisUnsafe() + 10 * 60_000,
+    );
     fixture.wake();
     await flush();
     expect(fixture.clients[0].connected).toBe(false);
@@ -308,7 +312,7 @@ describe("an OpenClaw connection", () => {
     const { deviceId } = await fixture.loadIdentity();
     expect(deviceId).toHaveLength(64);
     openclaw.shutdown();
-    openclaw = createOpenClaw(agent);
+    openclaw = time.sync(Effect.sync(() => createOpenClaw(agent)));
     expect((await fixture.loadIdentity()).deviceId).toBe(deviceId);
   });
 
@@ -317,28 +321,28 @@ describe("an OpenClaw connection", () => {
     agent.stored.delete("token");
     for (const raw of ["{", '{"token":42}']) {
       agent.stored.set("device-token", raw);
-      expect((await Effect.runPromise(openclaw.checkStatus(settings))).status).toBe("warning");
+      expect((await time.run(openclaw.checkStatus(settings))).status).toBe("warning");
     }
     expect(fixture.clients).toHaveLength(0);
     agent.stored.set(
       "device-token",
       JSON.stringify({ token: "paired", scopes: [null], future: true }),
     );
-    expect((await Effect.runPromise(openclaw.checkStatus(settings))).status).toBe("ready");
+    expect((await time.run(openclaw.checkStatus(settings))).status).toBe("ready");
   });
 
   it("checks the agent again once the gateway is back after a check that couldn't reach it", async () => {
     gateway();
     openclaw.watch!(settings, [{ id: "s", since: 0 }], () => {});
     await flush();
-    expect(await Effect.runPromise(openclaw.checkStatus(settings))).toMatchObject({
+    expect(await time.run(openclaw.checkStatus(settings))).toMatchObject({
       status: "ready",
     });
 
     // Back from the background before the network is.
     fixture.fail = { error: new Error("Can't reach the gateway.") };
     fixture.clients[0].options.onClose();
-    expect(await Effect.runPromise(openclaw.checkStatus(settings))).toMatchObject({
+    expect(await time.run(openclaw.checkStatus(settings))).toMatchObject({
       status: "error",
     });
     expect(agent.recheck).not.toHaveBeenCalled();
@@ -347,7 +351,7 @@ describe("an OpenClaw connection", () => {
     await flush(5_000);
     expect(fixture.clients.at(-1)!.connected).toBe(true);
     expect(agent.recheck).toHaveBeenCalledTimes(1);
-    expect(await Effect.runPromise(openclaw.checkStatus(settings))).toMatchObject({
+    expect(await time.run(openclaw.checkStatus(settings))).toMatchObject({
       status: "ready",
     });
     fixture.clients.at(-1)!.options.onClose();
@@ -359,16 +363,16 @@ describe("an OpenClaw connection", () => {
     const failure = (code: string) =>
       Object.assign(new Error(code), { details: { code, requestId: "pair-1" } });
     fixture.fail = { failure: failure("PAIRING_REQUIRED") };
-    await Effect.runPromise(openclaw.checkStatus(settings));
+    await time.run(openclaw.checkStatus(settings));
     expect(await pairingRequest()).toBe("pair-1");
     fixture.fail = { failure: failure("AUTH_TOKEN_MISMATCH") };
-    await Effect.runPromise(openclaw.checkStatus(settings));
+    await time.run(openclaw.checkStatus(settings));
     expect(await pairingRequest()).toBeNull();
 
     fixture.fail = { failure: failure("PAIRING_REQUIRED") };
-    await Effect.runPromise(openclaw.checkStatus(settings));
+    await time.run(openclaw.checkStatus(settings));
     fixture.fail = { error: new Error("Can't reach the gateway.") };
-    await Effect.runPromise(openclaw.checkStatus(settings));
+    await time.run(openclaw.checkStatus(settings));
     expect(await pairingRequest()).toBeNull();
   });
 
@@ -377,7 +381,7 @@ describe("an OpenClaw connection", () => {
       if (method === "agents.list")
         throw new GatewayProtocolRequestError({ message: "gateway restarting" });
     });
-    expect(await Effect.runPromise(openclaw.checkStatus(settings))).toMatchObject({
+    expect(await time.run(openclaw.checkStatus(settings))).toMatchObject({
       status: "error",
       message: "The gateway answered: gateway restarting",
     });
@@ -404,7 +408,7 @@ describe("an OpenClaw connection", () => {
     );
     const startsOn = async (model: string, disabledAgents: string[]) => {
       const events: ChatEvent[] = [];
-      void Effect.runPromise(
+      void time.run(
         openclaw.sendTurn(
           { requestId: "req-new", input: "Hi" },
           { ...settings, model, disabledAgents },
@@ -426,7 +430,7 @@ describe("an OpenClaw connection", () => {
     const other = createOpenClaw(theirs);
     const { events } = send();
     const otherEvents: ChatEvent[] = [];
-    void Effect.runPromise(
+    void time.run(
       other.sendTurn(
         { requestId: "req-2", input: "Hi", sessionId: "s" },
         { url: "wss://other.test" } as OpenClawSettings,
@@ -674,7 +678,7 @@ describe("an OpenClaw turn whose message isn't in the history read", () => {
     gateway();
     const { events, ended } = send();
     await flush();
-    await Effect.runPromise(
+    await time.run(
       openclaw.resume!({ requestId: "req-1", sessionId: "s" }, settings, (e) => events.push(e)),
     );
     expect(events.some((e) => e.type === "transcript")).toBe(false);
@@ -686,7 +690,7 @@ describe("an OpenClaw turn whose message isn't in the history read", () => {
 describe("an OpenClaw chat's browser", () => {
   it("shows no browser for a gateway that isn't connected, and still reports failures", async () => {
     await expect(
-      Effect.runPromise(
+      time.run(
         createOpenClaw(testAgent({})).browserView!({ url: "" } as OpenClawSettings, "s", {
           width: 320,
           height: 320,
@@ -697,7 +701,7 @@ describe("an OpenClaw chat's browser", () => {
       if (method === "chat.history") throw new Error("Can't reach the gateway.");
     });
     await expect(
-      Effect.runPromise(openclaw.browserView!(settings, "s", { width: 320, height: 320 })),
+      time.run(openclaw.browserView!(settings, "s", { width: 320, height: 320 })),
     ).rejects.toThrow("Can't reach the gateway.");
   });
 
@@ -725,9 +729,7 @@ describe("an OpenClaw chat's browser", () => {
       if (method === "browser.request")
         throw new Error("should not request screencast on an unrelated gateway tab");
     });
-    const view = await Effect.runPromise(
-      openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
-    );
+    const view = await time.run(openclaw.browserView!(settings, "s", { width: 1280, height: 800 }));
     expect(view).toEqual({
       url: null,
       page: "https://desktop.example",
@@ -762,9 +764,7 @@ describe("an OpenClaw chat's browser", () => {
       if (method === "browser.request")
         throw new Error("should not request screencast on an unrelated gateway tab");
     });
-    const view = await Effect.runPromise(
-      openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
-    );
+    const view = await time.run(openclaw.browserView!(settings, "s", { width: 1280, height: 800 }));
     expect(view).toEqual({
       url: null,
       page: "https://node.example",
@@ -810,9 +810,7 @@ describe("an OpenClaw chat's browser", () => {
         return { wsPath: "/screencast/abc", targetId: "host-tab", url: "https://host.example" };
       }
     });
-    const view = await Effect.runPromise(
-      openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
-    );
+    const view = await time.run(openclaw.browserView!(settings, "s", { width: 1280, height: 800 }));
     expect(view).toEqual({
       targetId: "host-tab",
       url: "wss://gateway.test/screencast/abc",
@@ -866,9 +864,7 @@ describe("an OpenClaw chat's browser", () => {
       if (method === "browser.request")
         throw new Error("should not request screencast when latest target is a node browser");
     });
-    const view = await Effect.runPromise(
-      openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
-    );
+    const view = await time.run(openclaw.browserView!(settings, "s", { width: 1280, height: 800 }));
     expect(view).toEqual({
       url: null,
       page: "https://node.example",
@@ -927,7 +923,7 @@ describe("an OpenClaw chat's browser", () => {
           url: "https://private-b.example",
         };
     });
-    const viewA = await Effect.runPromise(
+    const viewA = await time.run(
       openclaw.browserView!(settings, "session-a", { width: 1280, height: 800 }),
     );
     expect(viewA).toEqual({
@@ -937,7 +933,7 @@ describe("an OpenClaw chat's browser", () => {
     });
     expect(requests).toEqual(["chat.history"]);
 
-    const viewB = await Effect.runPromise(
+    const viewB = await time.run(
       openclaw.browserView!(settings, "session-b", { width: 1280, height: 800 }),
     );
     expect(viewB).toEqual({
@@ -977,9 +973,7 @@ describe("an OpenClaw chat's browser", () => {
       if (method === "browser.request")
         throw new Error("should not fall through to targetless screencast");
     });
-    const view = await Effect.runPromise(
-      openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
-    );
+    const view = await time.run(openclaw.browserView!(settings, "s", { width: 1280, height: 800 }));
     expect(view).toEqual({
       url: null,
       page: "https://wrapped-node.example",
@@ -1026,9 +1020,7 @@ describe("an OpenClaw chat's browser", () => {
       if (method === "browser.request")
         throw new Error("should not request targetless screencast while host call is in flight");
     });
-    const view = await Effect.runPromise(
-      openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
-    );
+    const view = await time.run(openclaw.browserView!(settings, "s", { width: 1280, height: 800 }));
     expect(view).toEqual({
       url: null,
       page: "https://new-host.example",
@@ -1075,9 +1067,7 @@ describe("an OpenClaw chat's browser", () => {
       if (method === "browser.request")
         throw new Error("should not attach to older host tab when node call is in flight");
     });
-    const view = await Effect.runPromise(
-      openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
-    );
+    const view = await time.run(openclaw.browserView!(settings, "s", { width: 1280, height: 800 }));
     expect(view).toEqual({
       url: null,
       page: "https://mac-studio.example",
@@ -1143,7 +1133,7 @@ describe("an OpenClaw chat's browser", () => {
     });
 
     // 1. Right after forking, the fork only has inherited parent history -> must NOT attach to parent-tab.
-    const beforeForkBrowses = await Effect.runPromise(
+    const beforeForkBrowses = await time.run(
       openclaw.browserView!(settings, "fork-session", {
         width: 1280,
         height: 800,
@@ -1168,7 +1158,7 @@ describe("an OpenClaw chat's browser", () => {
         __openclaw: { id: "e3", recordTimestampMs: 2_500 },
       },
     ];
-    const whileForkLaunching = await Effect.runPromise(
+    const whileForkLaunching = await time.run(
       openclaw.browserView!(settings, "fork-session", {
         width: 1280,
         height: 800,
@@ -1199,7 +1189,7 @@ describe("an OpenClaw chat's browser", () => {
         __openclaw: { id: "e4", recordTimestampMs: 2_600 },
       },
     ];
-    const afterForkBrowses = await Effect.runPromise(
+    const afterForkBrowses = await time.run(
       openclaw.browserView!(settings, "fork-session", {
         width: 1280,
         height: 800,
@@ -1272,7 +1262,7 @@ describe("an OpenClaw chat's browser", () => {
       }
     });
 
-    const view = await Effect.runPromise(
+    const view = await time.run(
       openclaw.browserView!(settings, "fork-session", {
         width: 1280,
         height: 800,
@@ -1313,9 +1303,7 @@ describe("an OpenClaw chat's browser", () => {
       }
     });
 
-    const view = await Effect.runPromise(
-      openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
-    );
+    const view = await time.run(openclaw.browserView!(settings, "s", { width: 1280, height: 800 }));
     expect(view).toEqual({ url: null, pending: true });
     expect(browserCalls).toEqual([]);
   });
@@ -1356,7 +1344,7 @@ describe("an OpenClaw chat's browser", () => {
       }
     });
 
-    const pendingView = await Effect.runPromise(
+    const pendingView = await time.run(
       openclaw.browserView!(settings, "s", {
         width: 320,
         height: 320,
@@ -1380,7 +1368,7 @@ describe("an OpenClaw chat's browser", () => {
         },
       },
     });
-    const switchedView = await Effect.runPromise(
+    const switchedView = await time.run(
       openclaw.browserView!(settings, "s", {
         width: 320,
         height: 320,
@@ -1445,7 +1433,7 @@ describe("an OpenClaw chat's browser", () => {
       }
     });
 
-    const view = await Effect.runPromise(
+    const view = await time.run(
       openclaw.browserView!(settings, "fork-session", {
         width: 1280,
         height: 800,
@@ -1485,7 +1473,7 @@ describe("an OpenClaw chat's browser", () => {
         }
       });
 
-      const view = await Effect.runPromise(
+      const view = await time.run(
         openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
       );
       expect(view).toEqual({ url: null, pending: true });
@@ -1535,7 +1523,7 @@ describe("an OpenClaw chat's browser", () => {
       }
     });
 
-    const pendingView = await Effect.runPromise(
+    const pendingView = await time.run(
       openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
     );
     expect(pendingView).toEqual({ url: null, page: "https://b.example", pending: true });
@@ -1554,7 +1542,7 @@ describe("an OpenClaw chat's browser", () => {
         },
       },
     });
-    const liveView = await Effect.runPromise(
+    const liveView = await time.run(
       openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
     );
     expect(liveView).toEqual({
@@ -1621,7 +1609,7 @@ describe("an OpenClaw chat's browser", () => {
       }
     });
 
-    const fallbackView = await Effect.runPromise(
+    const fallbackView = await time.run(
       openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
     );
     expect(fallbackView).toEqual({
@@ -1655,7 +1643,7 @@ describe("an OpenClaw chat's browser", () => {
         details: {},
       },
     );
-    const closedView = await Effect.runPromise(
+    const closedView = await time.run(
       openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
     );
     expect(closedView).toBeNull();
@@ -1715,7 +1703,7 @@ describe("an OpenClaw chat's browser", () => {
         if (method === "browser.request") throw error;
       });
 
-      const view = await Effect.runPromise(
+      const view = await time.run(
         openclaw.browserView!(settings, "s", { width: 1280, height: 800 }),
       );
       expect(view).toEqual({

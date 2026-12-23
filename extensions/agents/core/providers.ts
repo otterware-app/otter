@@ -1,18 +1,18 @@
+import * as Clock from "effect/Clock";
 import * as Fiber from "effect/Fiber";
+import { backendState, captureContext } from "@otter/runtime/scope";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import { isMailboxPicture } from "@otter/contracts/relay";
 import { registeredAgents, onAgentTypesChanged } from "@otter/runtime/extensions";
 import { broadcast } from "@otter/runtime/events";
 import { logger } from "@otter/runtime/logger";
-import { subscribe, supervised } from "@otter/runtime/background";
+import { forkForBackend, subscribe, supervised } from "@otter/runtime/background";
 import { evaluate } from "@otter/runtime/effects";
 import { onAgentsChanged, undisturbed } from "@otter/runtime/identity/account-sync";
 import { getOtterUser, onOtterAccountChange } from "@otter/runtime/identity/otter-account";
 import {
   agentExists,
-  agentExistsNow,
-  agentNow,
   agentSecrets,
   changedSettings,
   forgetAgentSettings,
@@ -44,14 +44,19 @@ type Running = {
   revision: number;
 };
 
-const running = new Map<AgentId, Running>();
-let generation = 0;
-let stateVersion = 0;
+const providerState = backendState(() => ({
+  running: new Map<AgentId, Running>(),
+  checking: new Map<AgentId, Fiber.Fiber<void, Error>>(),
+  checked: new Map<AgentId, Checked>(),
+  known: new Map<AgentId, AgentEntry>(),
+  generation: 0,
+  stateVersion: 0,
+}));
 
 function captureAccount() {
   const owner = getOtterUser();
-  const started = generation;
-  return () => getOtterUser() === owner && generation === started;
+  const started = providerState.current().generation;
+  return () => getOtterUser() === owner && providerState.current().generation === started;
 }
 
 function requireAccount(current: () => boolean) {
@@ -71,10 +76,13 @@ function sameDestination(active: Running, entry: AgentEntry) {
 function startProvider(entry: AgentEntry, type: AgentType): Running {
   const { id } = entry;
   const owner = getOtterUser();
+  const { running } = providerState.current();
   const found = running.get(id);
   if (found?.type === type && owner === found.owner && sameDestination(found, entry)) return found;
   if (found) stopProvider(id);
-  const current = () => running.get(id) === active && getOtterUser() === owner;
+  const current = () =>
+    providerState.current().running.get(id) === active && getOtterUser() === owner;
+  const run = Effect.runForkWith(captureContext());
   const active: Running = {
     owner,
     type,
@@ -84,14 +92,14 @@ function startProvider(entry: AgentEntry, type: AgentType): Running {
       id,
       secrets: agentSecrets(id, type.deviceSecrets, () => {
         const revision = active.revision;
-        return () => {
+        return Effect.gen(function* () {
           if (!current() || active.revision !== revision) return false;
-          const now = agentNow(id);
+          const now = yield* getAgentEntry(id);
           return now?.kind === type.kind && sameDestination(active, now);
-        };
+        }).pipe(undisturbed);
       }),
-      recheck: () => {
-        if (current()) recheck(id);
+      recheck() {
+        run(Effect.suspend(() => (current() ? Effect.asVoid(recheck(id)) : Effect.void)));
       },
     }),
   };
@@ -125,7 +133,8 @@ export const agentOf = Effect.fnUntraced(function* (id: AgentId) {
     type,
     provider: active.provider,
     settings: settingsOf(type, entry),
-    current: () => running.get(id) === active && getOtterUser() === active.owner,
+    current: () =>
+      providerState.current().running.get(id) === active && getOtterUser() === active.owner,
   };
 }, undisturbed);
 
@@ -133,31 +142,35 @@ export const agentOf = Effect.fnUntraced(function* (id: AgentId) {
 export function captureAgent({ entry, type }: { entry: AgentEntry; type: AgentType }) {
   const { id } = entry;
   const sameAccount = captureAccount();
-  let active = running.get(id);
+  let active = providerState.current().running.get(id);
   let revision = active?.revision;
   let settings = settingsOf(type, entry);
-  function current() {
+  const current = Effect.gen(function* () {
     if (!sameAccount()) return false;
-    if (active && (running.get(id) !== active || active.revision !== revision)) return false;
+    if (
+      active &&
+      ((yield* providerState).running.get(id) !== active || active.revision !== revision)
+    )
+      return false;
     if (registeredAgents().get(entry.kind) !== type) return false;
-    const now = agentNow(id);
+    const now = yield* getAgentEntry(id);
     return (
       now?.kind === entry.kind && JSON.stringify(settingsOf(type, now)) === JSON.stringify(settings)
     );
-  }
-  function start() {
-    if (!current()) return;
-    active = startProvider(entry, type);
+  }).pipe(undisturbed);
+  const start = Effect.gen(function* () {
+    if (!(yield* current)) return;
+    active = yield* evaluate(() => startProvider(entry, type));
     revision = active.revision;
     return active.provider;
-  }
-  function requireCurrent() {
-    if (!current()) throw new Error("This agent changed. Try again.");
-  }
+  }).pipe(undisturbed);
+  const requireCurrent = Effect.flatMap(current, (live) =>
+    live ? Effect.void : Effect.fail(new Error("This agent changed. Try again.")),
+  );
   const run = Effect.fnUntraced(function* <A>(work: () => Effect.Effect<A, Error>) {
-    yield* evaluate(requireCurrent);
+    yield* requireCurrent;
     const outcome = yield* Effect.result(Effect.uninterruptible(Effect.flatten(evaluate(work))));
-    yield* evaluate(requireCurrent);
+    yield* requireCurrent;
     return yield* Effect.fromResult(outcome);
   });
   const save = Effect.fnUntraced(
@@ -166,17 +179,17 @@ export function captureAgent({ entry, type }: { entry: AgentEntry; type: AgentTy
       secrets?: Record<string, string | null>,
       reset?: (settings: AgentSettings) => void,
     ) {
-      yield* evaluate(requireCurrent);
+      yield* requireCurrent;
       const outcome = yield* Effect.result(
         saveAgentConnection(id, type, patch, secrets ?? {}, current),
       );
       if (outcome._tag === "Failure") {
-        yield* evaluate(requireCurrent);
+        yield* requireCurrent;
         return yield* Effect.fail(outcome.failure);
       }
+      settings = { ...settings, ...patch };
+      yield* requireCurrent;
       yield* evaluate(() => {
-        settings = { ...settings, ...patch };
-        requireCurrent();
         if (active && secrets) {
           if (reset) {
             active.settings = settings;
@@ -191,7 +204,7 @@ export function captureAgent({ entry, type }: { entry: AgentEntry; type: AgentTy
         }
       });
       yield* remember;
-      yield* evaluate(requireCurrent);
+      yield* requireCurrent;
     },
     undisturbed,
     Effect.uninterruptible,
@@ -222,8 +235,7 @@ export const extensionAgent = Effect.fnUntraced(function* <
   if (type.create !== definition.create || type.kind !== definition.kind)
     return yield* Effect.fail(new Error("Choose an agent of this kind."));
   const scope = captureAgent({ entry, type });
-  if (!(yield* evaluate(scope.start)))
-    return yield* Effect.fail(new Error("This agent changed. Try again."));
+  if (!(yield* scope.start)) return yield* Effect.fail(new Error("This agent changed. Try again."));
   return {
     id,
     get provider() {
@@ -239,10 +251,8 @@ export const extensionAgent = Effect.fnUntraced(function* <
       secrets?: Record<string, string | null>,
       reset?: (settings: S) => void,
     ) => scope.save(patch, secrets, reset && ((settings) => reset(settings as S))),
-    refresh: () => {
-      if (scope.current()) return refreshProvider(id);
-      return Effect.void;
-    },
+    refresh: () =>
+      Effect.flatMap(scope.current, (live) => (live ? refreshProvider(id) : Effect.void)),
   };
 }, undisturbed);
 
@@ -261,13 +271,14 @@ const STALE_AFTER_MS = 5 * 60_000;
 
 type Checked = CheckedStatus & { checkedAt: number | null };
 
-const checked = new Map<AgentId, Checked>();
 export const gatewayAuthenticated = (id: AgentId) =>
-  checked.get(id)?.auth.status === "authenticated";
+  providerState.current().checked.get(id)?.auth.status === "authenticated";
 
 export const agentPersona = (id: AgentId, slug: string) =>
-  checked.get(id)?.models.find((model) => model.slug === slug);
-const checking = new Map<AgentId, Fiber.Fiber<void, Error>>();
+  providerState
+    .current()
+    .checked.get(id)
+    ?.models.find((model) => model.slug === slug);
 
 function pendingSnapshot(settings: AgentSettings): Checked {
   return {
@@ -288,7 +299,7 @@ const snapshotOf = Effect.fnUntraced(function* (
 ): Effect.fn.Return<ProviderSnapshot, Error> {
   const settings = settingsOf(type, entry);
   const provider = yield* evaluate(() => instance(entry, type));
-  const snapshot = checked.get(entry.id) ?? pendingSnapshot(settings);
+  const snapshot = (yield* providerState).checked.get(entry.id) ?? pendingSnapshot(settings);
   const fallback = snapshot.models.find((m) => m.isDefault)?.slug ?? snapshot.models[0]?.slug;
   const chosen =
     settings.model && (!type.strictModels || snapshot.models.some((m) => m.slug === settings.model))
@@ -314,17 +325,17 @@ const snapshotOf = Effect.fnUntraced(function* (
   };
 });
 
-const known = new Map<AgentId, AgentEntry>();
-
 const remember = Effect.gen(function* () {
   const { agents } = yield* getProviderSettings;
-  stateVersion++;
-  known.clear();
-  for (const entry of agents) known.set(entry.id, entry);
+  const state = yield* providerState;
+  state.stateVersion++;
+  state.known.clear();
+  for (const entry of agents) state.known.set(entry.id, entry);
 });
 
 const snapshot = Effect.fnUntraced(function* (): Effect.fn.Return<ProvidersState, Error> {
   const all = yield* getProviderSettings;
+  const { known } = yield* providerState;
   if (known.size === 0) for (const entry of all.agents) known.set(entry.id, entry);
   const shown = runnable(all);
   const providers = yield* Effect.forEach(shown, ({ entry, type }) => snapshotOf(entry, type), {
@@ -347,36 +358,43 @@ const snapshot = Effect.fnUntraced(function* (): Effect.fn.Return<ProvidersState
 
 export const providersState = Effect.fnUntraced(function* (
   refresh = true,
-  publish?: () => boolean,
+  publish?: Effect.Effect<boolean, Error>,
 ): Effect.fn.Return<ProvidersState, Error> {
   const sameAccount = captureAccount();
+  const registry = yield* providerState;
   // A slow settingsView can finish after a later edit or status check.
   for (;;) {
-    const version = stateVersion;
+    const version = registry.stateVersion;
     const result = yield* Effect.result(snapshot());
     yield* evaluate(() => requireAccount(sameAccount));
     const state = yield* Effect.fromResult(result);
-    if (version !== stateVersion) continue;
+    if (version !== registry.stateVersion) continue;
+    const now = yield* Clock.currentTimeMillis;
     for (const p of state.providers) {
-      if (refresh && p.enabled && (!p.checkedAt || Date.now() - p.checkedAt > STALE_AFTER_MS))
-        void check(p.id);
+      if (refresh && p.enabled && (p.checkedAt === null || now - p.checkedAt > STALE_AFTER_MS))
+        yield* check(p.id);
     }
-    if (publish?.()) broadcast("agent:providersChanged", state);
+    if (publish && (yield* publish)) broadcast("agent:providersChanged", state);
     return state;
   }
 });
 
-const broadcastState = (refresh = true, current = () => true) => providersState(refresh, current);
+const broadcastState = (
+  refresh = true,
+  current: Effect.Effect<boolean, Error> = Effect.succeed(true),
+) => providersState(refresh, current);
 
 function forgetCheck(id: AgentId) {
-  stateVersion++;
-  const fiber = checking.get(id);
-  checking.delete(id);
+  const state = providerState.current();
+  state.stateVersion++;
+  const fiber = state.checking.get(id);
+  state.checking.delete(id);
   fiber?.interruptUnsafe();
-  checked.delete(id);
+  state.checked.delete(id);
 }
 
 function stopProvider(id: AgentId) {
+  const { running } = providerState.current();
   const active = running.get(id);
   running.delete(id);
   forgetCheck(id);
@@ -387,7 +405,9 @@ function stopProvider(id: AgentId) {
   }
 }
 
-function check(id: AgentId) {
+const check = Effect.fnUntraced(function* (id: AgentId) {
+  const state = yield* providerState;
+  const { checking } = state;
   const active = checking.get(id);
   if (active) return active;
   const user = getOtterUser();
@@ -398,11 +418,11 @@ function check(id: AgentId) {
     if (!entry || !type) return;
     const { settings, current, start } = captureAgent({ entry, type });
     if (!settings.enabled) return;
-    const provider = start();
+    const provider = yield* start;
     if (!provider) return;
     const kind = type.kind;
     const result = yield* provider.checkStatus(settings).pipe(Effect.result);
-    if (!current()) return;
+    if (!(yield* current)) return;
     if (result._tag === "Failure") {
       logger.failure("agent", "An agent's check failed", result.failure, {
         agent: kind,
@@ -410,8 +430,11 @@ function check(id: AgentId) {
       });
     } else {
       const status = result.success;
-      checked.set(id, { ...status, checkedAt: Date.now() });
-      stateVersion++;
+      state.checked.set(id, {
+        ...status,
+        checkedAt: yield* Clock.currentTimeMillis,
+      });
+      state.stateVersion++;
       logger.info("agent", "provider checked", {
         kind,
         id,
@@ -427,26 +450,31 @@ function check(id: AgentId) {
     // A failed probe leaves a stale snapshot. A broadcast must never trigger the next probe.
     yield* broadcastState(false, current);
   });
-  const fiber = Effect.runFork(supervised("Agents.check", probe));
+  const fiber = yield* forkForBackend(supervised("Agents.check", probe), {
+    startImmediately: true,
+  });
   checking.set(id, fiber);
   fiber.addObserver(() => {
     if (checking.get(id) === fiber) checking.delete(id);
   });
   return fiber;
-}
+}, undisturbed);
 
 export const refreshProviders = Effect.fn("Agents.refreshProviders")(function* (ids?: AgentId[]) {
   const all = ids ?? runnable(yield* getProviderSettings).map(({ entry }) => entry.id);
-  yield* Effect.forEach(all, (id) => Fiber.await(check(id)), { concurrency: 4, discard: true });
+  yield* Effect.forEach(all, (id) => Effect.flatMap(check(id), Fiber.await), {
+    concurrency: 4,
+    discard: true,
+  });
 });
 
-function recheck(id: AgentId) {
+const recheck = Effect.fnUntraced(function* (id: AgentId) {
   forgetCheck(id);
-  return check(id);
-}
+  return yield* check(id);
+});
 
 export const refreshProvider = (id: AgentId) =>
-  Effect.suspend(() => Effect.asVoid(Fiber.await(recheck(id))));
+  Effect.asVoid(Effect.flatMap(recheck(id), Fiber.await));
 
 const saveEntries = Effect.fnUntraced(
   function* (
@@ -516,32 +544,36 @@ const forget = Effect.fnUntraced(
     const sameAccount = captureAccount();
     const type = registeredAgents().get(kind);
     const active = yield* evaluate(
-      () => running.get(id) ?? (!remote && type ? startProvider(entry, type) : undefined),
+      () =>
+        providerState.current().running.get(id) ??
+        (!remote && type ? startProvider(entry, type) : undefined),
     );
     const revision = active?.revision;
     const live = () =>
       sameAccount() &&
       registeredAgents().get(kind) === type &&
-      running.get(id) === active &&
+      providerState.current().running.get(id) === active &&
       active?.revision === revision &&
       (!active || (active.type === type && active.owner === getOtterUser()));
-    const current = () =>
-      live() &&
-      (remote ? !agentExistsNow(id) : JSON.stringify(agentNow(id)) === JSON.stringify(entry));
-    if (!current()) return false;
+    const current = Effect.gen(function* () {
+      if (!live()) return false;
+      if (remote) return !(yield* agentExists(id));
+      return JSON.stringify(yield* getAgentEntry(id)) === JSON.stringify(entry);
+    });
+    if (!(yield* current)) return false;
     if (type && active?.provider.remove) {
       const removed = yield* Effect.result(active.provider.remove(settingsOf(type, entry)));
-      if (!current()) return false;
+      if (!(yield* current)) return false;
       if (removed._tag === "Failure")
         logger.info("agent", "not removed elsewhere", { id, error: String(removed.failure) });
     }
     const result = yield* Effect.result(
       forgetAgentSettings(id, registeredAgents("all").get(kind)?.secrets ?? [], remote, current),
     );
-    const stale = result._tag === "Failure" && !current();
+    const stale = result._tag === "Failure" && !(yield* current);
     if (live() && !(yield* agentExists(id))) {
       stopProvider(id);
-      known.delete(id);
+      (yield* providerState).known.delete(id);
     }
     if (stale) return false;
     yield* Effect.fromResult(result);
@@ -555,6 +587,7 @@ function followAgents(agents?: Set<string>) {
   const sameAccount = captureAccount();
   return Effect.gen(function* () {
     if (!sameAccount()) return;
+    const { known, running } = yield* providerState;
     const listed = new Map((yield* getProviderSettings).agents.map((a) => [a.id, a]));
     const removed = yield* Effect.filter([...known.values()], (a) =>
       listed.has(a.id) ? Effect.succeed(false) : Effect.map(agentExists(a.id), (kept) => !kept),
@@ -568,11 +601,11 @@ function followAgents(agents?: Set<string>) {
       const before = known.get(id);
       if (!entry || !type || !before) continue;
       const diff = changedSettings(before.settings, entry.settings);
-      if (Object.keys(diff).length > 0) restartIfNeeded(entry, type, diff);
+      if (Object.keys(diff).length > 0) yield* restartIfNeeded(entry, type, diff);
       else {
         const active = running.get(id);
         if (active) active.revision++;
-        recheck(id);
+        yield* recheck(id);
       }
     }
     yield* remember;
@@ -590,7 +623,7 @@ export const followProviders = Effect.gen(function* () {
   yield* subscribe(() =>
     onAgentTypesChanged((kind) => {
       const active = registeredAgents().get(kind);
-      for (const [id, service] of running) {
+      for (const [id, service] of providerState.current().running) {
         if (service.type.kind === kind && service.type !== active) stopProvider(id);
       }
       run(supervised("Agents.availability", followAgents()));
@@ -658,6 +691,7 @@ export const updateProviderSettings = Effect.fnUntraced(function* (
 ): Effect.fn.Return<ProvidersState, Error> {
   const sameAccount = captureAccount();
   const current = yield* getProviderSettings;
+  const { running } = yield* providerState;
   const changes: [AgentEntry, AgentType, Partial<AgentSettings>, Running | undefined][] = [];
   const agents = current.agents.map((entry) => {
     const type = registeredAgents().get(entry.kind);
@@ -679,9 +713,9 @@ export const updateProviderSettings = Effect.fnUntraced(function* (
     Effect.andThen(evaluate(() => requireAccount(sameAccount))),
     Effect.andThen(remember),
     Effect.andThen(
-      evaluate(() => {
+      Effect.gen(function* () {
         for (const [entry, type, change, active] of changes)
-          if (running.get(entry.id) === active) restartIfNeeded(entry, type, change);
+          if (running.get(entry.id) === active) yield* restartIfNeeded(entry, type, change);
       }),
     ),
     undisturbed,
@@ -690,22 +724,23 @@ export const updateProviderSettings = Effect.fnUntraced(function* (
   return yield* broadcastState();
 });
 
-function restartIfNeeded(
+const restartIfNeeded = Effect.fnUntraced(function* (
   entry: AgentEntry,
   type: AgentType,
   change: Record<string, unknown>,
-): void {
+) {
   const restart = (type.restartFields ?? []).some((key) => key in change);
   if (!restart && !("enabled" in change)) return;
   const enabled = settingsOf(type, entry).enabled;
   if (restart || !enabled) stopProvider(entry.id);
-  if (enabled) check(entry.id);
-}
+  if (enabled) yield* check(entry.id);
+});
 
 export function shutdownProviders(): void {
-  generation++;
-  for (const id of checking.keys()) forgetCheck(id);
-  for (const id of running.keys()) stopProvider(id);
-  checked.clear();
-  known.clear();
+  const state = providerState.current();
+  state.generation++;
+  for (const id of state.checking.keys()) forgetCheck(id);
+  for (const id of state.running.keys()) stopProvider(id);
+  state.checked.clear();
+  state.known.clear();
 }

@@ -21,7 +21,8 @@ import {
 import { claimDelivery } from "@otter/extension-mail/core/storage/delivery-receipts";
 import * as store from "@otter/extension-mail/core/storage/mail-store";
 import { listSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { gate } from "@otter/runtime/testing";
 
 const fetchAttachment = vi.hoisted(() => vi.fn<() => Promise<Uint8Array>>());
@@ -40,7 +41,7 @@ vi.mock("@otter/extension-mail/core/protocols/index", async (original) => ({
 }));
 vi.mock("@otter/extension-mail/core/sync/mail-sync", async (original) => ({
   ...(await original<typeof import("@otter/extension-mail/core/sync/mail-sync")>()),
-  syncAccount: vi.fn(),
+  syncAccount: () => Effect.void,
 }));
 
 const id = "mail@example.test";
@@ -84,7 +85,7 @@ beforeEach(async () => {
   db = new DatabaseSync(":memory:");
   files.set(recovery, Uint8Array.of(7));
   fetchAttachment.mockReset().mockResolvedValue(Uint8Array.of(1));
-  setPlatform({
+  setTestHost({
     database: () => db,
     files: {
       read: async (path: string) => files.get(path) ?? null,

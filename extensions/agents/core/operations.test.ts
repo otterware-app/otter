@@ -7,7 +7,8 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { bindAccountEvents } from "@otter/runtime/account-copy";
 import { operationRegistry } from "@otter/runtime/operations";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
 import { turnChat } from "./turn-chats.ts";
 
 const save = vi.fn(async () => "created");
@@ -52,7 +53,7 @@ vi.mock("./sessions.ts", () => ({
 }));
 vi.mock("./notifications.ts", () => ({ makeNotifications: Effect.succeed({ notifyAsk }) }));
 vi.mock("@otter/runtime/identity/realtime", () => ({
-  realtime: () => ({ setWatching: watchWindow, setWindowPresence: setPresence }),
+  realtime: { current: () => ({ setWatching: watchWindow, setWindowPresence: setPresence }) },
 }));
 const { agentOperations } = await import("./operations.ts");
 const scope = Scope.makeUnsafe();
@@ -63,7 +64,7 @@ afterAll(() => Effect.runPromise(Scope.close(scope, Exit.void)));
 const write = vi.fn(async () => {});
 beforeEach(() => {
   vi.clearAllMocks();
-  setPlatform({ files: { write } } as unknown as Platform);
+  setTestHost({ files: { write } } as unknown as Platform);
   bindAccountEvents("current");
 });
 const call = (name: keyof AgentOperations, params: unknown) =>

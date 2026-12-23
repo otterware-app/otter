@@ -75,16 +75,20 @@ preferences. Backend and client share [contracts](../packages/contracts/src) and
 | Web     | [One tab](../apps/otter-web/src/web/backend.ts) holds a Web Lock and hosts a [worker](../apps/otter-web/src/web/worker.ts) with SQLite on OPFS. [Routing](../apps/otter-web/src/web/worker-host.ts) sends replies and pickers to the initiating tab.                                                             |
 | iPhone  | Each app creates a [mobile host](../packages/mobile/src/start.ts) and connects it to core in its own runtime. The bridge copies messages. [Mail](../apps/otter-mail-mobile/src/core.ts) starts Mail. [Agents](../apps/otter-agents-mobile/src/core.ts) starts the chat runtime and agent and Drive integrations. |
 
-`startCore` creates one Effect `ManagedRuntime` and acquires the [host](../packages/runtime/src/host.ts).
+Each app passes [`hostLayer`](../packages/runtime/src/host.ts) to `startCore`. Each call creates
+an Effect `ManagedRuntime` with its own [services](../packages/runtime/src/services.ts), HTTP
+client and [state](../packages/runtime/src/scope.ts).
 [Identity](../packages/runtime/src/identity/start.ts) restores the account before domains read
 saved connections. Mail and Calendar can start together or independently. A Calendar-only host
-uses `modules: ["calendar"]` and can sync directly without a mailbox grant or message tables.
+uses `hostLayer(host, ["calendar"])` and can sync directly without a mailbox grant or message tables.
 The agent runtime is available to tools and chats independently of the Agents workspace.
 
 Core binds the operation tables and activates the host's bundled extensions. It then attaches
 account listeners and starts background refreshes after the first reads get a head start.
-A single backend owns the JavaScript runtime. Await `core.shutdown()` before replacing the
-platform or closing storage. Put new OS capabilities behind [Platform](../packages/runtime/src/platform.ts)
+Several backends can run in one JavaScript process. At an app boundary use that backend's
+`core.runPromise` or `core.runFork` and bind native callbacks when registering them.
+Await `core.shutdown()` before closing its storage. Put new OS capabilities behind
+[host services](../packages/runtime/src/services.ts)
 or the [client host](../packages/client/src/host.ts). Views use [ui](../packages/ui) or
 [ui-native](../packages/ui-native) and their host kits.
 
@@ -156,6 +160,10 @@ A type has one owner:
 Keep provider SDKs, React, TanStack Query, Zustand and platform callbacks at their natural
 boundaries.
 
+- Build external clients from [`httpClient`](../packages/runtime/src/http.ts). The shared fetch
+  transport turns off trace propagation. Each service handles its credentials, response
+  schemas, deadlines and retry decisions. Scope response bodies and stream large transfers.
+  Retry a write only when the service confirms that it rejected it.
 - Wrap throwing work in `evaluate` and Promise APIs in `attempt`. Pass the supplied abort signal
   when supported. An interrupted Promise can continue. Recheck the originating backend,
   account copy, connection, grant or activation before publishing, writing, reverting or retrying.
@@ -166,7 +174,8 @@ boundaries.
 - Acquire resources with a release action. Use [scoped subscriptions and background jobs](../packages/runtime/src/background.ts)
   for work that ends with the backend. A request can end before a refresh. A component can
   unmount before a response. Give timers, listeners and cache entries an explicit owner.
-- Use `backendCache` for backend-local state and `localState` for serialized device snapshots
+- Yield `backendState` for state owned by the backend. Its `.current()` accessor is for
+  synchronous code in the same context. Use `localState` for serialized device snapshots
   published after persistence. Serialize conflicting changes by their affected keys.
   [Accepted writes](../packages/runtime/src/writes.ts) can outlive a caller's deadline. Drain
   them before releasing storage. Lost confirmation of a send is an uncertain outcome. Preserve

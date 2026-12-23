@@ -10,7 +10,8 @@ import { readRevision } from "@otter/runtime/catalog/store";
 import { getKv } from "@otter/runtime/connections/state";
 import { accountDb, state } from "@otter/runtime/identity/account-store";
 import { databaseOf, makeSqlClient, migrate, script } from "@otter/runtime/sql-client";
-import { claimPlatform, type Platform, type SqlDatabase } from "@otter/runtime/platform";
+import { type Platform, type SqlDatabase } from "@otter/runtime/platform";
+import { openTestHost } from "@otter/runtime/test-host";
 
 const OWNERS = ["account", "calendar", "catalog", "connections", "mail"];
 const before = readFileSync(new URL("./fixtures/before-migrations.sql", import.meta.url), "utf8");
@@ -22,7 +23,7 @@ function open(seed = "") {
   const db = new DatabaseSync(":memory:");
   opened.push(db);
   db.exec(seed);
-  release = claimPlatform({
+  release = openTestHost({
     database: () => db as unknown as SqlDatabase,
     broadcast: () => {},
     log: () => {},

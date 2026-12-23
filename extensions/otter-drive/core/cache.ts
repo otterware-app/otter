@@ -1,4 +1,5 @@
-import { backendCache, broadcast, getOtterUser } from "@otter/core/extension-kit";
+import * as Clock from "effect/Clock";
+import { backendState, broadcast, getOtterUser } from "@otter/core/extension-kit";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type { DriveArtifact, DriveFolder } from "../shared/operations.ts";
@@ -11,7 +12,8 @@ function recent<K, A>(ttl: number) {
   return {
     get: Effect.fnUntraced(function* (key: K, read: Effect.Effect<A, Error>) {
       const current = values.get(key);
-      if (current && Date.now() - current.at < ttl) return yield* current.load;
+      const at = yield* Clock.currentTimeMillis;
+      if (current && at - current.at < ttl) return yield* current.load;
       const load: Effect.Effect<A, Error> = yield* Effect.cached(
         read.pipe(
           Effect.onError(() =>
@@ -21,11 +23,11 @@ function recent<K, A>(ttl: number) {
           ),
         ),
       );
-      values.set(key, { at: Date.now(), load });
+      values.set(key, { at, load });
       return yield* load;
     }),
-    set(key: K, value: A) {
-      values.set(key, { at: Date.now(), load: Effect.succeed(value) });
+    set(key: K, value: A, at: number) {
+      values.set(key, { at, load: Effect.succeed(value) });
     },
     remove(key: K) {
       values.delete(key);
@@ -52,17 +54,17 @@ function createCache(user: string) {
 }
 
 export type DriveCache = ReturnType<typeof createCache>;
-const host = backendCache((): { cache?: DriveCache } => ({}));
+const host = backendState((): { cache?: DriveCache } => ({}));
 
 export function releaseCache() {
-  const state = host();
+  const state = host.current();
   const old = state.cache;
   state.cache = undefined;
   if (old) Deferred.doneUnsafe(old.ended, Effect.void);
 }
 
 export function cacheFor(user: string): DriveCache {
-  const state = host();
+  const state = host.current();
   if (state.cache?.user !== user) {
     releaseCache();
     state.cache = createCache(user);
@@ -71,12 +73,12 @@ export function cacheFor(user: string): DriveCache {
 }
 
 export function current(cache: DriveCache) {
-  return host().cache === cache && getOtterUser()?.id === cache.user;
+  return host.current().cache === cache && getOtterUser()?.id === cache.user;
 }
 
-export function seen(cache: DriveCache, list: Artifact[]) {
+export function seen(cache: DriveCache, list: Artifact[], at: number) {
   for (const raw of list) {
-    cache.documents.set(raw.id, raw);
+    cache.documents.set(raw.id, raw, at);
     if (raw.preview && raw.currentVersion)
       cache.links.set(raw.id, { ...raw.preview, version: raw.currentVersion.number });
     else cache.links.delete(raw.id);
@@ -84,7 +86,7 @@ export function seen(cache: DriveCache, list: Artifact[]) {
 }
 
 export function forget(id?: string) {
-  const cache = host().cache;
+  const cache = host.current().cache;
   if (!cache) return;
   if (id) {
     cache.documents.remove(id);
@@ -95,7 +97,7 @@ export function forget(id?: string) {
 }
 
 export function changedElsewhere() {
-  const cache = host().cache;
+  const cache = host.current().cache;
   if (cache) {
     forget();
     cache.documents.clear();

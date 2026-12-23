@@ -1,8 +1,7 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
 import { splitAddressList } from "@otter/shared/mail-address";
 import { fromBase64, randomHex, sha256Hex, toBase64, utf8Encode } from "@otter/shared/bytes";
-import { platform } from "@otter/runtime/platform";
+import { UserFiles } from "@otter/runtime/interactions";
 import {
   MAX_ATTACHMENT_TOTAL_BYTES,
   type ComposeAttachment,
@@ -221,9 +220,9 @@ export const attachmentFingerprint = Effect.fnUntraced(function* (
 
 export const pickComposeAttachments = Effect.fnUntraced(function* (
   existingBytes: number,
-  files: ReturnType<typeof platform>["userFiles"] = platform().userFiles,
 ): Effect.fn.Return<{ attachments: ComposeAttachment[]; error?: string }, Error> {
-  const picked = yield* attempt(() => files.pick());
+  const files = yield* UserFiles;
+  const picked = yield* files.pick();
   const total = picked.reduce((sum, file) => sum + file.bytes.length, existingBytes);
   if (total > MAX_ATTACHMENT_TOTAL_BYTES) {
     return { attachments: [], error: "Attachments can total at most 25 MB." };

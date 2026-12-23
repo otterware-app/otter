@@ -1,3 +1,7 @@
+import * as Clock from "effect/Clock";
+import { HttpBody, HttpClient, HttpClientRequest, type HttpMethod } from "effect/http";
+import { httpClient, httpCause } from "@otter/runtime/http";
+import { Google } from "@otter/runtime/services";
 import { OperationFailed } from "@otter/contracts/failures";
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
@@ -13,11 +17,9 @@ import {
   ProviderSignedOut,
 } from "@otter/runtime/connections/provider-failure";
 import { SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/google";
-import { attempt } from "@otter/runtime/effects";
 import { findMeetingLink } from "@otter/contracts";
 import { wallClock } from "./wall-clock.ts";
 import { logger } from "@otter/runtime/logger";
-import { platform } from "@otter/runtime/platform";
 
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 import { beginCalendarWatch, calendarGuard } from "./calendar-watch.ts";
@@ -49,66 +51,84 @@ const tokenFailure = (error: Error) =>
     ? new ProviderSignedOut({ message: error.message })
     : providerFailure(error);
 
-type Init = { write?: boolean; method?: string; body?: string; assertActive?: () => void };
+const calendarClient = Effect.map(httpClient, (client) =>
+  client.pipe(
+    HttpClient.mapRequest((request) =>
+      request.url.startsWith("https://")
+        ? request
+        : HttpClientRequest.prependUrl(request, CALENDAR),
+    ),
+    HttpClient.withScope,
+  ),
+);
+type Init = {
+  write?: boolean;
+  method?: HttpMethod.HttpMethod;
+  body?: string;
+  assertActive?: () => void;
+};
 const askCalendar = Effect.fnUntraced(function* <A>(
   answer: S.ConstraintDecoder<A>,
   accountId: string,
   path: string,
   init: Init = {},
 ): Effect.fn.Return<A, CalendarFailure> {
-  const { assertActive, write, ...request } = init;
+  const { assertActive, write, method = "GET", body } = init;
   const lostAnswer = (cause: Error) =>
     write
       ? new CalendarWriteUncertain({ message: cause.message, cause })
       : connectionFailure(cause);
   const owner = mailboxSession(accountId);
   const check = calendarValue(calendarGuard(accountId, assertActive));
-  const { google } = platform();
+  const google = yield* Google;
+  const client = yield* calendarClient;
   for (let refreshed = false; ; refreshed = true) {
     yield* check;
-    const token = yield* attempt(() => google.getAccessToken(accountId)).pipe(
-      Effect.mapError(tokenFailure),
-    );
+    const token = yield* google.getAccessToken(accountId).pipe(Effect.mapError(tokenFailure));
     yield* check;
-    const response = yield* attempt((signal) =>
-      fetch(path.startsWith("https://") ? path : CALENDAR + path, {
-        ...request,
-        signal,
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      }),
-    ).pipe(Effect.mapError(lostAnswer));
-    if (!response.ok) yield* check;
-    if (response.status === 401 && !refreshed) {
-      if (response.body)
-        yield* attempt(() => response.body!.cancel()).pipe(Effect.mapError(providerFailure));
+    const request = HttpClientRequest.make(method)(path, {
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : HttpBody.raw(body),
+    }).pipe(HttpClientRequest.bearerToken(token));
+    const { status, text, headers } = yield* Effect.gen(function* () {
+      const response = yield* client
+        .execute(request)
+        .pipe(Effect.mapError((error) => lostAnswer(httpCause(error))));
+      const { status, headers } = response;
+      if (status < 200 || status >= 300) yield* check;
+      if (status === 401 && !refreshed) return { status, headers, text: "" };
+      const read = response.text.pipe(Effect.mapError((error) => lostAnswer(httpCause(error))));
+      const text = yield* status === 403 || status === 401
+        ? read.pipe(Effect.orElseSucceed(() => ""))
+        : read;
+      return { status, headers, text };
+    }).pipe(Effect.scoped);
+    if (status === 401 && !refreshed) {
       yield* check;
-      yield* attempt(() => google.getAccessToken(accountId, { forceRefresh: true })).pipe(
-        Effect.mapError(tokenFailure),
-      );
+      yield* google
+        .getAccessToken(accountId, { forceRefresh: true })
+        .pipe(Effect.mapError(tokenFailure));
       continue;
     }
-    const auth = response.status === 403 || response.status === 401;
-    const read = attempt(() => response.text()).pipe(Effect.mapError(lostAnswer));
-    const text = yield* auth ? read.pipe(Effect.orElseSucceed(() => "")) : read;
+    const auth = status === 403 || status === 401;
     if (
       auth &&
       /insufficient|scope|PERMISSION_DENIED|accessNotConfigured|has not been used/i.test(text)
     )
       return yield* Effect.fail(new NoCalendarAccess({ message: text.slice(0, 200) }));
-    if (!response.ok) {
-      const message = `Calendar API error: ${response.status} ${text.slice(0, 200)}`;
+    if (status < 200 || status >= 300) {
+      const message = `Calendar API error: ${status} ${text.slice(0, 200)}`;
       const refusal = providerRefusal(
-        response.status,
+        status,
         message,
-        retryAt(response.headers.get("Retry-After")),
+        retryAt(headers["retry-after"] ?? null, yield* Clock.currentTimeMillis),
       );
-      if (write && (response.status === 408 || response.status >= 500))
+      if (write && (status === 408 || status >= 500))
         return yield* new CalendarWriteUncertain({ message, cause: refusal });
       return yield* Effect.fail(refusal);
     }
     yield* calendarValue(owner.assertActive);
-    const value: unknown = yield* calendarValue(() => (text ? JSON.parse(text) : {}));
-    return yield* S.decodeUnknownEffect(answer)(value).pipe(
+    return yield* S.decodeUnknownEffect(S.fromJsonString(answer))(text || "{}").pipe(
       Effect.mapError((error) => new OperationFailed({ message: error.message })),
     );
   }
@@ -576,7 +596,7 @@ export const watchEvents = Effect.fnUntraced(function* (
       const current = channels[calendarId];
       if (
         current?.address === target.notificationUrl &&
-        current.expiration - Date.now() > RENEW_BEFORE_MS
+        current.expiration - (yield* Clock.currentTimeMillis) > RENEW_BEFORE_MS
       )
         continue;
       if (current) retired.push(current);
@@ -599,7 +619,8 @@ export const watchEvents = Effect.fnUntraced(function* (
           id: made.id,
           resourceId: made.resourceId,
           address: target.notificationUrl,
-          expiration: Number(made.expiration) || Date.now() + CHANNEL_TTL_S * 1000,
+          expiration:
+            Number(made.expiration) || (yield* Clock.currentTimeMillis) + CHANNEL_TTL_S * 1000,
         };
         created.push(channel);
         channels[calendarId] = channel;
@@ -612,7 +633,7 @@ export const watchEvents = Effect.fnUntraced(function* (
           id: "",
           resourceId: "",
           address: target.notificationUrl,
-          expiration: Date.now() + 2 * RENEW_BEFORE_MS,
+          expiration: (yield* Clock.currentTimeMillis) + 2 * RENEW_BEFORE_MS,
         };
         logger.info("calendar-watch", "Polling a calendar Google won't watch", {
           accountId,

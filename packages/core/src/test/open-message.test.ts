@@ -1,16 +1,17 @@
+import { testClock } from "@otter/runtime/testing";
 import { ProviderNotFound } from "@otter/contracts/failures";
 import { mailProvider } from "./mail-provider.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { CurrentLane, type Lane } from "@otter/runtime/connections/requests";
 import type { Opened } from "@otter/extension-mail/core/providers/provider";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
 import { openMessage as readMessage } from "@otter/extension-mail/core/open-message";
 
-const openMessage = (...args: Parameters<typeof readMessage>) =>
-  Effect.runPromise(readMessage(...args));
+const openMessage = (...args: Parameters<typeof readMessage>) => timer.run(readMessage(...args));
 
 const forgetMessage = vi.hoisted(() => vi.fn());
 let signal: AbortSignal | undefined;
@@ -52,7 +53,9 @@ vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({ forgetMessage }));
 const ME = "me@gmail.test";
 const detail = (id: string) => ({ id, bodyText: "Hi" }) as MessageDetail;
 
-beforeEach(() => {
+let timer: Awaited<ReturnType<typeof testClock>>;
+beforeEach(async () => {
+  timer = await testClock();
   signal = undefined;
   cached.clear();
   logged.length = 0;
@@ -61,14 +64,14 @@ beforeEach(() => {
   provider.getMessage.mockReset();
   provider.currentMessageId.mockReset();
   provider.currentMessageId.mockImplementation((_accountId, id) => id);
-  setPlatform({
+  setTestHost({
     log: (_level: string, _scope: string, message: string, data: unknown) =>
       logged.push({ message, data }),
   } as unknown as Platform);
 });
 
-afterEach(() => {
-  vi.useRealTimers();
+afterEach(async () => {
+  await timer.close();
 });
 
 describe("opening a message", () => {
@@ -92,13 +95,12 @@ describe("opening a message", () => {
   });
 
   it("gives up at its deadline, waiting its turn included, and logs no one's mail", async () => {
-    vi.useFakeTimers();
     provider.getMessage.mockImplementation((_accountId, _id, opened) => {
       opened?.mark("queued");
       return new Promise(() => {});
     });
     const opening = openMessage(ME, "m3").catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(30_000);
+    await timer.adjust(30_000);
     expect(await opening).toMatchObject({ _tag: "ProviderTimedOut" });
     expect(signal?.aborted).toBe(true);
     expect(JSON.stringify(logged)).not.toMatch(/me@gmail|m3/);

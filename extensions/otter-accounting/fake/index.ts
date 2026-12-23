@@ -13,6 +13,7 @@ import {
   entryQuerySchema,
   importLineSchema,
   updateWorkspaceSchema,
+  type Actor,
   type ApiError,
   type ImportLine,
   type Workspace,
@@ -65,18 +66,22 @@ const savedState = S.StructWithRest(
   [S.Record(recordKey, S.Unknown)],
 );
 type State = typeof savedState.Type;
+const readBody = S.decodeUnknownSync(S.fromJsonString(S.Unknown));
 const readState = S.decodeUnknownSync(S.fromJsonString(savedState));
 const readLine = S.decodeUnknownSync(importLineSchema);
 const readQuery = S.decodeUnknownSync(entryQuerySchema);
 const readCreate = S.decodeUnknownResult(createWorkspaceSchema);
 const readUpdate = S.decodeUnknownResult(updateWorkspaceSchema);
-let platform: Platform;
-let state: State | null = null;
-const ledgers = new Map<number, Ledger>();
+type Host = Pick<Platform, "files" | "database">;
+type Store = {
+  platform: Host;
+  ledgers: Map<number, Ledger>;
+  state?: State;
+};
 
 const tables = (n: number) => `fake_ledger_${n}_`;
 
-function makeLedger(n: number) {
+function makeLedger(platform: Host, n: number) {
   const db = platform.database();
   const named = (query: string) => query.replaceAll("ledger_", tables(n));
   const client = makeSqlClient({
@@ -89,13 +94,13 @@ function makeLedger(n: number) {
   return { ...openLedger(), provide, run };
 }
 type Ledger = ReturnType<typeof makeLedger>;
-function ledgerOf(n: number) {
+function ledgerOf({ platform, ledgers }: Store, n: number) {
   let ledger = ledgers.get(n);
-  if (!ledger) ledgers.set(n, (ledger = makeLedger(n)));
+  if (!ledger) ledgers.set(n, (ledger = makeLedger(platform, n)));
   return ledger;
 }
 const tableNames = S.decodeUnknownSync(S.Array(S.Struct({ name: S.String })));
-function dropTables(prefix: string) {
+function dropTables(platform: Host, prefix: string) {
   const sql = makeSqlClient(platform.database());
   const pattern = prefix.replaceAll("_", "\\_") + "%";
   Effect.runSync(
@@ -110,16 +115,17 @@ function dropTables(prefix: string) {
   );
 }
 
-const save = () => platform.files.write(FILE, JSON.stringify(state));
+const save = ({ platform, state }: Store) => platform.files.write(FILE, JSON.stringify(state));
 
-async function load(): Promise<State> {
-  if (state) return state;
+async function load(store: Store): Promise<State> {
+  if (store.state) return store.state;
+  const { platform } = store;
   const bytes = await platform.files.read(FILE);
   const saved = bytes ? readState(utf8Decode(bytes)) : null;
-  if (saved?.version === STATE_VERSION) return (state = saved);
-  dropTables("fake_ledger_");
+  if (saved?.version === STATE_VERSION) return (store.state = saved);
+  dropTables(platform, "fake_ledger_");
   const createdAt = new Date(Date.now() - 200 * DAY).toISOString();
-  state = {
+  store.state = {
     version: STATE_VERSION,
     next: 3,
     workspaces: [
@@ -127,11 +133,11 @@ async function load(): Promise<State> {
       { n: 2, id: "ws-holding", name: "Holding", kind: "holding", currency: "EUR", createdAt },
     ],
   };
-  seedPersonal(ledgerOf(1), Date.now());
-  seedHolding(ledgerOf(2), Date.now());
-  await seedReceipts(state.workspaces[0]!, ledgerOf(1));
-  await save();
-  return state;
+  seedPersonal(ledgerOf(store, 1), Date.now());
+  seedHolding(ledgerOf(store, 2), Date.now());
+  await seedReceipts(platform.files, store.state.workspaces[0]!, ledgerOf(store, 1));
+  await save(store);
+  return store.state;
 }
 
 function random(seed: number) {
@@ -431,7 +437,11 @@ function seedPersonal(ledger: Ledger, now: number): void {
   );
 }
 
-async function seedReceipts(workspace: Listed, ledger: Ledger): Promise<void> {
+async function seedReceipts(
+  files: Platform["files"],
+  workspace: Listed,
+  ledger: Ledger,
+): Promise<void> {
   const latest = (q: string) => ledger.run(ledger.entries(readQuery({ q, limit: 1 }))).data[0];
   for (const [q, merchant, read] of [
     ["decathlon", "Decathlon", true],
@@ -444,7 +454,7 @@ async function seedReceipts(workspace: Listed, ledger: Ledger): Promise<void> {
       `<!doctype html><meta charset="utf-8"><title>${merchant}</title><h1>${merchant}</h1><p>Receipt of ${entry.bookedOn}</p><p>Total paid: € ${total}</p>`,
     );
     const sha256 = await Effect.runPromise(sha256Hex(bytes));
-    await platform.files.write(proofFile(workspace, sha256), bytes);
+    await files.write(proofFile(workspace, sha256), bytes);
     const { data } = ledger.run(
       ledger.addProof(ROBIN, {
         name: `${merchant} receipt.html`,
@@ -523,6 +533,8 @@ function seedHolding(ledger: Ledger, now: number): void {
 }
 
 async function proofBytes(
+  store: Store,
+  actor: Actor,
   workspace: Listed,
   method: string,
   path: string[],
@@ -530,8 +542,7 @@ async function proofBytes(
   headers: Headers,
   sent: unknown,
 ): Promise<Response | null> {
-  const ledger = ledgerOf(workspace.n);
-  const actor = { id: getOtterUser()!.id, name: getOtterUser()!.name ?? "" };
+  const ledger = ledgerOf(store, workspace.n);
   const ask = (asked: { method: string; path: string[]; body?: unknown }) =>
     ledger.run(
       handleLedgerRequest(ledger, {
@@ -547,7 +558,7 @@ async function proofBytes(
     const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", sent as BufferSource))]
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
-    await platform.files.write(proofFile(workspace, sha256), sent);
+    await store.platform.files.write(proofFile(workspace, sha256), sent);
     const origin = url.searchParams.get("origin");
     const answered = ask({
       method,
@@ -569,7 +580,7 @@ async function proofBytes(
     if ("file" in answered || answered.status !== 200)
       return fail(404, "not_found", "No such proof.");
     const proof = (answered.body as { data: { sha256: string; contentType: string } }).data;
-    const bytes = await platform.files.read(proofFile(workspace, proof.sha256));
+    const bytes = await store.platform.files.read(proofFile(workspace, proof.sha256));
     return bytes
       ? new Response(bytes as BodyInit, { headers: { "content-type": proof.contentType } })
       : fail(404, "not_found", "That proof's file is gone.");
@@ -654,17 +665,24 @@ const fail = (status: number, code: string, message: string) =>
   json({ error: { code, message } } satisfies ApiError, status);
 
 async function answer(
+  store: Store,
   url: URL,
   method: string,
   headers: Headers,
   sent: unknown,
 ): Promise<Response> {
-  const body = typeof sent === "string" ? (JSON.parse(sent) as unknown) : undefined;
+  const text =
+    sent instanceof Uint8Array &&
+    headers.get("content-type") === "application/json" &&
+    !url.pathname.endsWith("/proofs")
+      ? utf8Decode(sent)
+      : sent;
+  const body = typeof text === "string" ? readBody(text) : undefined;
   const user = getOtterUser();
   if (!user || !headers.get("authorization")) return fail(401, "unauthorized", "Not signed in.");
   const actor = { id: user.id, name: user.name ?? user.email };
   if (url.pathname === `/api/${API_VERSION}/bank`) {
-    const s = await load();
+    const s = await load(store);
     if (method === "PUT")
       try {
         s.application = (
@@ -677,17 +695,17 @@ async function answer(
       const kept = applicationOf(s, user.id);
       if (kept)
         for (const w of s.workspaces) {
-          const ledger = ledgerOf(w.n);
+          const ledger = ledgerOf(store, w.n);
           await Effect.runPromise(ledger.provide(endFeeds(ledger, madeUpHost, kept)));
         }
       delete s.application;
     }
-    if (method !== "GET") await save();
+    if (method !== "GET") await save(store);
     return json({ data: { appId: s.application ?? null, redirectUrl: madeUpHost.redirectUrl } });
   }
   const base = `/api/${API_VERSION}/workspaces`;
   if (!url.pathname.startsWith(base)) return fail(404, "not_found", "No such route.");
-  const s = await load();
+  const s = await load(store);
   const [id, ...path] = url.pathname.slice(base.length).split("/").filter(Boolean);
   const shown = ({ id, name, kind, currency, createdAt }: Listed): Workspace => ({
     id,
@@ -710,7 +728,7 @@ async function answer(
       createdAt: new Date().toISOString(),
     };
     s.workspaces.push(made);
-    await save();
+    await save(store);
     return json({ data: shown(made) }, 201);
   }
 
@@ -721,21 +739,21 @@ async function answer(
       const input = readUpdate(body);
       if (input._tag === "Failure") return fail(400, "invalid", "Give the workspace a name.");
       workspace.name = input.success.name;
-      await save();
+      await save(store);
       return json({ data: shown(workspace) });
     }
     if (method === "DELETE") {
       s.workspaces = s.workspaces.filter((w) => w !== workspace);
-      ledgers.delete(workspace.n);
-      dropTables(tables(workspace.n));
-      await save();
+      store.ledgers.delete(workspace.n);
+      dropTables(store.platform, tables(workspace.n));
+      await save(store);
       return json({ data: null });
     }
     return fail(404, "not_found", "No such route.");
   }
 
   if (path[0] === "proofs") {
-    const kept = await proofBytes(workspace, method, path, url, headers, sent);
+    const kept = await proofBytes(store, actor, workspace, method, path, url, headers, sent);
     if (kept) return kept;
   }
   const asked = {
@@ -747,7 +765,7 @@ async function answer(
     role: "owner" as const,
     workspace,
   };
-  const ledger = ledgerOf(workspace.n);
+  const ledger = ledgerOf(store, workspace.n);
   const answered =
     (await Effect.runPromise(
       ledger.provide(
@@ -769,15 +787,18 @@ async function answer(
   return json(answered.body, answered.status);
 }
 
-export function installFakeAccounting(appPlatform: Platform): void {
-  platform = appPlatform;
-  const next = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
+export function installFakeAccounting(
+  platform: Host,
+  next: typeof globalThis.fetch = globalThis.fetch,
+): typeof globalThis.fetch {
+  const store: Store = { platform, ledgers: new Map() };
+  return async (input, init) => {
     const request = input instanceof Request ? input : null;
     const url = new URL(request ? request.url : String(input));
     if (url.origin !== DEFAULT_API_URL) return next(input, init);
     const sent = init?.body;
     const response = await answer(
+      store,
       url,
       (init?.method ?? request?.method ?? "GET").toUpperCase(),
       new Headers(init?.headers ?? request?.headers),

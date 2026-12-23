@@ -1,3 +1,4 @@
+import { mockHttp } from "@otter/runtime/testing";
 import { mailProvider } from "./mail-provider.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
@@ -21,12 +22,8 @@ import { addImapAccount, signInImap } from "@otter/extension-mail/core/operation
 
 import { closeMailbox } from "@otter/runtime/connections/session";
 import { bindAccountEvents } from "@otter/runtime/account-copy";
-import {
-  setPlatform,
-  type GoogleAuth,
-  type MicrosoftAuth,
-  type Platform,
-} from "@otter/runtime/platform";
+import { type GoogleAuth, type MicrosoftAuth, type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { drainWrites, writesUnderway } from "@otter/runtime/writes";
 import { answering, gate } from "@otter/runtime/testing";
 
@@ -70,7 +67,7 @@ vi.mock("@otter/extension-mail/core/protocols/index", async (original) => ({
 }));
 vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   forgetAccount: (id: string) => closeMailbox(id),
-  syncAccount: actions.sync,
+  syncAccount: (...args: unknown[]) => Effect.sync(() => actions.sync(...args)),
 }));
 vi.mock("@otter/extension-mail/core/storage/mail-store", () => ({
   removeAccountData: (...args: unknown[]) => Effect.sync(() => actions.removeData(...args)),
@@ -131,7 +128,7 @@ function host() {
   const google = vi.fn<GoogleAuth["addAccount"]>();
   const microsoft = vi.fn<MicrosoftAuth["addAccount"]>();
   const broadcast = vi.fn();
-  setPlatform({
+  setTestHost({
     files: {
       read: async (name: string) =>
         files.has(name) ? new TextEncoder().encode(files.get(name)!) : null,
@@ -143,10 +140,10 @@ function host() {
     google: {
       addAccount: google,
       isSignedIn: () => true,
-      removeTokens: actions.removeProvider,
-      getAccessToken: async () => "mock",
+      removeTokens: answering(actions.removeProvider),
+      getAccessToken: () => Effect.succeed("mock"),
     },
-    microsoft: { available: async () => true, addAccount: microsoft },
+    microsoft: { available: () => Effect.succeed(true), addAccount: microsoft },
   } as unknown as Platform);
   return { files, write, vault, secrets, broadcast, google, microsoft };
 }
@@ -172,7 +169,7 @@ beforeEach(() => {
   actions.connectImap.mockResolvedValue({ logout: () => Effect.void });
   actions.connectSmtp.mockResolvedValue({ quit: () => Effect.void });
   actions.readProfile.mockResolvedValue({});
-  vi.stubGlobal("fetch", async () => Response.json(await actions.readProfile()));
+  mockHttp(async () => Response.json(await actions.readProfile()));
   actions.getSignature.mockResolvedValue("before");
   actions.sendAs.mockResolvedValue([]);
 });
@@ -185,8 +182,8 @@ describe("Mailbox authorization", () => {
       bindAccountEvents("A");
       if (provider === "gmail") await Effect.runPromise(addAccount(mailbox));
       const pending = delayed({ ...mailbox, name: "stale", granted: ["mail" as const] });
-      device.google.mockImplementation(pending.run);
-      device.microsoft.mockImplementation(pending.run);
+      device.google.mockImplementation(answering(pending.run));
+      device.microsoft.mockImplementation(answering(pending.run));
       const signIn =
         provider === "gmail"
           ? Effect.runPromise(accounts.addAccount({ email: id }))
@@ -208,7 +205,7 @@ describe("Mailbox authorization", () => {
     const device = host();
     await Effect.runPromise(addAccount(mailbox));
     const pending = delayed({ ...mailbox, granted: ["calendar" as const] });
-    device.google.mockImplementation(pending.run);
+    device.google.mockImplementation(answering(pending.run));
     const signIn = Effect.runPromise(accounts.addAccount({}));
     await pending.started;
     await Effect.runPromise(removeAccount(id));

@@ -3,7 +3,7 @@ import { getSyncedPreference } from "@otter/client/preferences";
 import { settingsApi } from "@otter/client/settings";
 import { bucket, startHeartbeat, startUsage, type UsageEvents } from "@otter/client/usage";
 import { runsOn } from "@otter/contracts/extensions";
-import { startCore } from "@otter/core";
+import { hostLayer, startCore } from "@otter/core";
 import { mailApi } from "@otter/extension-mail/client/api";
 import { parseCustomMailboxes } from "@otter/extension-mail/client/custom-mailboxes";
 import { startPhoneReports, followPhoneReports } from "@otter/mobile/error-reports";
@@ -50,33 +50,31 @@ async function startMail() {
     usage,
   });
   const fixtures = fake ? await import("@otter/core/fake") : undefined;
-  const platform = fixtures
+  const demo = fixtures
     ? await fixtures.withFakeServices(host.platform, {
         gmailMessages: benchmark ? 50_000 : undefined,
       })
-    : host.platform;
+    : undefined;
+  const platform = demo ?? host.platform;
   const extensions = mobileExtensions.filter((extension) => runsOn(extension.manifest, "ios"));
   if (legacy) await importSwiftMailState(platform.files, legacy);
   const core = await startCore(
-    platform,
+    hostLayer(platform, ["mail"]),
     fixtures ? fixtures.withFakeAgents(extensions) : extensions,
-    {
-      modules: ["mail"],
-    },
   );
-  host.connect(core.rpc);
+  host.connect(core);
   if (reports) followPhoneReports(reports);
   startUsage();
   startHeartbeat(usageSnapshot);
-  if (!benchmark || !fixtures) return;
+  if (!benchmark || !fixtures || !demo) return;
   // A fresh install would ask for notifications at the replay's first new mail, mid-measurement.
   await settingsApi.set({ notificationsMode: "off" });
-  const { largeGmailAccountId, stageLargeGmailChanges } = fixtures;
+  const { largeGmailAccountId } = fixtures;
   benchmarkMailbox = {
     accountId: largeGmailAccountId,
     auto: benchmarkMode === "auto",
     async stageChanges(count) {
-      await stageLargeGmailChanges(largeGmailAccountId, count);
+      await demo.stageLargeGmailChanges(largeGmailAccountId, count);
     },
   };
 }

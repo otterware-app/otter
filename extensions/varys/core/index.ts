@@ -10,8 +10,9 @@ import {
   getOtterUser,
   logger,
   onOtterAccountChange,
-  platform,
+  Device,
   providersState,
+  sdkFetch,
   subscribe,
   supervised,
   type AgentId,
@@ -44,11 +45,10 @@ function agentOf(params: unknown): AgentId {
 }
 
 /** How the grant is listed in varys's Settings → Sharing & access. */
-function appName(): string {
-  const { kind, deviceName } = platform();
+const appName = Effect.map(Device, ({ kind, deviceName }) => {
   if (kind === "web") return "Otter on the web";
   return deviceName ? `Otter on ${deviceName}` : "Otter";
-}
+});
 
 const agent = (id: AgentId) => extensionAgent(id, varysAgent);
 
@@ -62,7 +62,8 @@ const syncRelay = Effect.fn("Varys.relay")(function* (
   yield* Effect.uninterruptible(
     Effect.gen(function* () {
       if (getOtterUser() && !settings.relayChannel) {
-        const relayChannel = yield* run(() => registerRelay(current, client, appName()));
+        const name = yield* appName;
+        const relayChannel = yield* run(() => registerRelay(current, client, name));
         if (relayChannel) yield* connection.save({ relayChannel });
       } else if (!getOtterUser() && settings.relayChannel) {
         yield* run(() => removeRelay(current, client, settings));
@@ -105,12 +106,14 @@ const operations = {
       const id = yield* evaluate(() => agentOf(params));
       const connection = yield* agent(id);
       const { settings, provider, run } = connection;
+      const name = yield* appName;
       const installation = settings.installation || crypto.randomUUID();
       const code = yield* evaluate(() => credentials(params));
+      const fetch = yield* sdkFetch;
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
           const { address, agentId, token } = yield* run(() =>
-            answered(() => pair({ ...code, name: appName(), installation }), code.code),
+            answered(() => pair({ ...code, name, installation, fetch }), code.code),
           );
           yield* connection.save(
             { address, agentId, installation, relayChannel: "" },
@@ -151,7 +154,7 @@ const operations = {
         ...(!revoked && {
           notice:
             "Disconnected here, but varys couldn't be reached. Remove “" +
-            appName() +
+            (yield* appName) +
             "” in varys's Sharing & access.",
         }),
       };

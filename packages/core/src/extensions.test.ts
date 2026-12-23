@@ -17,7 +17,8 @@ import { gate } from "@otter/runtime/testing";
 import { registeredConnections, connectionProviders } from "@otter/runtime/connections/registry";
 import { operationRegistry } from "@otter/runtime/operations";
 import { followUiPreferences } from "@otter/runtime/modules";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { contributedTools, registerAgentTools } from "@otter/runtime/tools";
 import { agentTools, type AgentTool } from "@otter/extension-agents/core/tools/index";
 import type { AgentType } from "@otter/contracts/agent-provider";
@@ -142,7 +143,7 @@ describe("activating extensions", () => {
 
   it("gives an extension's tools only while the user has it on: its Lab, then its module", async () => {
     const host = { releaseTrack: "dev" } as Platform;
-    setPlatform(host);
+    setTestHost(host);
     const tools = () =>
       Effect.runSync(agentTools({ mode: () => "full-access", turn: () => null })).map(
         (t) => t.name,
@@ -212,7 +213,7 @@ it("continues activation and shutdown when an extension's cleanup throws", async
 });
 
 it("ties registrations and their disposers to the host that activated them", async () => {
-  setPlatform({ releaseTrack: "dev" } as Platform);
+  setTestHost({ releaseTrack: "dev" } as Platform);
   const tool = { name: "fixture" } as AgentTool;
   const extension = {
     manifest: manifest("fixture", ["fixture"], true),
@@ -225,7 +226,7 @@ it("ties registrations and their disposers to the host that activated them", asy
   const first = scope;
   expect(registeredAgents().has("fixture")).toBe(true);
   expect(Effect.runSync(contributedTools)).toEqual([tool]);
-  setPlatform({ releaseTrack: "dev" } as Platform);
+  setTestHost({ releaseTrack: "dev" } as Platform);
   expect(registeredAgents().size).toBe(0);
   expect(Effect.runSync(contributedTools)).toEqual([]);
   scope = Scope.makeUnsafe();

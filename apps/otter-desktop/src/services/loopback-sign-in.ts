@@ -4,7 +4,12 @@ import type * as http from "node:http";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
-import { requestFailure, SignInCancelledError, SignInTimedOutError } from "@otter/core";
+import {
+  backendState,
+  requestFailure,
+  SignInCancelledError,
+  SignInTimedOutError,
+} from "@otter/core";
 import { asError } from "@otter/shared/effects";
 import { signInPage } from "@otter/shared/sign-in-page";
 
@@ -108,16 +113,20 @@ function requestCode(
 }
 
 export function loopbackSignIn(provider: Provider, endpoint: string) {
-  const port = Semaphore.makeUnsafe(1);
-  let current: Deferred.Deferred<never, SignInCancelledError> | undefined;
+  const pending = backendState(() => ({
+    port: Semaphore.makeUnsafe(1),
+    current: undefined as Deferred.Deferred<never, SignInCancelledError> | undefined,
+  }));
   const cancelSignIn = () => {
+    const { current } = pending.current();
     if (current) Deferred.doneUnsafe(current, Effect.fail(new SignInCancelledError()));
   };
 
   const authorize = Effect.fnUntraced(function* (parameters: AuthorizationParameters) {
+    const state = yield* pending;
     cancelSignIn();
     const cancelled = Deferred.makeUnsafe<never, SignInCancelledError>();
-    current = cancelled;
+    state.current = cancelled;
     const signIn = Effect.gen(function* () {
       const params = yield* parameters;
       return yield* Effect.acquireUseRelease(
@@ -138,11 +147,11 @@ export function loopbackSignIn(provider: Provider, endpoint: string) {
     );
     return yield* Effect.raceFirst(
       Deferred.await(cancelled),
-      Semaphore.withPermit(port, signIn),
+      Semaphore.withPermit(state.port, signIn),
     ).pipe(
       Effect.ensuring(
         Effect.sync(() => {
-          if (current === cancelled) current = undefined;
+          if (state.current === cancelled) state.current = undefined;
         }),
       ),
     );

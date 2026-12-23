@@ -1,7 +1,9 @@
+import { mockHttp } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import {
   getOtterUser,
   loadOtterAccount,
@@ -59,8 +61,8 @@ beforeEach(async () => {
   relay.sessions.clear();
   relay.devices.clear();
   calls.length = 0;
-  vi.stubGlobal("fetch", vi.fn(fakeRelay));
-  setPlatform({
+  mockHttp(vi.fn(fakeRelay));
+  setTestHost({
     database: () => database,
     kind: "mobile",
     relayUrl: "https://relay.phone.test",

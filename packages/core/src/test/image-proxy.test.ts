@@ -1,3 +1,4 @@
+import { mockHttp } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { proxyRemoteImage } from "@otter/extension-mail/core/image-proxy";
@@ -5,10 +6,7 @@ import { proxyRemoteImage } from "@otter/extension-mail/core/image-proxy";
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function serve(body: BodyInit, headers: Record<string, string> = {}) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response(body, { headers })),
-  );
+  mockHttp(vi.fn(async () => new Response(body, { headers })));
 }
 
 afterEach(() => {

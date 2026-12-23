@@ -17,17 +17,26 @@ vi.mock("../backend-protocol.ts", async (original) => ({
 
 import { MICROSOFT_AUTHORITY } from "@otter/contracts";
 import { GRAPH_ME_URL } from "@otter/core";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import {
+  mockHttp,
+  mockTransport,
+  setTestHttpClient,
+  testClock,
+  setTestHost,
+  type Platform,
+} from "@otter/core/testing";
 
 import { microsoftAuth } from "./microsoft-oauth.ts";
 
-const realFetch = globalThis.fetch;
 let authorized = "";
 const tokenScopes: string[] = [];
 
+let time: Awaited<ReturnType<typeof testClock>>;
+
 beforeEach(async () => {
-  process.env.OTTER_MICROSOFT_CLIENT_ID = "client";
-  setPlatform({
+  time = await testClock();
+  vi.stubEnv("OTTER_MICROSOFT_CLIENT_ID", "client");
+  setTestHost({
     files: { read: async () => null },
     broadcast: vi.fn(),
     log: vi.fn(),
@@ -39,33 +48,36 @@ beforeEach(async () => {
     if (kind === "openExternal") {
       const consent = new URL(params.url!).searchParams;
       authorized = consent.get("scope") ?? "";
-      await realFetch(`${consent.get("redirect_uri")}?state=${consent.get("state")}&code=code`);
+      await fetch(`${consent.get("redirect_uri")}?state=${consent.get("state")}&code=code`);
     }
   });
-  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
-    const url = String(input);
+  mockHttp(async (url, init) => {
     if (url === `${MICROSOFT_AUTHORITY}/token`) {
-      tokenScopes.push(new URLSearchParams(String(init?.body)).get("scope") ?? "");
+      const params = await new Request(url, init).formData();
+      tokenScopes.push(String(params.get("scope") ?? ""));
       return Response.json({ access_token: "access", refresh_token: "refresh", expires_in: 3600 });
     }
     if (url.startsWith(GRAPH_ME_URL.split("?")[0]!)) {
       return Response.json({ mail: "me@contoso.test", displayName: "Me" });
     }
-    if (url.startsWith("http://127.0.0.1:")) return realFetch(input, init);
     throw new Error(`Unexpected request: ${url}`);
   });
 });
 
 afterEach(async () => {
-  vi.unstubAllGlobals();
+  await time.close();
+  setTestHttpClient();
+  vi.unstubAllEnvs();
   await fs.rm(stateDir.path, { recursive: true, force: true });
 });
 
 it("asks Microsoft only for the services chosen, at sign-in and on every refresh", async () => {
-  await expect(microsoftAuth.addAccount("me@contoso.test", ["calendar"])).resolves.toMatchObject({
+  await expect(
+    time.run(microsoftAuth.addAccount("me@contoso.test", ["calendar"])),
+  ).resolves.toMatchObject({
     email: "me@contoso.test",
   });
-  await microsoftAuth.getAccessToken("me@contoso.test", { forceRefresh: true });
+  await time.run(microsoftAuth.getAccessToken("me@contoso.test", { forceRefresh: true }));
   for (const scope of [authorized, ...tokenScopes]) {
     expect(scope).toContain("Calendars.ReadWrite");
     expect(scope).not.toContain("Mail.");
@@ -75,11 +87,11 @@ it("asks Microsoft only for the services chosen, at sign-in and on every refresh
 
 it("adds shared scopes only on request, and keeps address-only access through refresh", async () => {
   const id = "me@contoso.test";
-  await microsoftAuth.addAccount(id, ["mail"]);
+  await time.run(microsoftAuth.addAccount(id, ["mail"]));
   expect(authorized).not.toContain(".Shared");
   expect(authorized).not.toContain("User.ReadBasic.All");
-  await microsoftAuth.addAccount(id, ["mail"], undefined, "address");
-  await microsoftAuth.getAccessToken(id, { forceRefresh: true });
+  await time.run(microsoftAuth.addAccount(id, ["mail"], undefined, "address"));
+  await time.run(microsoftAuth.getAccessToken(id, { forceRefresh: true }));
   for (const scope of [authorized, ...tokenScopes.slice(1)]) {
     expect(scope).toContain("Mail.ReadWrite.Shared");
     expect(scope).toContain("Mail.Send.Shared");
@@ -89,7 +101,7 @@ it("adds shared scopes only on request, and keeps address-only access through re
 
 it("doesn’t save a different account chosen during shared mailbox consent", async () => {
   await expect(
-    microsoftAuth.addAccount("other@contoso.test", ["mail"], undefined, "directory"),
+    time.run(microsoftAuth.addAccount("other@contoso.test", ["mail"], undefined, "directory")),
   ).rejects.toThrow("Choose other@contoso.test");
   expect(microsoftAuth.isSignedIn("me@contoso.test")).toBe(false);
   expect(await fs.readdir(stateDir.path)).toEqual([]);
@@ -101,11 +113,13 @@ it("keeps a rotated Microsoft grant in the installed sealed format", async () =>
     email: "me@contoso.test",
     refreshTokens: { desktop: "refresh" },
   };
-  await microsoftAuth.addDemoAccount!(mailbox);
-  vi.stubGlobal("fetch", async () =>
+  await time.run(microsoftAuth.addDemoAccount!(mailbox));
+  mockHttp(async () =>
     Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 3600 }),
   );
-  expect(await microsoftAuth.getAccessToken(mailbox.email, { forceRefresh: true })).toBe("new");
+  expect(await time.run(microsoftAuth.getAccessToken(mailbox.email, { forceRefresh: true }))).toBe(
+    "new",
+  );
   const file = JSON.parse(
     await fs.readFile(path.join(stateDir.path, "microsoft-tokens.json"), "utf8"),
   );
@@ -117,17 +131,19 @@ it("keeps a rotated Microsoft grant in the installed sealed format", async () =>
 });
 
 it("discards a Microsoft identity response from the previous host", async () => {
-  const request = globalThis.fetch;
-  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
-    if (String(input) === GRAPH_ME_URL) setPlatform({} as Platform);
-    return request(input, init);
+  const request = mockTransport();
+  mockHttp(async (url, init) => {
+    if (url === GRAPH_ME_URL) setTestHost({} as Platform);
+    return request(url, init);
   });
   await expect(
-    microsoftAuth.addDemoAccount!({
-      provider: "outlook",
-      email: "me@contoso.test",
-      refreshTokens: { desktop: "refresh" },
-    }),
+    time.run(
+      microsoftAuth.addDemoAccount!({
+        provider: "outlook",
+        email: "me@contoso.test",
+        refreshTokens: { desktop: "refresh" },
+      }),
+    ),
   ).rejects.toThrow("Otter account changed");
   expect(microsoftAuth.isSignedIn("me@contoso.test")).toBe(false);
   expect(await fs.readdir(stateDir.path)).toEqual([]);
@@ -139,12 +155,15 @@ it("retries a locked keychain without losing the installed Microsoft grant", asy
   const saved = JSON.stringify({ version: 1, accounts: { [id]: "sealed" } });
   await fs.writeFile(file, saved);
   requestMain.mockRejectedValueOnce(new Error("locked"));
-  await microsoftAuth.load();
+  await time.run(microsoftAuth.load());
   expect(microsoftAuth.isSignedIn(id)).toBe(false);
   requestMain.mockResolvedValueOnce([
-    JSON.stringify({ accessToken: "cached", expiresAt: Date.now() + 3600_000 }),
+    JSON.stringify({
+      accessToken: "cached",
+      expiresAt: time.clock.currentTimeMillisUnsafe() + 3600_000,
+    }),
   ]);
-  expect(await microsoftAuth.getAccessToken(id)).toBe("cached");
+  expect(await time.run(microsoftAuth.getAccessToken(id))).toBe("cached");
   expect(microsoftAuth.isSignedIn(id)).toBe(true);
   expect(await fs.readFile(file, "utf-8")).toBe(saved);
 });
@@ -157,10 +176,10 @@ it("preserves the original encryption failure and can retry a Microsoft sign-in"
   };
   const error = new Error("Encryption failed");
   requestMain.mockRejectedValueOnce(error);
-  await expect(microsoftAuth.addDemoAccount!(mailbox)).rejects.toBe(error);
+  await expect(time.run(microsoftAuth.addDemoAccount!(mailbox))).rejects.toBe(error);
   expect(microsoftAuth.isSignedIn(mailbox.email)).toBe(false);
   expect(await fs.readdir(stateDir.path)).toEqual([]);
-  await microsoftAuth.addDemoAccount!(mailbox);
+  await time.run(microsoftAuth.addDemoAccount!(mailbox));
   expect(microsoftAuth.isSignedIn(mailbox.email)).toBe(true);
 });
 
@@ -168,7 +187,7 @@ it("shares a refused refresh and removes only that Microsoft grant", async () =>
   const file = path.join(stateDir.path, "microsoft-tokens.json");
   const cached = {
     accessToken: "cached",
-    expiresAt: Date.now() + 3600_000,
+    expiresAt: time.clock.currentTimeMillisUnsafe() + 3600_000,
     refreshToken: null,
     extra: true,
   };
@@ -188,12 +207,12 @@ it("shares a refused refresh and removes only that Microsoft grant", async () =>
   const refresh = vi.fn(async () =>
     Response.json({ error: "interaction_required" }, { status: 400 }),
   );
-  vi.stubGlobal("fetch", refresh);
-  await microsoftAuth.load();
-  expect(await microsoftAuth.getAccessToken("keep")).toBe("cached");
+  mockHttp(refresh);
+  await time.run(microsoftAuth.load());
+  expect(await time.run(microsoftAuth.getAccessToken("keep"))).toBe("cached");
   const results = await Promise.allSettled([
-    microsoftAuth.getAccessToken("refused"),
-    microsoftAuth.getAccessToken("refused"),
+    time.run(microsoftAuth.getAccessToken("refused")),
+    time.run(microsoftAuth.getAccessToken("refused")),
   ]);
   expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
   expect(refresh).toHaveBeenCalledTimes(1);
@@ -205,8 +224,64 @@ it("shares a refused refresh and removes only that Microsoft grant", async () =>
 });
 
 it("keeps the sign-in error text when Microsoft refuses the code", async () => {
-  vi.stubGlobal("fetch", async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
-  await expect(microsoftAuth.addAccount("me@contoso.test")).rejects.toThrow(
+  mockHttp(async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
+  await expect(time.run(microsoftAuth.addAccount("me@contoso.test"))).rejects.toThrow(
     "Microsoft sign-in failed: Error: invalid_grant",
   );
+});
+
+it("loads an installed Microsoft grant and reuses the rotated token at its next expiry", async () => {
+  const file = path.join(stateDir.path, "microsoft-tokens.json");
+  const id = "me@contoso.test";
+  const grant = {
+    accessToken: "cached",
+    refreshToken: "original",
+    scope: "openid Mail.ReadWrite",
+    expiresAt: time.clock.currentTimeMillisUnsafe() + 3600_000,
+  };
+  await fs.writeFile(file, JSON.stringify({ version: 1, accounts: { [id]: "sealed" } }));
+  requestMain.mockResolvedValueOnce([JSON.stringify(grant)]);
+  const tokens: string[] = [];
+  mockHttp(async (url, init) => {
+    expect(url).toBe(`${MICROSOFT_AUTHORITY}/token`);
+    const params = await new Request(url, init).formData();
+    expect(params.get("scope")).toBe(grant.scope);
+    tokens.push(String(params.get("refresh_token")));
+    return Response.json({
+      access_token: "access" + tokens.length,
+      refresh_token: "rotated" + tokens.length,
+      expires_in: 3600,
+    });
+  });
+  await time.run(microsoftAuth.load());
+  expect(await time.run(microsoftAuth.getAccessToken(id))).toBe("cached");
+  expect(tokens).toEqual([]);
+  await time.adjust(3600_000);
+  expect(await time.run(microsoftAuth.getAccessToken(id))).toBe("access1");
+  await time.adjust(3600_000);
+  expect(await time.run(microsoftAuth.getAccessToken(id))).toBe("access2");
+  expect(tokens).toEqual(["original", "rotated1"]);
+  const stored = JSON.parse(await fs.readFile(file, "utf8"));
+  expect(stored.version).toBe(1);
+  expect(JSON.parse(stored.accounts[id])).toEqual({
+    ...grant,
+    accessToken: "access2",
+    refreshToken: "rotated2",
+    expiresAt: time.clock.currentTimeMillisUnsafe() + 3600_000,
+  });
+});
+
+it("releases a refused Microsoft profile response without saving credentials", async () => {
+  const request = mockTransport();
+  let signal: AbortSignal | undefined;
+  mockHttp(async (url, init) => {
+    if (url !== GRAPH_ME_URL) return request(url, init);
+    signal = init.signal ?? undefined;
+    return new Response("access denied", { status: 403 });
+  });
+  await expect(time.run(microsoftAuth.addAccount())).rejects.toThrow(
+    "Couldn't ask Microsoft who signed in (403).",
+  );
+  expect(signal?.aborted).toBe(true);
+  expect(await fs.readdir(stateDir.path)).toEqual([]);
 });

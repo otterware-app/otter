@@ -16,7 +16,8 @@ import { SendUncertain, type MailProvider } from "@otter/extension-mail/core/pro
 import { getDb } from "@otter/extension-mail/core/storage/database";
 import { removeAccountData } from "@otter/extension-mail/core/storage/mail-store";
 import { cancelSchedule, listSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { drainWrites } from "@otter/runtime/writes";
 import { gate, type Promised } from "@otter/runtime/testing";
 import { mailProvider } from "./mail-provider.ts";
@@ -53,7 +54,7 @@ const params = {
 const sent = { status: "sent", messageId: "sent-id" };
 let database: DatabaseSync;
 function host() {
-  setPlatform({
+  setTestHost({
     database: () => database,
     log: vi.fn(),
     broadcast: vi.fn(),

@@ -64,7 +64,9 @@ vi.mock("./settings.ts", () => ({
 }));
 
 const { listScheduledTasks, saveScheduledTask, runScheduledTask } = await import("./scheduling.ts");
-const { scheduledTaskInputOf } = await import("./operations/scheduled.ts");
+const { scheduledTaskInputOf: parseTask } = await import("./operations/scheduled.ts");
+const now = Date.parse("2026-03-01T10:00:00Z");
+const scheduledTaskInputOf = (task: unknown, editing = false) => parseTask(task, now, editing);
 
 describe("scheduled tasks across agents", () => {
   it("lists each enabled, set-up agent that schedules, and says which couldn't be read", async () => {
@@ -110,7 +112,7 @@ describe("scheduled tasks across agents", () => {
 });
 
 describe("a task as the app sends it", () => {
-  const future = new Date(Date.now() + 3_600_000).toISOString();
+  const future = new Date(now + 3_600_000).toISOString();
 
   it("is cleaned up", () => {
     expect(

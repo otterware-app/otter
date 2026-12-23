@@ -264,7 +264,7 @@ export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unkno
   yield* evaluate(owner.assertActive);
   yield* accountAdded(saved);
   yield* evaluate(owner.assertActive);
-  mailSync.syncAccount(id, { force: true });
+  yield* mailSync.syncAccount(id, { force: true });
   broadcast("gmail:accounts-changed");
   return yield* evaluate(() => withCapabilities(saved));
 });
@@ -296,7 +296,7 @@ export const signInImap = Effect.fn("Mail.signInImap")(function* (params: unknow
   yield* evaluate(assertActive);
   yield* accountAdded(account);
   yield* evaluate(assertActive);
-  mailSync.syncAccount(account.id, { force: true });
+  yield* mailSync.syncAccount(account.id, { force: true });
   broadcast("gmail:accounts-changed");
 });
 

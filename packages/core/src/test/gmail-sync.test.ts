@@ -1,3 +1,4 @@
+import { testClock, mockHttp } from "@otter/runtime/testing";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
@@ -407,7 +408,7 @@ async function boot(
   seed?: (store: typeof import("@otter/extension-mail/core/storage/mail-store")) => void,
   opts: { imap?: boolean; database?: SqlDatabase } = {},
 ) {
-  const { setPlatform } = await import("@otter/runtime/platform");
+  const { setTestHost } = await import("@otter/runtime/test-host");
   const { startCore } = await import("../testing.ts");
   const mailSync = await import("@otter/extension-mail/core/sync/mail-sync");
   const mailStore = await import("@otter/extension-mail/core/storage/mail-store");
@@ -437,13 +438,13 @@ async function boot(
     secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
     userFiles: { open: unused, save: unused, pick: unused },
     google: {
-      load: async () => {},
+      load: () => Effect.void,
       addAccount: unused,
       cancelSignIn: () => {},
       isSignedIn: (accountId) => accountId === account.id,
-      getAccessToken: async () => "token",
+      getAccessToken: () => Effect.succeed("token"),
       getIdToken: unused,
-      removeTokens: async () => {},
+      removeTokens: () => Effect.void,
     },
     connect: opts.imap ? async () => gmailImap() : unused,
     relayUrl: "http://relay.test",
@@ -456,7 +457,7 @@ async function boot(
     offlineDownloads: true,
   };
 
-  setPlatform(platform);
+  setTestHost(platform);
   await seed?.(mailStore);
   const backend = await startCore(platform);
   onTestFinished(backend.shutdown);
@@ -489,11 +490,10 @@ beforeEach(() => {
   hold = null;
   held.clear();
   notified = [];
-  vi.stubGlobal("fetch", fakeFetch);
+  mockHttp(fakeFetch);
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -540,7 +540,7 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     const progress = (await status()).total;
     for (const id of ["new1", "new2", "new3"]) {
       deliver(id, ["INBOX", "UNREAD"]);
-      mailSync.syncAccount(account.id, { force: true, trigger: "push" });
+      await Effect.runPromise(mailSync.syncAccount(account.id, { force: true, trigger: "push" }));
       await until(
         async () => (await Effect.runPromise(mailStore.getMessageDetail(account.id, id))) !== null,
         `mail ${id}`,
@@ -578,16 +578,18 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     expect(await Effect.runPromise(mailStore.countAllMessages(account.id))).toBe(3);
 
     deliver("new", ["INBOX", "UNREAD"]);
-    mailSync.syncAccount(account.id, { force: true, trigger: "push" });
+    await Effect.runPromise(mailSync.syncAccount(account.id, { force: true, trigger: "push" }));
     await until(
       async () => (await Effect.runPromise(mailStore.getMessageDetail(account.id, "new"))) !== null,
       "the new mail",
     );
     expect(listings).toEqual([null, "3"]);
 
-    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
-    deliver("later", ["INBOX", "UNREAD"]);
-    mailSync.syncAccount(account.id, { force: true, trigger: "push" });
+    const time = await testClock();
+    onTestFinished(time.close);
+    await time.adjust(Date.now() + 60_000);
+    deliver("later", ["INBOX", "UNREAD"], time.clock.currentTimeMillisUnsafe());
+    await time.run(mailSync.syncAccount(account.id, { force: true, trigger: "push" }));
     await until(
       async () => (await status()).fullSyncDone && !(await status()).syncing,
       "the fill to finish",
@@ -610,7 +612,7 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     relabel("a", [], ["UNREAD"]);
     remove("b");
     relabel("c", ["STARRED"], []);
-    mailSync.syncAccount(account.id, { force: true, trigger: "push" });
+    await Effect.runPromise(mailSync.syncAccount(account.id, { force: true, trigger: "push" }));
     await until(
       async () =>
         (await Effect.runPromise(mailStore.getSyncState(account.id))).historyId ===
@@ -670,7 +672,7 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
 
     for (let i = 1; i <= 30; i++) deliver(`new${i}`, ["INBOX", "UNREAD"]);
     killable.killAfter(25);
-    mailSync.syncAccount(account.id, { force: true });
+    await Effect.runPromise(mailSync.syncAccount(account.id, { force: true }));
     await until(
       async () => (await status()).error !== null && !(await status()).syncing,
       "the kill",
@@ -679,7 +681,7 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     expect(await inbox()).toMatchObject({ total: 26, unread: 25 });
 
     killable.killAfter(Infinity);
-    mailSync.syncAccount(account.id, { force: true });
+    await Effect.runPromise(mailSync.syncAccount(account.id, { force: true }));
     await until(
       async () => (await status()).error === null && !(await status()).syncing,
       "the retry",
@@ -711,7 +713,7 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     for (let i = 1; i <= 30; i++) relabel(`old${i}`, [], ["UNREAD"]);
     relabel("old1", [], ["STARRED"]);
     killable.killAfter(25, true);
-    mailSync.syncAccount(account.id, { force: true });
+    await Effect.runPromise(mailSync.syncAccount(account.id, { force: true }));
     await until(
       async () => (await status()).error !== null && !(await status()).syncing,
       "the kill",
@@ -725,7 +727,7 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     ]);
 
     killable.killAfter(Infinity);
-    mailSync.syncAccount(account.id, { force: true });
+    await Effect.runPromise(mailSync.syncAccount(account.id, { force: true }));
     await until(
       async () => (await status()).error === null && !(await status()).syncing,
       "the retry",
@@ -920,7 +922,7 @@ describe("Gmail sync", { timeout: 15_000 }, () => {
     await Effect.runPromise(mailStore.deleteMessage(account.id, "two"));
     expect(await labelsOf("two")).toBeUndefined();
     deliver("next", ["INBOX"], Date.now(), "t");
-    mailSync.syncAccount(account.id, { force: true, trigger: "push" });
+    await Effect.runPromise(mailSync.syncAccount(account.id, { force: true, trigger: "push" }));
     await until(
       async () => !!(await labelsOf("next")) && !(await status()).syncing,
       "an incremental sync",

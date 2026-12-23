@@ -1,12 +1,12 @@
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FiberHandle from "effect/FiberHandle";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 
-import { subscribe, supervised } from "@otter/runtime/background";
+import { subscribe } from "@otter/runtime/background";
 import { logger } from "@otter/runtime/logger";
-import { platform } from "@otter/runtime/platform";
+import { Device } from "@otter/runtime/services";
+import * as Clock from "effect/Clock";
 import { openImap } from "./connection.ts";
 import { isSignInFailure } from "@otter/runtime/connections/protocol-errors";
 
@@ -18,15 +18,19 @@ const RETRY_MAX_MS = 5 * 60_000;
 const IDLE_GAP_MS = 30_000;
 const HEALTHY_MS = 60_000;
 
-const watch = Effect.fn("IMAP.watch")(function* (accountId: string, onChange: () => void) {
+export const watchInbox = Effect.fn("IMAP.watch")(function* (
+  accountId: string,
+  onChange: Effect.Effect<void>,
+) {
+  const device = yield* Device;
   const wakes = yield* Queue.dropping<void>(1);
   yield* subscribe(() =>
-    platform().onResume(() => {
+    device.onResume(() => {
       Queue.offerUnsafe(wakes, undefined);
     }),
   );
   const schedule = yield* FiberHandle.makeRuntime<never>();
-  const changed = () => schedule(Effect.delay(Effect.sync(onChange), DEBOUNCE_MS));
+  const changed = () => schedule(Effect.delay(onChange, DEBOUNCE_MS));
   const resumed = (ms: number) =>
     Queue.take(wakes).pipe(Effect.timeoutOption(ms), Effect.map(Option.isSome));
 
@@ -41,13 +45,13 @@ const watch = Effect.fn("IMAP.watch")(function* (accountId: string, onChange: ()
     yield* client.select("INBOX");
     changed();
     for (;;) {
-      const start = Date.now();
+      const start = yield* Clock.currentTimeMillis;
       const session = yield* client.idle(changed);
       const ended = session.done.pipe(Effect.as("ended" as const));
       const wake = resumed(RENEW_MS).pipe(Effect.map((woke) => (woke ? "wake" : "renew")));
       const reason = yield* Effect.raceFirst(ended, wake);
       if (reason !== "ended") yield* session.stop();
-      const elapsed = Date.now() - start;
+      const elapsed = (yield* Clock.currentTimeMillis) - start;
       if (elapsed >= HEALTHY_MS) failures = 0;
       if (reason === "wake" || (elapsed < IDLE_GAP_MS && (yield* resumed(IDLE_GAP_MS - elapsed))))
         changed();
@@ -63,11 +67,6 @@ const watch = Effect.fn("IMAP.watch")(function* (accountId: string, onChange: ()
         return resumed(delay).pipe(Effect.as(true));
       },
     }),
-    Effect.catch(() => Effect.sync(onChange)),
+    Effect.catch(() => onChange),
   );
 });
-
-export function watchInbox(accountId: string, onChange: () => void) {
-  const job = Effect.runFork(Effect.scoped(supervised("IMAP.watch", watch(accountId, onChange))));
-  return () => Fiber.interrupt(job);
-}

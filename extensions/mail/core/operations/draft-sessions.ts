@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
@@ -115,7 +116,7 @@ export const mirrorDraft = (
       to: content.to,
       subject: content.subject,
       snippet: content.body.replace(/\s+/g, " ").trim().slice(0, 200),
-      date: Date.now(),
+      date: yield* Clock.currentTimeMillis,
       unread: labelIds.includes("UNREAD"),
       starred: labelIds.includes("STARRED"),
       labelIds,

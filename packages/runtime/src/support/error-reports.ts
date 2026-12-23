@@ -2,20 +2,20 @@ import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
-import { subscribe, supervised } from "../background.ts";
+import { forkForBackend, subscribe, supervised } from "../background.ts";
 import * as Fiber from "effect/Fiber";
 import type { ErrorReportsConfig } from "@otter/contracts/support";
 export type { ErrorReportsConfig } from "@otter/contracts/support";
 
-import { backendCache, captureBackend } from "../cache.ts";
+import { backendState, captureBackend } from "../scope.ts";
 import { commit } from "../writes.ts";
 import { broadcast } from "../events.ts";
 import { readJson, writeJson } from "../json-file.ts";
-import { platform } from "../platform.ts";
+import { deviceInfo } from "../services.ts";
 import { getOtterUser, onOtterAccountChange } from "../identity/otter-account.ts";
 import { readSettings, onSettingsChanged } from "../preferences/settings-store.ts";
 
-const installation = backendCache(() => ({
+const installation = backendState(() => ({
   id: undefined as Fiber.Fiber<string, Error> | undefined,
 }));
 const readReport = S.decodeUnknownOption(S.Struct({ reportId: S.String }));
@@ -31,9 +31,9 @@ const loadId = Effect.gen(function* () {
 });
 
 const reportId = Effect.gen(function* () {
-  const current = installation();
+  const current = yield* installation;
   if (current.id) return yield* Fiber.join(current.id);
-  const id = yield* Effect.forkDetach(loadId, { startImmediately: true });
+  const id = yield* forkForBackend(loadId, { startImmediately: true });
   current.id = id;
   id.addObserver((exit) => {
     if (exit._tag === "Failure") current.id = undefined;
@@ -48,7 +48,7 @@ export const errorReportsConfig = Effect.gen(function* (): Effect.fn.Return<
   const active = captureBackend();
   const [settings, reportIdValue] = yield* Effect.all([readSettings, reportId], { concurrency: 2 });
   if (!active()) return yield* Effect.fail(new Error("The Otter backend closed."));
-  const available = platform().errorReports === true;
+  const available = deviceInfo().errorReports === true;
   const otter = getOtterUser();
   return {
     available,
@@ -61,7 +61,7 @@ export const errorReportsConfig = Effect.gen(function* (): Effect.fn.Return<
 });
 
 export const followErrorReportsConfig = Effect.gen(function* () {
-  if (!platform().errorReports) return;
+  if (!deviceInfo().errorReports) return;
   const run = yield* FiberSet.makeRuntime();
   let revision = 0;
   const changed = () => {

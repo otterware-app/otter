@@ -1,7 +1,9 @@
+import { mockHttp } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { platform, setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { testHost, setTestHost } from "@otter/runtime/test-host";
 import {
   clearOtterSession,
   deleteOtterAccount,
@@ -29,7 +31,7 @@ const user = {
 beforeEach(async () => {
   database = new DatabaseSync(":memory:");
   saved.clear();
-  setPlatform({
+  setTestHost({
     database: () => database,
     relayUrl: "https://relay.mail.test",
     log: vi.fn(),
@@ -54,11 +56,11 @@ afterEach(() => {
 
 it("validates and stores a shared account credential before publishing its identity", async () => {
   const fetcher = vi.fn(async () => Response.json({ user }));
-  vi.stubGlobal("fetch", fetcher);
+  mockHttp(fetcher);
   expect(await Effect.runPromise(signInWithSession("native-suite-token"))).toEqual(user);
   expect(fetcher).toHaveBeenCalledWith(
     "https://relay.mail.test/v1/me",
-    expect.objectContaining({ headers: { Authorization: "Bearer native-suite-token" } }),
+    expect.objectContaining({ headers: { authorization: "Bearer native-suite-token" } }),
   );
   expect(getOtterUser()?.id).toBe(user.id);
   expect(JSON.parse(saved.get("otter-session")!)).toEqual({ token: "native-suite-token", user });
@@ -68,10 +70,7 @@ it("validates and stores a shared account credential before publishing its ident
 });
 
 it("does not adopt a credential refused by the relay", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json({ error: "Unauthenticated" }, { status: 401 })),
-  );
+  mockHttp(vi.fn(async () => Response.json({ error: "Unauthenticated" }, { status: 401 })));
   await expect(Effect.runPromise(signInWithSession("invalid-token"))).rejects.toMatchObject({
     status: 401,
   });
@@ -80,7 +79,7 @@ it("does not adopt a credential refused by the relay", async () => {
 });
 
 it("keeps the active user's identity when refreshing flags", async () => {
-  vi.stubGlobal("fetch", async () => Response.json({ user }));
+  mockHttp(async () => Response.json({ user }));
   const active = await Effect.runPromise(signInWithSession("current"));
   await Effect.runPromise(followMe({ user: { ...user }, pushTopic: "", flags: { lab: true } }));
   expect(getOtterUser()).toBe(active);
@@ -99,7 +98,7 @@ it("keeps the active user's identity when refreshing flags", async () => {
 it("finishes local sign-out when the caller leaves during account deletion", async () => {
   const started = gate();
   const finish = gate();
-  vi.stubGlobal("fetch", async (url: string) => {
+  mockHttp(async (url: string) => {
     if (String(url).endsWith("/v1/me")) return Response.json({ user });
     started.resolve();
     await finish.promise;
@@ -142,8 +141,7 @@ it("ignores an incomplete stored session without claiming the local copy", async
 
 it("doesn't replace a newer login with a delayed credential check", async () => {
   const finish = gate();
-  vi.stubGlobal(
-    "fetch",
+  mockHttp(
     vi
       .fn()
       .mockImplementationOnce(async () => {
@@ -165,11 +163,11 @@ const PENDING = "otter-pending-sign-outs";
 it("keeps a pending sign-out on its original phone when the backend changes", async () => {
   const started = gate();
   const finish = gate();
-  const first = { ...platform(), kind: "mobile" as const };
-  setPlatform(first);
+  const first = { ...testHost(), kind: "mobile" as const };
+  setTestHost(first);
   saved.set(PENDING, JSON.stringify(["old-session"]));
   const requests: string[] = [];
-  vi.stubGlobal("fetch", async (url: string) => {
+  mockHttp(async (url: string) => {
     requests.push(url);
     started.resolve();
     await finish.promise;
@@ -179,7 +177,7 @@ it("keeps a pending sign-out on its original phone when the backend changes", as
   await started.promise;
   forgetSession();
   const remove = vi.fn(async () => {});
-  setPlatform({
+  setTestHost({
     ...first,
     relayUrl: "https://replacement.test",
     secrets: { ...first.secrets, delete: remove },
@@ -192,10 +190,10 @@ it("keeps a pending sign-out on its original phone when the backend changes", as
 });
 
 it("removes finished retries while preserving outages and concurrent phone sign-outs", async () => {
-  setPlatform({ ...platform(), kind: "mobile" });
+  setTestHost({ ...testHost(), kind: "mobile" });
   saved.set(PENDING, JSON.stringify(["ended", "busy", "active"]));
   const revoked: string[] = [];
-  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+  mockHttp(async (url: string, init: RequestInit) => {
     const token = new Headers(init.headers).get("Authorization")!.slice(7);
     if (url.endsWith("/sign-out")) {
       revoked.push(token);
@@ -225,7 +223,7 @@ it("ignores an old 401 while preparing a new session for the same account", asyn
       }),
     ),
   );
-  vi.stubGlobal("fetch", async (url: string) => {
+  mockHttp(async (url: string) => {
     if (url.endsWith("/v1/me")) return Response.json({ user });
     await response.promise;
     expired.resolve();

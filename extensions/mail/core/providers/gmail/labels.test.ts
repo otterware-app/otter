@@ -1,25 +1,29 @@
+import { setTestHttpClient, testHttpClient } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
 import { listLabels } from "./labels.ts";
 
 let replies: Map<string, { status: number; body: unknown }>;
 
 beforeEach(() => {
   replies = new Map();
-  setPlatform({
-    google: { getAccessToken: async () => "token" },
+  setTestHost({
+    google: { getAccessToken: () => Effect.succeed("token") },
     log: () => {},
   } as unknown as Platform);
-  vi.stubGlobal("fetch", async (url: string) => {
-    const reply = replies.get(new URL(url).pathname.replace("/gmail/v1/users/me", ""));
-    return new Response(JSON.stringify(reply?.body ?? {}), { status: reply?.status ?? 200 });
-  });
+  setTestHttpClient(
+    testHttpClient(async (url) => {
+      const reply = replies.get(new URL(String(url)).pathname.replace("/gmail/v1/users/me", ""));
+      return new Response(JSON.stringify(reply?.body ?? {}), { status: reply?.status ?? 200 });
+    }),
+  );
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
+  setTestHttpClient();
 });
 
 describe("Gmail labels", () => {

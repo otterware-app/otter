@@ -1,4 +1,7 @@
-import { backendCache } from "../cache.ts";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import { captureContext } from "../scope.ts";
+import { backendState } from "../scope.ts";
 import type { ReportTags } from "@otter/shared/error-reports";
 
 import { logger } from "../logger.ts";
@@ -14,8 +17,8 @@ export const STALE_MS = 6 * 60 * 60_000;
 /** Retries come every 10 minutes at most while awake: a longer gap is sleep or a quit, and doesn't count. */
 const MAX_GAP_MS = 30 * 60_000;
 
-const failing = backendCache(() => new Map<string, { at: number | null; failingMs: number }>());
-const reported = backendCache(() => new Set<string>());
+const failing = backendState(() => new Map<string, { at: number | null; failingMs: number }>());
+const reported = backendState(() => new Set<string>());
 
 export function syncTags(accountId: string): ReportTags {
   const provider = providerKindOf(accountId);
@@ -24,7 +27,7 @@ export function syncTags(accountId: string): ReportTags {
 }
 
 export function syncSucceeded(lane: Lane, accountId: string): void {
-  failing().delete(`${lane}:${accountId}`);
+  failing.current().delete(`${lane}:${accountId}`);
 }
 
 /** Offline, signed out or rate limited the user can see; every other failure adds up until a success. */
@@ -35,17 +38,17 @@ export function syncFailed(
   kind: ReturnType<typeof syncReason>,
 ): void {
   const key = `${lane}:${accountId}`;
-  const now = Date.now();
-  const last = failing().get(key);
+  const now = Context.get(captureContext(), Clock.Clock).currentTimeMillisUnsafe();
+  const last = failing.current().get(key);
   if (kind === "network" || kind === "auth" || !isSignedIn(accountId)) {
     if (last) last.at = null;
     return;
   }
   const gap = last?.at != null ? now - last.at : 0;
   const failingMs = (last?.failingMs ?? 0) + (gap <= MAX_GAP_MS ? gap : 0);
-  failing().set(key, { at: now, failingMs });
-  if (failingMs < STALE_MS || reported().has(key)) return;
-  reported().add(key);
+  failing.current().set(key, { at: now, failingMs });
+  if (failingMs < STALE_MS || reported.current().has(key)) return;
+  reported.current().add(key);
   // The mailbox in the message keeps deduplication from dropping a second mailbox's report.
   const message = `${lane === "mail" ? "Mail" : "Calendar"} hasn't synced in ${STALE_MS / 3_600_000} hours: ${accountId}`;
   logger.error("sync-health", message, {
@@ -55,5 +58,5 @@ export function syncFailed(
 }
 
 export function forgetSyncHealth(accountId: string): void {
-  for (const lane of ["mail", "calendar"]) failing().delete(`${lane}:${accountId}`);
+  for (const lane of ["mail", "calendar"]) failing.current().delete(`${lane}:${accountId}`);
 }

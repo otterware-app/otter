@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { landLabelChange } from "@otter/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -82,7 +83,9 @@ describe("Pending label writes", () => {
   });
 
   it("keeps mail archived into a folder there while the server still shows it in the inbox", () => {
-    const write = trackLabelWrite("me@outlook.test", ["a"], [], ["INBOX"], { archiveFolder: true });
+    const write = Effect.runSync(
+      trackLabelWrite("me@outlook.test", ["a"], [], ["INBOX"], { archiveFolder: true }),
+    );
     const [stale] = withPendingLabels("me@outlook.test", [message("a", ["INBOX", "UNREAD"])]);
     expect(stale!.labelIds.sort()).toEqual(["ARCHIVE", "UNREAD"]);
     const [moved] = withPendingLabels("me@outlook.test", [message("a", ["ARCHIVE"])]);
@@ -91,7 +94,7 @@ describe("Pending label writes", () => {
   });
 
   it("keeps Gmail's archive as it is", () => {
-    const write = trackLabelWrite("me@gmail.test", ["a"], [], ["INBOX"]);
+    const write = Effect.runSync(trackLabelWrite("me@gmail.test", ["a"], [], ["INBOX"]));
     const [stale] = withPendingLabels("me@gmail.test", [message("a", ["INBOX", "UNREAD"])]);
     expect(stale!.labelIds).toEqual(["UNREAD"]);
     write.dropped();

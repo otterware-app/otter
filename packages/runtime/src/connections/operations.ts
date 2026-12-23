@@ -1,15 +1,15 @@
+import { Microsoft } from "../services.ts";
 import * as Effect from "effect/Effect";
 import { ACCOUNT_SERVICES, type ConnectionOperations } from "@otter/contracts";
-import { attempt, type Operations } from "../effects.ts";
+import { type Operations } from "../effects.ts";
 import {
   AccountChanged,
   activeAccountDataId,
   captureAccount,
   accountDataId,
 } from "../account-copy.ts";
-import { captureBackend } from "../cache.ts";
+import { captureBackend } from "../scope.ts";
 import { catalogConnections } from "../catalog/operations.ts";
-import { platform } from "../platform.ts";
 import { cancelSignIn } from "./accounts.ts";
 import { resourceFor } from "./resources.ts";
 import { accountViews } from "./account-view.ts";
@@ -40,7 +40,7 @@ export const connections: Operations<ConnectionOperations> = {
       const providers = connectionProviders();
       const outlook =
         providers.some(({ id }) => id === "microsoft") &&
-        (yield* attempt(() => platform().microsoft?.available() ?? Promise.resolve(false)).pipe(
+        (yield* ((yield* Microsoft)?.available() ?? Effect.succeed(false)).pipe(
           Effect.catch(() => Effect.succeed(false)),
         ));
       if (!live() || !current()) return yield* Effect.fail(new AccountChanged());

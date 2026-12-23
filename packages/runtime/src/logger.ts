@@ -9,7 +9,7 @@ import {
   SIGNED_OUT_MESSAGE,
 } from "./identity/google.ts";
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "./identity/microsoft.ts";
-import { platform } from "./platform.ts";
+import { deviceInfo } from "./services.ts";
 import { isMailProtocolError } from "./connections/protocol-errors.ts";
 import { OTTER_SIGNED_OUT_MESSAGE } from "./identity/errors.ts";
 import { recordSupportError } from "./support/support-errors.ts";
@@ -18,7 +18,7 @@ type Level = "debug" | "info" | "warn" | "error";
 
 function log(level: Level, scope: string, message: string, data?: unknown): void {
   recordSupportError(level, scope, message, data);
-  platform().log(level, scope, message, data);
+  deviceInfo().log(level, scope, message, data);
 }
 
 /**

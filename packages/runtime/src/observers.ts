@@ -1,17 +1,17 @@
-import { backendCache } from "./cache.ts";
+import { backendState } from "./scope.ts";
 import { logger } from "./logger.ts";
 
 export function observers<T = void>(event: string) {
-  const subscribers = backendCache(() => new Set<(value: T) => void>());
+  const subscribers = backendState(() => new Set<(value: T) => void>());
   function subscribe(listener: (value: T) => void) {
-    const listeners = subscribers();
+    const listeners = subscribers.current();
     listeners.add(listener);
     return () => {
       listeners.delete(listener);
     };
   }
   function notify(value: T) {
-    for (const listener of subscribers()) {
+    for (const listener of subscribers.current()) {
       try {
         listener(value);
       } catch (error) {

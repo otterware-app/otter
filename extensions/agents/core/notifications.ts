@@ -5,7 +5,8 @@ import { getOtterUser, onOtterAccountChange } from "@otter/runtime/identity/otte
 import { subscribe, supervised } from "@otter/runtime/background";
 import { accountDataId } from "@otter/runtime/account-copy";
 import { broadcast } from "@otter/runtime/events";
-import { platform, type NotificationSpec } from "@otter/runtime/platform";
+import { Notifications } from "@otter/runtime/services";
+import type { NotificationSpec } from "@otter/runtime/platform";
 import { fetchImageAsDataUrl } from "@otter/runtime/images";
 import { readSettings } from "@otter/runtime/preferences/settings-store";
 import { getProviderSettings } from "./settings.ts";
@@ -151,11 +152,12 @@ const deliver = Effect.fn("Agents.deliverNotice")(function* (id: AgentId, ask: A
   const picture = yield* ownPicture(sender);
   if (entry.viewing) return;
   const icon = picture ?? (sender.emoji ? undefined : sender.fallbackAvatar);
-  platform().notify(osNotice(id, ask, sender, icon));
+  yield* (yield* Notifications).notify(osNotice(id, ask, sender, icon));
 });
 
 export const makeNotifications = Effect.gen(function* () {
   const run = yield* FiberSet.makeRuntime<never, void, Error>();
+  const notifications = yield* Notifications;
   const asks = new Map<string, Entry>();
   let account = getOtterUser()?.id;
   let owner = accountDataId();
@@ -163,7 +165,7 @@ export const makeNotifications = Effect.gen(function* () {
     onOtterAccountChange(() => {
       const next = getOtterUser()?.id;
       if (account === next && owner === accountDataId()) return;
-      if (owner) platform().dismissNotification?.({ owner });
+      if (owner) run(notifications.dismissNotification({ owner }));
       owner = accountDataId();
       account = next;
       for (const entry of asks.values()) entry.fiber?.interruptUnsafe();
@@ -200,7 +202,7 @@ export const makeNotifications = Effect.gen(function* () {
       if (key === match.id || (match.chat && entry.chat === match.chat))
         entry.fiber?.interruptUnsafe();
     }
-    platform().dismissNotification?.(match);
+    run(notifications.dismissNotification(match));
   }
   return { notifyAsk, dismissNotification };
 });

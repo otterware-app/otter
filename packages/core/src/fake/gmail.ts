@@ -13,10 +13,9 @@ import type { MailAccount } from "@otter/contracts/mail-model";
 import { DEMO_ACCOUNTS, type SeedAccount } from "@otter/shared/demo-mailboxes";
 import { EXTRA_DEMO_ACCOUNTS } from "./extra-mailboxes.ts";
 import { generatedBody, generatedOpening, largeMailbox } from "./large-mailbox.ts";
+import { createFakeCalendar } from "./calendar.ts";
 
 const SEEDS = [...DEMO_ACCOUNTS, ...EXTRA_DEMO_ACCOUNTS];
-import { fakeCalendar } from "./calendar.ts";
-import { answerRelay, FAKE_RELAY_URL } from "./relay.ts";
 
 const attachmentData = (content: string) =>
   toBase64(new TextEncoder().encode(content))
@@ -226,168 +225,9 @@ const isState = S.is(
 );
 const readState = S.decodeUnknownOption(S.declare((value): value is State => isState(value)));
 
-let state: State;
-let files: Platform["files"];
-let saving: ReturnType<typeof setTimeout> | null = null;
-
-// In the benchmark, the generated originals only live in memory. Save the small seed,
-// user-created messages and edits to generated labels and deletions.
-const savedMessages = new WeakMap<Mailbox, Mailbox["messages"]>();
-const serialize = () =>
-  JSON.stringify({
-    ...state,
-    mailboxes: Object.fromEntries(
-      Object.entries(state.mailboxes).map(([id, box]) => [
-        id,
-        { ...box, messages: savedMessages.get(box) ?? box.messages },
-      ]),
-    ),
-  });
-
-function save(): void {
-  saving ??= setTimeout(() => {
-    saving = null;
-    void files.write(STATE_FILE, serialize());
-  }, 200);
-}
-
-async function restoreGenerated(box: Mailbox, seededAt: number, seed: SeedAccount): Promise<void> {
-  if (!box.generated) return;
-  const saved = box.messages;
-  const edits = box.generatedEdits ?? {};
-  const legacy = !box.generatedEdits;
-  const originalLabels = seed.labels.map((_, i) => `Label_${i + 1}`);
-  const mailbox = largeMailbox(box.generated, box.idPrefix, seed, originalLabels, seededAt);
-  const kept: Mailbox["messages"] = {};
-  for (const [id, m] of Object.entries(saved)) {
-    if (m.generated === undefined) kept[id] = m;
-  }
-  savedMessages.set(box, kept);
-  box.messages = { ...kept };
-  box.generatedEdits = edits;
-  let deadline = Date.now() + FIXTURE_WORK_MS;
-  for (const m of mailbox) {
-    if (Date.now() >= deadline) {
-      await yieldThread();
-      deadline = Date.now() + FIXTURE_WORK_MS;
-    }
-    const edit = legacy ? (saved[m.id] ?? null) : edits[m.id];
-    if (edit === null) {
-      if (legacy) edits[m.id] = null;
-      continue;
-    }
-    if (edit) {
-      if (legacy && edit.labelIds.join() !== m.labelIds.join()) {
-        edits[m.id] = { generated: m.generated, labelIds: edit.labelIds };
-      }
-      m.labelIds = edit.labelIds;
-    }
-    box.messages[m.id] = m;
-  }
-}
-
-/** `generated`: how many messages large-mailbox.ts adds to the first mailbox. */
-async function loadState(generated: number): Promise<void> {
-  const bytes = await files.read(STATE_FILE);
-  if (bytes) {
-    const saved = Option.getOrNull(readState(JSON.parse(new TextDecoder().decode(bytes))));
-    if (saved && (saved.mailboxes[SEEDS[0].email]?.generated ?? 0) === generated) {
-      state = saved;
-      let added = false;
-      for (const [i, seed] of SEEDS.entries()) {
-        const box = state.mailboxes[seed.email];
-        if (box) await restoreGenerated(box, state.seededAt, seed);
-        else {
-          state.mailboxes[seed.email] = seedMailbox(seed, i, state.seededAt);
-          added = true;
-        }
-      }
-      if (added) await files.write(STATE_FILE, serialize());
-      return;
-    }
-  }
-  const seededAt = Date.now();
-  state = {
-    version: STATE_VERSION,
-    seededAt,
-    mailboxes: Object.fromEntries(
-      SEEDS.map((seed, i) => [seed.email, seedMailbox(seed, i, seededAt)]),
-    ),
-  };
-  if (generated > 0) {
-    const seed = SEEDS[0]!;
-    const box = state.mailboxes[seed.email]!;
-    box.generated = generated;
-    box.generatedEdits = {};
-    await restoreGenerated(box, seededAt, seed);
-  }
-  await files.write(STATE_FILE, serialize());
-}
-
 const ref = (m: Message): Ref => ({
   message: { id: m.id, threadId: m.threadId, labelIds: m.labelIds },
 });
-
-function record(box: Mailbox, entry: Omit<HistoryRecord, "id">): void {
-  box.historyId += 1;
-  box.history.push({ id: String(box.historyId), ...entry });
-  if (box.history.length > 2000) box.history.splice(0, box.history.length - 2000);
-  save();
-}
-
-function modify(box: Mailbox, m: Message, add: string[], remove: string[]): void {
-  const added = [...new Set(add)].filter((l) => !m.labelIds.includes(l));
-  const removed = [...new Set(remove)].filter((l) => m.labelIds.includes(l) && !add.includes(l));
-  if (added.length === 0 && removed.length === 0) return;
-  m.labelIds = [...m.labelIds.filter((l) => !removed.includes(l)), ...added];
-  if (m.generated !== undefined && box.generatedEdits) {
-    box.generatedEdits[m.id] = { generated: m.generated, labelIds: m.labelIds };
-  }
-  record(box, {
-    ...(added.length ? { labelsAdded: [{ ...ref(m), labelIds: added }] } : {}),
-    ...(removed.length ? { labelsRemoved: [{ ...ref(m), labelIds: removed }] } : {}),
-  });
-}
-
-function addMessage(box: Mailbox, m: Message): void {
-  unlist(box, box.messages[m.id]);
-  box.messages[m.id] = m;
-  const saved = savedMessages.get(box);
-  if (saved) saved[m.id] = m;
-  const sorted = newestFirst.get(box);
-  if (sorted) {
-    let low = 0;
-    let high = sorted.length;
-    while (low < high) {
-      const mid = (low + high) >>> 1;
-      if (sorted[mid]!.internalDate > m.internalDate) low = mid + 1;
-      else high = mid;
-    }
-    newestFirst.set(box, sorted.toSpliced(low, 0, m));
-  }
-  record(box, { messagesAdded: [ref(m)] });
-}
-
-/** Sorting the large mailbox again takes the app's thread for tens of milliseconds at a time. */
-function unlist(box: Mailbox, m: Message | undefined): void {
-  const sorted = newestFirst.get(box);
-  const index = m && sorted ? sorted.indexOf(m) : -1;
-  if (index >= 0) newestFirst.set(box, sorted!.toSpliced(index, 1));
-}
-
-function deleteMessage(box: Mailbox, id: string): void {
-  const m = box.messages[id];
-  if (!m) return;
-  delete box.messages[id];
-  const saved = savedMessages.get(box);
-  if (saved) delete saved[id];
-  if (m.generated !== undefined && box.generatedEdits) box.generatedEdits[id] = null;
-  unlist(box, m);
-  for (const [draftId, messageId] of Object.entries(box.drafts)) {
-    if (messageId === id) delete box.drafts[draftId];
-  }
-  record(box, { messagesDeleted: [ref(m)] });
-}
 
 function decodeWords(value: string): string {
   return value
@@ -725,122 +565,6 @@ type LabelListing = {
   threadsUnread: number;
 };
 
-const newestFirst = new WeakMap<Mailbox, Message[]>();
-const listings = new WeakMap<Mailbox, { revision: number; ready: Promise<MessageListing> }>();
-
-function listingOf(box: Mailbox): Promise<MessageListing> {
-  const revision = box.historyId;
-  const cached = listings.get(box);
-  if (cached?.revision === revision) return cached.ready;
-  const ready = buildListing(box).then((listing) =>
-    revision === box.historyId ? listing : listingOf(box),
-  );
-  listings.set(box, { revision, ready });
-  return ready;
-}
-
-async function buildListing(box: Mailbox): Promise<MessageListing> {
-  let messages = newestFirst.get(box);
-  if (!messages) {
-    messages = Object.values(box.messages).sort((a, b) => b.internalDate - a.internalDate);
-    newestFirst.set(box, messages);
-  }
-  const withoutBins: Message[] = [];
-  const groups = new Map<
-    string,
-    {
-      messages: Message[];
-      withoutBins: Message[];
-      unread: number;
-      threads: Set<string>;
-      unreadThreads: Set<string>;
-    }
-  >();
-  const threads = new Set<string>();
-  let deadline = Date.now() + FIXTURE_WORK_MS;
-  for (const message of messages) {
-    if (box.generated && Date.now() >= deadline) {
-      await yieldThread();
-      deadline = Date.now() + FIXTURE_WORK_MS;
-    }
-    threads.add(message.threadId);
-    const binned = message.labelIds.includes("SPAM") || message.labelIds.includes("TRASH");
-    const unread = message.labelIds.includes("UNREAD");
-    if (!binned) withoutBins.push(message);
-    for (const id of message.labelIds) {
-      let group = groups.get(id);
-      if (!group) {
-        group = {
-          messages: [],
-          withoutBins: [],
-          unread: 0,
-          threads: new Set(),
-          unreadThreads: new Set(),
-        };
-        groups.set(id, group);
-      }
-      group.messages.push(message);
-      if (!binned) group.withoutBins.push(message);
-      group.threads.add(message.threadId);
-      if (unread) {
-        group.unread++;
-        group.unreadThreads.add(message.threadId);
-      }
-    }
-  }
-  const labels = new Map<string, LabelListing>();
-  for (const [id, group] of groups) {
-    labels.set(id, {
-      messages: group.messages,
-      withoutBins: group.withoutBins,
-      messagesUnread: group.unread,
-      threadsTotal: group.threads.size,
-      threadsUnread: group.unreadThreads.size,
-    });
-  }
-  return { messages, withoutBins, labels, threadsTotal: threads.size };
-}
-
-async function labelResource(box: Mailbox, label: Label): Promise<object> {
-  const counts = (await listingOf(box)).labels.get(label.id);
-  return {
-    ...label,
-    messageListVisibility: "show",
-    labelListVisibility: "labelShow",
-    messagesTotal: counts?.messages.length ?? 0,
-    messagesUnread: counts?.messagesUnread ?? 0,
-    threadsTotal: counts?.threadsTotal ?? 0,
-    threadsUnread: counts?.threadsUnread ?? 0,
-  };
-}
-
-async function listMessages(box: Mailbox, url: URL): Promise<Response> {
-  const labelIds = url.searchParams.getAll("labelIds");
-  const q = url.searchParams.get("q") ?? "";
-  const includeSpamTrash =
-    url.searchParams.get("includeSpamTrash") === "true" ||
-    labelIds.some((l) => l === "SPAM" || l === "TRASH");
-  const maxResults = Number(url.searchParams.get("maxResults") ?? 100);
-  const offset = Number(url.searchParams.get("pageToken") ?? 0);
-  const listing = await listingOf(box);
-  const matching = labelIds.length ? listing.labels.get(labelIds[0]!) : listing;
-  const field = includeSpamTrash ? "messages" : "withoutBins";
-  const candidates = matching?.[field] ?? [];
-  const required = labelIds.slice(1);
-  const all =
-    q || required.length
-      ? candidates.filter(
-          (m) => required.every((l) => m.labelIds.includes(l)) && matchesQuery(box, m, q),
-        )
-      : candidates;
-  const page = all.slice(offset, offset + maxResults);
-  return json({
-    ...(page.length ? { messages: page.map((m) => ({ id: m.id, threadId: m.threadId })) } : {}),
-    ...(offset + maxResults < all.length ? { nextPageToken: String(offset + maxResults) } : {}),
-    resultSizeEstimate: all.length,
-  });
-}
-
 function checkLabels(box: Mailbox, ids: string[]): string | null {
   const unknown = ids.find((id) => !box.labels.some((l) => l.id === id));
   return unknown ? `Invalid label: ${unknown}` : null;
@@ -849,286 +573,6 @@ function checkLabels(box: Mailbox, ids: string[]): string | null {
 function draftResource(box: Mailbox, draftId: string): object {
   const m = box.messages[box.drafts[draftId]];
   return { id: draftId, message: { id: m.id, threadId: m.threadId, labelIds: m.labelIds } };
-}
-
-async function gmail(
-  box: Mailbox,
-  method: string,
-  url: URL,
-  body: Record<string, unknown>,
-): Promise<Response> {
-  const path = url.pathname.replace(/^\/gmail\/v1\/users\/me\/?/, "").split("/");
-  const [collection, id, action] = path.map(decodeURIComponent);
-  const thread = (threadId: string) =>
-    Object.values(box.messages).filter((m) => m.threadId === threadId);
-
-  switch (collection) {
-    case "profile": {
-      const listing = await listingOf(box);
-      return json({
-        emailAddress: box.email,
-        messagesTotal: listing.messages.length,
-        threadsTotal: listing.threadsTotal,
-        historyId: String(box.historyId),
-      });
-    }
-
-    case "watch":
-      return json({
-        historyId: String(box.historyId),
-        expiration: String(Date.now() + 7 * 86_400_000),
-      });
-
-    case "history": {
-      const start = Number(url.searchParams.get("startHistoryId"));
-      // A cursor from before a reset: Gmail's answer for an expired one.
-      if (!(start <= box.historyId)) return notFound();
-      const maxResults = Number(url.searchParams.get("maxResults") ?? 100);
-      const offset = Number(url.searchParams.get("pageToken") ?? 0);
-      const all = box.history.filter((h) => Number(h.id) > start);
-      return json({
-        history: all.slice(offset, offset + maxResults),
-        historyId: String(box.historyId),
-        ...(offset + maxResults < all.length ? { nextPageToken: String(offset + maxResults) } : {}),
-      });
-    }
-
-    case "labels": {
-      if (!id) {
-        if (method === "POST") {
-          const name = String(body.name ?? "").trim();
-          if (!name) return badRequest("Invalid label name");
-          if (box.labels.some((l) => l.name.toLowerCase() === name.toLowerCase()))
-            return json({ error: { code: 409, message: "Label name exists or conflicts" } }, 409);
-          const label: Label = { id: `Label_${newId(box)}`, name, type: "user" };
-          box.labels.push(label);
-          save();
-          return json(await labelResource(box, label));
-        }
-        return json({ labels: box.labels.map(({ id, name, type }) => ({ id, name, type })) });
-      }
-      const label = box.labels.find((l) => l.id === id);
-      if (!label) return notFound();
-      if (method === "DELETE") {
-        if (label.type === "system") return badRequest("Invalid delete request");
-        box.labels = box.labels.filter((l) => l !== label);
-        for (const m of Object.values(box.messages)) {
-          if (m.labelIds.includes(id)) modify(box, m, [], [id]);
-        }
-        save();
-        return json({}, 204);
-      }
-      if (method === "PATCH" || method === "PUT") {
-        if (typeof body.name === "string") label.name = body.name;
-        if (body.color) label.color = body.color as Label["color"];
-        save();
-      }
-      return json(await labelResource(box, label));
-    }
-
-    case "messages": {
-      if (!id) return method === "GET" ? listMessages(box, url) : notFound();
-      if (id === "send" && method === "POST") {
-        const failure = sendFailure(body.raw as string);
-        if (failure) return failure;
-        const m = fromRaw(box, String(body.raw ?? ""), body.threadId as string, ["SENT"]);
-        addMessage(box, m);
-        return json({ id: m.id, threadId: m.threadId, labelIds: m.labelIds });
-      }
-      if (id === "batchDelete" && method === "POST") {
-        for (const messageId of (body.ids as string[]) ?? []) deleteMessage(box, messageId);
-        return json({}, 204);
-      }
-      if (id === "batchModify" && method === "POST") {
-        const add = (body.addLabelIds as string[]) ?? [];
-        const invalid = checkLabels(box, add);
-        if (invalid) return badRequest(invalid);
-        for (const messageId of (body.ids as string[]) ?? []) {
-          const m = box.messages[messageId];
-          if (m) modify(box, m, add, (body.removeLabelIds as string[]) ?? []);
-        }
-        return json({}, 204);
-      }
-      const m = box.messages[id];
-      if (!m) return notFound();
-      if (action === "attachments") {
-        const attachment = m.attachments.find((a) => a.id === path[3]);
-        if (!attachment) return notFound();
-        return json({
-          size: attachment.size,
-          data: attachment.data || attachmentData(`A made-up ${attachment.filename}.`),
-        });
-      }
-      if (action === "modify") {
-        const add = (body.addLabelIds as string[]) ?? [];
-        const invalid = checkLabels(box, add);
-        if (invalid) return badRequest(invalid);
-        modify(box, m, add, (body.removeLabelIds as string[]) ?? []);
-      } else if (action === "trash") modify(box, m, ["TRASH"], ["SPAM"]);
-      else if (action === "untrash") modify(box, m, [], ["TRASH"]);
-      else if (method === "DELETE") {
-        deleteMessage(box, id);
-        return json({}, 204);
-      }
-      return json(messageResource(box, m, url));
-    }
-
-    case "threads": {
-      const messages = id ? thread(id) : [];
-      if (messages.length === 0) return notFound();
-      if (method === "DELETE") {
-        for (const m of messages) deleteMessage(box, m.id);
-        return json({}, 204);
-      }
-      if (action === "modify") {
-        const add = (body.addLabelIds as string[]) ?? [];
-        const invalid = checkLabels(box, add);
-        if (invalid) return badRequest(invalid);
-        for (const m of messages) modify(box, m, add, (body.removeLabelIds as string[]) ?? []);
-      } else if (action === "trash") {
-        for (const m of messages) modify(box, m, ["TRASH"], ["SPAM"]);
-      } else if (action === "untrash") {
-        for (const m of messages) modify(box, m, [], ["TRASH"]);
-      }
-      return json({
-        id,
-        historyId: String(box.historyId),
-        // Like Gmail: a GET honours `format`; what a change returns is minimal.
-        messages: messages.map((m) =>
-          messageResource(box, m, action ? new URL("x:?format=minimal") : url),
-        ),
-      });
-    }
-
-    case "drafts": {
-      if (!id) {
-        if (method === "POST") {
-          const message = (body.message ?? {}) as { raw?: string; threadId?: string };
-          const m = fromRaw(box, message.raw ?? "", message.threadId, ["DRAFT"]);
-          const draftId = `r-${m.id}`;
-          box.drafts[draftId] = m.id;
-          addMessage(box, m);
-          return json(draftResource(box, draftId));
-        }
-        const drafts = Object.keys(box.drafts)
-          .filter((draftId) => box.messages[box.drafts[draftId]])
-          .map((draftId) => draftResource(box, draftId));
-        return json({ drafts, resultSizeEstimate: drafts.length });
-      }
-      if (id === "send" && method === "POST") {
-        const sent = box.messages[box.drafts[String(body.id)]];
-        if (!sent) return notFound();
-        const message = (body.message ?? {}) as { raw?: string };
-        const failure = sendFailure(message.raw);
-        if (failure) return failure;
-        const m = fromRaw(box, message.raw ?? "", sent.threadId, ["SENT"]);
-        deleteMessage(box, sent.id);
-        addMessage(box, m);
-        return json({ id: m.id, threadId: m.threadId, labelIds: m.labelIds });
-      }
-      const current = box.messages[box.drafts[id]];
-      if (!current) return notFound();
-      if (method === "DELETE") {
-        deleteMessage(box, current.id);
-        return json({}, 204);
-      }
-      if (method === "PUT") {
-        const message = (body.message ?? {}) as { raw?: string };
-        const m = fromRaw(box, message.raw ?? "", current.threadId, ["DRAFT"]);
-        deleteMessage(box, current.id);
-        box.drafts[id] = m.id;
-        addMessage(box, m);
-      }
-      return json(draftResource(box, id));
-    }
-
-    case "settings": {
-      const sendAs = {
-        sendAsEmail: box.email,
-        displayName: box.name,
-        isPrimary: true,
-        isDefault: true,
-        signature: box.signature,
-      };
-      if (path[2]) {
-        if (decodeURIComponent(path[2]).toLowerCase() !== box.email) return notFound();
-        if (typeof body.signature === "string") {
-          box.signature = body.signature;
-          save();
-        }
-        return json({ ...sendAs, signature: box.signature });
-      }
-      const alias = {
-        sendAsEmail: `hello@${box.email.split("@")[1]}`,
-        displayName: box.name,
-        verificationStatus: "accepted",
-      };
-      return json({ sendAs: [sendAs, alias] });
-    }
-  }
-  return notFound();
-}
-
-function answer(
-  url: URL,
-  method: string,
-  headers: Headers,
-  rawBody: unknown,
-): Response | Promise<Response> | null {
-  if (url.hostname === "gmail.googleapis.com" && url.pathname.startsWith("/gmail/v1/users/me")) {
-    const account = /^Bearer demo:(.+)$/.exec(headers.get("Authorization") ?? "")?.[1];
-    const box = account ? state.mailboxes[account] : undefined;
-    if (!box) return json({ error: { code: 401, message: "Not a demo account." } }, 401);
-    const body = typeof rawBody === "string" && rawBody ? readBody(rawBody) : {};
-    return gmail(box, method, url, body);
-  }
-  if (url.hostname === "www.googleapis.com" && url.pathname.startsWith("/calendar/")) {
-    const account = /^Bearer demo:(.+)$/.exec(headers.get("Authorization") ?? "")?.[1];
-    if (!account) return json({ error: { code: 401, message: "Not a demo account." } }, 401);
-    const body = typeof rawBody === "string" && rawBody ? readBody(rawBody) : {};
-    return fakeCalendar(account, method, url, body);
-  }
-  if (url.hostname === "www.googleapis.com" && url.pathname === "/oauth2/v3/userinfo") {
-    const account = /^Bearer demo:(.+)$/.exec(headers.get("Authorization") ?? "")?.[1];
-    const seed = SEEDS.find((s) => s.email === account);
-    if (!seed) return json({ error: "Not a demo account." }, 401);
-    return json({ email: seed.email, name: seed.name, picture: seed.picture });
-  }
-  if (url.hostname === "people.googleapis.com") return json({ results: [] });
-  if (
-    url.hostname === "www.gravatar.com" ||
-    url.hostname === "icons.duckduckgo.com" ||
-    (url.hostname === "www.google.com" && url.pathname.startsWith("/s2/favicons"))
-  ) {
-    return new Response(null, { status: 404 });
-  }
-  if (url.hostname.endsWith(".example") || url.hostname === "example.com") {
-    return new Response(null, { status: 200 });
-  }
-  return null;
-}
-
-export async function installFakeGmail(
-  demoFiles: Platform["files"],
-  { messages = 0 }: { messages?: number } = {},
-): Promise<void> {
-  files = demoFiles;
-  await loadState(messages);
-  const todoist = await fakeTodoist(demoFiles);
-  const realFetch = globalThis.fetch.bind(globalThis);
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : null;
-    const url = new URL(request ? request.url : String(input));
-    if (url.origin === "https://api.todoist.com") return todoist(url, init);
-    const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
-    const response =
-      url.origin === FAKE_RELAY_URL
-        ? await answerRelay(url, method, init?.body)
-        : await answer(url, method, new Headers(init?.headers ?? request?.headers), init?.body);
-    if (!response) return realFetch(input, init);
-    await new Promise((resolve) => setTimeout(resolve, LATENCY_MS));
-    return response;
-  };
 }
 
 function demoAccount(seed: SeedAccount): MailAccount {
@@ -1142,74 +586,632 @@ function demoAccount(seed: SeedAccount): MailAccount {
   };
 }
 
-export function demoGoogleAuth(): GoogleAuth {
-  const isDemo = (accountId: string) => SEEDS.some((seed) => seed.email === accountId);
-  return {
-    bypassGmailQuota: (accountId) => Boolean(state?.mailboxes[accountId]?.generated),
-    async load() {
-      if ((await Effect.runPromise(accountStore.listAccounts())).length > 0) return;
-      for (const seed of DEMO_ACCOUNTS)
-        await Effect.runPromise(accountStore.addAccount(demoAccount(seed)));
-    },
-    async addAccount(loginHint) {
-      const present = new Set(
-        (await Effect.runPromise(accountStore.listAccounts())).map((a) => a.id),
-      );
-      const seed =
-        SEEDS.find((s) => s.email === loginHint) ?? SEEDS.find((s) => !present.has(s.email));
-      if (!seed) throw new Error("Every demo mailbox is already here.");
-      const account = demoAccount(seed);
-      await Effect.runPromise(accountStore.addAccount(account));
-      return account;
-    },
-    cancelSignIn() {},
-    isSignedIn: isDemo,
-    getAccessToken: async (accountId) => `demo:${accountId}`,
-    getIdToken: async () => "demo-google-id-token",
-    async removeTokens() {},
-  };
-}
-
 export const largeGmailAccountId = DEMO_ACCOUNTS[0]!.email;
 
-export async function stageLargeGmailChanges(accountId: string, count: number): Promise<number> {
-  const box = state?.mailboxes[accountId];
-  if (!box?.generated) throw new Error("The large fake Gmail mailbox is unavailable.");
-  const gmail = async (path: string, init: RequestInit = {}) => {
-    const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`, {
-      ...init,
-      headers: {
-        Authorization: `Bearer demo:${accountId}`,
-        "Content-Type": "application/json",
-      },
+export async function installFakeGmail(
+  files: Platform["files"],
+  { messages = 0 }: { messages?: number } = {},
+  next: typeof globalThis.fetch = globalThis.fetch,
+) {
+  const fakeCalendar = createFakeCalendar();
+
+  let saving: ReturnType<typeof setTimeout> | null = null;
+
+  const savedMessages = new WeakMap<Mailbox, Mailbox["messages"]>();
+  const serialize = (source: State) =>
+    JSON.stringify({
+      ...source,
+      mailboxes: Object.fromEntries(
+        Object.entries(source.mailboxes).map(([id, box]) => [
+          id,
+          { ...box, messages: savedMessages.get(box) ?? box.messages },
+        ]),
+      ),
     });
-    if (!response.ok) throw new Error(`Fake Gmail returned ${response.status} for ${path}`);
-    return response;
-  };
-  const { messages } = readMessages(await (await gmail(`/messages?maxResults=${count}`)).json());
-  let netMessages = 0;
-  for (const [index, { id }] of messages.entries()) {
-    if (index % 5 < 2) {
-      const raw = toBase64(
-        new TextEncoder().encode(
-          `From: Bench <bench@example.com>\r\nTo: ${accountId}\r\nSubject: New ${index}\r\n\r\nHello ${index}`,
-        ),
-      );
-      await gmail("/messages/send", { method: "POST", body: JSON.stringify({ raw }) });
-      netMessages++;
-    } else if (index % 5 < 4) {
-      const starred = box.messages[id]?.labelIds.includes("STARRED");
-      await gmail(`/messages/${id}/modify?format=minimal`, {
-        method: "POST",
-        body: JSON.stringify({
-          addLabelIds: starred ? [] : ["STARRED"],
-          removeLabelIds: starred ? ["STARRED", "UNREAD", "INBOX"] : ["UNREAD", "INBOX"],
-        }),
-      });
-    } else {
-      await gmail(`/messages/${id}`, { method: "DELETE" });
-      netMessages--;
+
+  function save(): void {
+    saving ??= setTimeout(() => {
+      saving = null;
+      void files.write(STATE_FILE, serialize(state));
+    }, 200);
+  }
+
+  async function restoreGenerated(
+    box: Mailbox,
+    seededAt: number,
+    seed: SeedAccount,
+  ): Promise<void> {
+    if (!box.generated) return;
+    const saved = box.messages;
+    const edits = box.generatedEdits ?? {};
+    const legacy = !box.generatedEdits;
+    const originalLabels = seed.labels.map((_, i) => `Label_${i + 1}`);
+    const mailbox = largeMailbox(box.generated, box.idPrefix, seed, originalLabels, seededAt);
+    const kept: Mailbox["messages"] = {};
+    for (const [id, m] of Object.entries(saved)) {
+      if (m.generated === undefined) kept[id] = m;
+    }
+    savedMessages.set(box, kept);
+    box.messages = { ...kept };
+    box.generatedEdits = edits;
+    let deadline = Date.now() + FIXTURE_WORK_MS;
+    for (const m of mailbox) {
+      if (Date.now() >= deadline) {
+        await yieldThread();
+        deadline = Date.now() + FIXTURE_WORK_MS;
+      }
+      const edit = legacy ? (saved[m.id] ?? null) : edits[m.id];
+      if (edit === null) {
+        if (legacy) edits[m.id] = null;
+        continue;
+      }
+      if (edit) {
+        if (legacy && edit.labelIds.join() !== m.labelIds.join()) {
+          edits[m.id] = { generated: m.generated, labelIds: edit.labelIds };
+        }
+        m.labelIds = edit.labelIds;
+      }
+      box.messages[m.id] = m;
     }
   }
-  return netMessages;
+
+  async function loadState(generated: number): Promise<State> {
+    const bytes = await files.read(STATE_FILE);
+    if (bytes) {
+      const saved = Option.getOrNull(readState(JSON.parse(new TextDecoder().decode(bytes))));
+      if (saved && (saved.mailboxes[SEEDS[0].email]?.generated ?? 0) === generated) {
+        let added = false;
+        for (const [i, seed] of SEEDS.entries()) {
+          const box = saved.mailboxes[seed.email];
+          if (box) await restoreGenerated(box, saved.seededAt, seed);
+          else {
+            saved.mailboxes[seed.email] = seedMailbox(seed, i, saved.seededAt);
+            added = true;
+          }
+        }
+        if (added) await files.write(STATE_FILE, serialize(saved));
+        return saved;
+      }
+    }
+    const seededAt = Date.now();
+    const initial: State = {
+      version: STATE_VERSION,
+      seededAt,
+      mailboxes: Object.fromEntries(
+        SEEDS.map((seed, i) => [seed.email, seedMailbox(seed, i, seededAt)]),
+      ),
+    };
+    if (generated > 0) {
+      const seed = SEEDS[0]!;
+      const box = initial.mailboxes[seed.email]!;
+      box.generated = generated;
+      box.generatedEdits = {};
+      await restoreGenerated(box, seededAt, seed);
+    }
+    await files.write(STATE_FILE, serialize(initial));
+    return initial;
+  }
+
+  const state = await loadState(messages);
+
+  function record(box: Mailbox, entry: Omit<HistoryRecord, "id">): void {
+    box.historyId += 1;
+    box.history.push({ id: String(box.historyId), ...entry });
+    if (box.history.length > 2000) box.history.splice(0, box.history.length - 2000);
+    save();
+  }
+
+  function modify(box: Mailbox, m: Message, add: string[], remove: string[]): void {
+    const added = [...new Set(add)].filter((l) => !m.labelIds.includes(l));
+    const removed = [...new Set(remove)].filter((l) => m.labelIds.includes(l) && !add.includes(l));
+    if (added.length === 0 && removed.length === 0) return;
+    m.labelIds = [...m.labelIds.filter((l) => !removed.includes(l)), ...added];
+    if (m.generated !== undefined && box.generatedEdits) {
+      box.generatedEdits[m.id] = { generated: m.generated, labelIds: m.labelIds };
+    }
+    record(box, {
+      ...(added.length ? { labelsAdded: [{ ...ref(m), labelIds: added }] } : {}),
+      ...(removed.length ? { labelsRemoved: [{ ...ref(m), labelIds: removed }] } : {}),
+    });
+  }
+
+  function addMessage(box: Mailbox, m: Message): void {
+    unlist(box, box.messages[m.id]);
+    box.messages[m.id] = m;
+    const saved = savedMessages.get(box);
+    if (saved) saved[m.id] = m;
+    const sorted = newestFirst.get(box);
+    if (sorted) {
+      let low = 0;
+      let high = sorted.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (sorted[mid]!.internalDate > m.internalDate) low = mid + 1;
+        else high = mid;
+      }
+      newestFirst.set(box, sorted.toSpliced(low, 0, m));
+    }
+    record(box, { messagesAdded: [ref(m)] });
+  }
+
+  function unlist(box: Mailbox, m: Message | undefined): void {
+    const sorted = newestFirst.get(box);
+    const index = m && sorted ? sorted.indexOf(m) : -1;
+    if (index >= 0) newestFirst.set(box, sorted!.toSpliced(index, 1));
+  }
+
+  function deleteMessage(box: Mailbox, id: string): void {
+    const m = box.messages[id];
+    if (!m) return;
+    delete box.messages[id];
+    const saved = savedMessages.get(box);
+    if (saved) delete saved[id];
+    if (m.generated !== undefined && box.generatedEdits) box.generatedEdits[id] = null;
+    unlist(box, m);
+    for (const [draftId, messageId] of Object.entries(box.drafts)) {
+      if (messageId === id) delete box.drafts[draftId];
+    }
+    record(box, { messagesDeleted: [ref(m)] });
+  }
+
+  const newestFirst = new WeakMap<Mailbox, Message[]>();
+  const listings = new WeakMap<Mailbox, { revision: number; ready: Promise<MessageListing> }>();
+
+  function listingOf(box: Mailbox): Promise<MessageListing> {
+    const revision = box.historyId;
+    const cached = listings.get(box);
+    if (cached?.revision === revision) return cached.ready;
+    const ready = buildListing(box).then((listing) =>
+      revision === box.historyId ? listing : listingOf(box),
+    );
+    listings.set(box, { revision, ready });
+    return ready;
+  }
+
+  async function buildListing(box: Mailbox): Promise<MessageListing> {
+    let messages = newestFirst.get(box);
+    if (!messages) {
+      messages = Object.values(box.messages).sort((a, b) => b.internalDate - a.internalDate);
+      newestFirst.set(box, messages);
+    }
+    const withoutBins: Message[] = [];
+    const groups = new Map<
+      string,
+      {
+        messages: Message[];
+        withoutBins: Message[];
+        unread: number;
+        threads: Set<string>;
+        unreadThreads: Set<string>;
+      }
+    >();
+    const threads = new Set<string>();
+    let deadline = Date.now() + FIXTURE_WORK_MS;
+    for (const message of messages) {
+      if (box.generated && Date.now() >= deadline) {
+        await yieldThread();
+        deadline = Date.now() + FIXTURE_WORK_MS;
+      }
+      threads.add(message.threadId);
+      const binned = message.labelIds.includes("SPAM") || message.labelIds.includes("TRASH");
+      const unread = message.labelIds.includes("UNREAD");
+      if (!binned) withoutBins.push(message);
+      for (const id of message.labelIds) {
+        let group = groups.get(id);
+        if (!group) {
+          group = {
+            messages: [],
+            withoutBins: [],
+            unread: 0,
+            threads: new Set(),
+            unreadThreads: new Set(),
+          };
+          groups.set(id, group);
+        }
+        group.messages.push(message);
+        if (!binned) group.withoutBins.push(message);
+        group.threads.add(message.threadId);
+        if (unread) {
+          group.unread++;
+          group.unreadThreads.add(message.threadId);
+        }
+      }
+    }
+    const labels = new Map<string, LabelListing>();
+    for (const [id, group] of groups) {
+      labels.set(id, {
+        messages: group.messages,
+        withoutBins: group.withoutBins,
+        messagesUnread: group.unread,
+        threadsTotal: group.threads.size,
+        threadsUnread: group.unreadThreads.size,
+      });
+    }
+    return { messages, withoutBins, labels, threadsTotal: threads.size };
+  }
+
+  async function labelResource(box: Mailbox, label: Label): Promise<object> {
+    const counts = (await listingOf(box)).labels.get(label.id);
+    return {
+      ...label,
+      messageListVisibility: "show",
+      labelListVisibility: "labelShow",
+      messagesTotal: counts?.messages.length ?? 0,
+      messagesUnread: counts?.messagesUnread ?? 0,
+      threadsTotal: counts?.threadsTotal ?? 0,
+      threadsUnread: counts?.threadsUnread ?? 0,
+    };
+  }
+
+  async function listMessages(box: Mailbox, url: URL): Promise<Response> {
+    const labelIds = url.searchParams.getAll("labelIds");
+    const q = url.searchParams.get("q") ?? "";
+    const includeSpamTrash =
+      url.searchParams.get("includeSpamTrash") === "true" ||
+      labelIds.some((l) => l === "SPAM" || l === "TRASH");
+    const maxResults = Number(url.searchParams.get("maxResults") ?? 100);
+    const offset = Number(url.searchParams.get("pageToken") ?? 0);
+    const listing = await listingOf(box);
+    const matching = labelIds.length ? listing.labels.get(labelIds[0]!) : listing;
+    const field = includeSpamTrash ? "messages" : "withoutBins";
+    const candidates = matching?.[field] ?? [];
+    const required = labelIds.slice(1);
+    const all =
+      q || required.length
+        ? candidates.filter(
+            (m) => required.every((l) => m.labelIds.includes(l)) && matchesQuery(box, m, q),
+          )
+        : candidates;
+    const page = all.slice(offset, offset + maxResults);
+    return json({
+      ...(page.length ? { messages: page.map((m) => ({ id: m.id, threadId: m.threadId })) } : {}),
+      ...(offset + maxResults < all.length ? { nextPageToken: String(offset + maxResults) } : {}),
+      resultSizeEstimate: all.length,
+    });
+  }
+
+  async function gmail(
+    box: Mailbox,
+    method: string,
+    url: URL,
+    body: Record<string, unknown>,
+  ): Promise<Response> {
+    const path = url.pathname.replace(/^\/gmail\/v1\/users\/me\/?/, "").split("/");
+    const [collection, id, action] = path.map(decodeURIComponent);
+    const thread = (threadId: string) =>
+      Object.values(box.messages).filter((m) => m.threadId === threadId);
+
+    switch (collection) {
+      case "profile": {
+        const listing = await listingOf(box);
+        return json({
+          emailAddress: box.email,
+          messagesTotal: listing.messages.length,
+          threadsTotal: listing.threadsTotal,
+          historyId: String(box.historyId),
+        });
+      }
+
+      case "watch":
+        return json({
+          historyId: String(box.historyId),
+          expiration: String(Date.now() + 7 * 86_400_000),
+        });
+
+      case "history": {
+        const start = Number(url.searchParams.get("startHistoryId"));
+        if (!(start <= box.historyId)) return notFound();
+        const maxResults = Number(url.searchParams.get("maxResults") ?? 100);
+        const offset = Number(url.searchParams.get("pageToken") ?? 0);
+        const all = box.history.filter((h) => Number(h.id) > start);
+        return json({
+          history: all.slice(offset, offset + maxResults),
+          historyId: String(box.historyId),
+          ...(offset + maxResults < all.length
+            ? { nextPageToken: String(offset + maxResults) }
+            : {}),
+        });
+      }
+
+      case "labels": {
+        if (!id) {
+          if (method === "POST") {
+            const name = String(body.name ?? "").trim();
+            if (!name) return badRequest("Invalid label name");
+            if (box.labels.some((l) => l.name.toLowerCase() === name.toLowerCase()))
+              return json({ error: { code: 409, message: "Label name exists or conflicts" } }, 409);
+            const label: Label = { id: `Label_${newId(box)}`, name, type: "user" };
+            box.labels.push(label);
+            save();
+            return json(await labelResource(box, label));
+          }
+          return json({ labels: box.labels.map(({ id, name, type }) => ({ id, name, type })) });
+        }
+        const label = box.labels.find((l) => l.id === id);
+        if (!label) return notFound();
+        if (method === "DELETE") {
+          if (label.type === "system") return badRequest("Invalid delete request");
+          box.labels = box.labels.filter((l) => l !== label);
+          for (const m of Object.values(box.messages)) {
+            if (m.labelIds.includes(id)) modify(box, m, [], [id]);
+          }
+          save();
+          return json({}, 204);
+        }
+        if (method === "PATCH" || method === "PUT") {
+          if (typeof body.name === "string") label.name = body.name;
+          if (body.color) label.color = body.color as Label["color"];
+          save();
+        }
+        return json(await labelResource(box, label));
+      }
+
+      case "messages": {
+        if (!id) return method === "GET" ? listMessages(box, url) : notFound();
+        if (id === "send" && method === "POST") {
+          const failure = sendFailure(body.raw as string);
+          if (failure) return failure;
+          const m = fromRaw(box, String(body.raw ?? ""), body.threadId as string, ["SENT"]);
+          addMessage(box, m);
+          return json({ id: m.id, threadId: m.threadId, labelIds: m.labelIds });
+        }
+        if (id === "batchDelete" && method === "POST") {
+          for (const messageId of (body.ids as string[]) ?? []) deleteMessage(box, messageId);
+          return json({}, 204);
+        }
+        if (id === "batchModify" && method === "POST") {
+          const add = (body.addLabelIds as string[]) ?? [];
+          const invalid = checkLabels(box, add);
+          if (invalid) return badRequest(invalid);
+          for (const messageId of (body.ids as string[]) ?? []) {
+            const m = box.messages[messageId];
+            if (m) modify(box, m, add, (body.removeLabelIds as string[]) ?? []);
+          }
+          return json({}, 204);
+        }
+        const m = box.messages[id];
+        if (!m) return notFound();
+        if (action === "attachments") {
+          const attachment = m.attachments.find((a) => a.id === path[3]);
+          if (!attachment) return notFound();
+          return json({
+            size: attachment.size,
+            data: attachment.data || attachmentData(`A made-up ${attachment.filename}.`),
+          });
+        }
+        if (action === "modify") {
+          const add = (body.addLabelIds as string[]) ?? [];
+          const invalid = checkLabels(box, add);
+          if (invalid) return badRequest(invalid);
+          modify(box, m, add, (body.removeLabelIds as string[]) ?? []);
+        } else if (action === "trash") modify(box, m, ["TRASH"], ["SPAM"]);
+        else if (action === "untrash") modify(box, m, [], ["TRASH"]);
+        else if (method === "DELETE") {
+          deleteMessage(box, id);
+          return json({}, 204);
+        }
+        return json(messageResource(box, m, url));
+      }
+
+      case "threads": {
+        const messages = id ? thread(id) : [];
+        if (messages.length === 0) return notFound();
+        if (method === "DELETE") {
+          for (const m of messages) deleteMessage(box, m.id);
+          return json({}, 204);
+        }
+        if (action === "modify") {
+          const add = (body.addLabelIds as string[]) ?? [];
+          const invalid = checkLabels(box, add);
+          if (invalid) return badRequest(invalid);
+          for (const m of messages) modify(box, m, add, (body.removeLabelIds as string[]) ?? []);
+        } else if (action === "trash") {
+          for (const m of messages) modify(box, m, ["TRASH"], ["SPAM"]);
+        } else if (action === "untrash") {
+          for (const m of messages) modify(box, m, [], ["TRASH"]);
+        }
+        return json({
+          id,
+          historyId: String(box.historyId),
+          messages: messages.map((m) =>
+            messageResource(box, m, action ? new URL("x:?format=minimal") : url),
+          ),
+        });
+      }
+
+      case "drafts": {
+        if (!id) {
+          if (method === "POST") {
+            const message = (body.message ?? {}) as { raw?: string; threadId?: string };
+            const m = fromRaw(box, message.raw ?? "", message.threadId, ["DRAFT"]);
+            const draftId = `r-${m.id}`;
+            box.drafts[draftId] = m.id;
+            addMessage(box, m);
+            return json(draftResource(box, draftId));
+          }
+          const drafts = Object.keys(box.drafts)
+            .filter((draftId) => box.messages[box.drafts[draftId]])
+            .map((draftId) => draftResource(box, draftId));
+          return json({ drafts, resultSizeEstimate: drafts.length });
+        }
+        if (id === "send" && method === "POST") {
+          const sent = box.messages[box.drafts[String(body.id)]];
+          if (!sent) return notFound();
+          const message = (body.message ?? {}) as { raw?: string };
+          const failure = sendFailure(message.raw);
+          if (failure) return failure;
+          const m = fromRaw(box, message.raw ?? "", sent.threadId, ["SENT"]);
+          deleteMessage(box, sent.id);
+          addMessage(box, m);
+          return json({ id: m.id, threadId: m.threadId, labelIds: m.labelIds });
+        }
+        const current = box.messages[box.drafts[id]];
+        if (!current) return notFound();
+        if (method === "DELETE") {
+          deleteMessage(box, current.id);
+          return json({}, 204);
+        }
+        if (method === "PUT") {
+          const message = (body.message ?? {}) as { raw?: string };
+          const m = fromRaw(box, message.raw ?? "", current.threadId, ["DRAFT"]);
+          deleteMessage(box, current.id);
+          box.drafts[id] = m.id;
+          addMessage(box, m);
+        }
+        return json(draftResource(box, id));
+      }
+
+      case "settings": {
+        const sendAs = {
+          sendAsEmail: box.email,
+          displayName: box.name,
+          isPrimary: true,
+          isDefault: true,
+          signature: box.signature,
+        };
+        if (path[2]) {
+          if (decodeURIComponent(path[2]).toLowerCase() !== box.email) return notFound();
+          if (typeof body.signature === "string") {
+            box.signature = body.signature;
+            save();
+          }
+          return json({ ...sendAs, signature: box.signature });
+        }
+        const alias = {
+          sendAsEmail: `hello@${box.email.split("@")[1]}`,
+          displayName: box.name,
+          verificationStatus: "accepted",
+        };
+        return json({ sendAs: [sendAs, alias] });
+      }
+    }
+    return notFound();
+  }
+
+  function answer(
+    url: URL,
+    method: string,
+    headers: Headers,
+    rawBody: unknown,
+  ): Response | Promise<Response> | null {
+    if (url.hostname === "gmail.googleapis.com" && url.pathname.startsWith("/gmail/v1/users/me")) {
+      const account = /^Bearer demo:(.+)$/.exec(headers.get("Authorization") ?? "")?.[1];
+      const box = account ? state.mailboxes[account] : undefined;
+      if (!box) return json({ error: { code: 401, message: "Not a demo account." } }, 401);
+      const body = typeof rawBody === "string" && rawBody ? readBody(rawBody) : {};
+      return gmail(box, method, url, body);
+    }
+    if (url.hostname === "www.googleapis.com" && url.pathname.startsWith("/calendar/")) {
+      const account = /^Bearer demo:(.+)$/.exec(headers.get("Authorization") ?? "")?.[1];
+      if (!account) return json({ error: { code: 401, message: "Not a demo account." } }, 401);
+      const body = typeof rawBody === "string" && rawBody ? readBody(rawBody) : {};
+      return fakeCalendar(account, method, url, body);
+    }
+    if (url.hostname === "www.googleapis.com" && url.pathname === "/oauth2/v3/userinfo") {
+      const account = /^Bearer demo:(.+)$/.exec(headers.get("Authorization") ?? "")?.[1];
+      const seed = SEEDS.find((s) => s.email === account);
+      if (!seed) return json({ error: "Not a demo account." }, 401);
+      return json({ email: seed.email, name: seed.name, picture: seed.picture });
+    }
+    if (url.hostname === "people.googleapis.com") return json({ results: [] });
+    if (
+      url.hostname === "www.gravatar.com" ||
+      url.hostname === "icons.duckduckgo.com" ||
+      (url.hostname === "www.google.com" && url.pathname.startsWith("/s2/favicons"))
+    ) {
+      return new Response(null, { status: 404 });
+    }
+    if (url.hostname.endsWith(".example") || url.hostname === "example.com") {
+      return new Response(null, { status: 200 });
+    }
+    return null;
+  }
+
+  function demoGoogleAuth(): GoogleAuth {
+    const isDemo = (accountId: string) => SEEDS.some((seed) => seed.email === accountId);
+    return {
+      bypassGmailQuota: (accountId) => Boolean(state.mailboxes[accountId]?.generated),
+      load: Effect.fnUntraced(function* () {
+        if ((yield* accountStore.listAccounts()).length > 0) return;
+        for (const seed of DEMO_ACCOUNTS) yield* accountStore.addAccount(demoAccount(seed));
+      }),
+      addAccount: Effect.fnUntraced(function* (loginHint?: string) {
+        const present = new Set((yield* accountStore.listAccounts()).map((a) => a.id));
+        const seed =
+          SEEDS.find((s) => s.email === loginHint) ?? SEEDS.find((s) => !present.has(s.email));
+        if (!seed) return yield* Effect.fail(new Error("Every demo mailbox is already here."));
+        const account = demoAccount(seed);
+        yield* accountStore.addAccount(account);
+        return account;
+      }),
+      cancelSignIn() {},
+      isSignedIn: isDemo,
+      getAccessToken: (accountId) => Effect.succeed(`demo:${accountId}`),
+      getIdToken: () => Effect.succeed("demo-google-id-token"),
+      removeTokens: () => Effect.void,
+    };
+  }
+
+  async function stageLargeGmailChanges(accountId: string, count: number): Promise<number> {
+    const box = state.mailboxes[accountId];
+    if (!box?.generated) throw new Error("The large fake Gmail mailbox is unavailable.");
+    const gmail = async (path: string, init: RequestInit = {}) => {
+      const response = await answer(
+        new URL(`https://gmail.googleapis.com/gmail/v1/users/me${path}`),
+        init.method ?? "GET",
+        new Headers({
+          Authorization: `Bearer demo:${accountId}`,
+          "Content-Type": "application/json",
+        }),
+        init.body,
+      );
+      if (!response) throw new Error("Missing fake Gmail route.");
+      if (!response.ok) throw new Error(`Fake Gmail returned ${response.status} for ${path}`);
+      return response;
+    };
+    const { messages } = readMessages(await (await gmail(`/messages?maxResults=${count}`)).json());
+    let netMessages = 0;
+    for (const [index, { id }] of messages.entries()) {
+      if (index % 5 < 2) {
+        const raw = toBase64(
+          new TextEncoder().encode(
+            `From: Bench <bench@example.com>\r\nTo: ${accountId}\r\nSubject: New ${index}\r\n\r\nHello ${index}`,
+          ),
+        );
+        await gmail("/messages/send", { method: "POST", body: JSON.stringify({ raw }) });
+        netMessages++;
+      } else if (index % 5 < 4) {
+        const starred = box.messages[id]?.labelIds.includes("STARRED");
+        await gmail(`/messages/${id}/modify?format=minimal`, {
+          method: "POST",
+          body: JSON.stringify({
+            addLabelIds: starred ? [] : ["STARRED"],
+            removeLabelIds: starred ? ["STARRED", "UNREAD", "INBOX"] : ["UNREAD", "INBOX"],
+          }),
+        });
+      } else {
+        await gmail(`/messages/${id}`, { method: "DELETE" });
+        netMessages--;
+      }
+    }
+    return netMessages;
+  }
+
+  const todoist = await fakeTodoist(files);
+  const request: typeof globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : null;
+    const url = new URL(request ? request.url : String(input));
+    if (url.origin === "https://api.todoist.com") return todoist(url, init);
+    const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
+    const response = await answer(
+      url,
+      method,
+      new Headers(init?.headers ?? request?.headers),
+      init?.body,
+    );
+    if (!response) return next(input, init);
+    await new Promise((resolve) => setTimeout(resolve, LATENCY_MS));
+    return response;
+  };
+  return { request, google: demoGoogleAuth(), stageLargeGmailChanges };
 }

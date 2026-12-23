@@ -1,10 +1,12 @@
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
 import * as Data from "effect/Data";
 import type { CalendarSyncFailure } from "./providers/provider.ts";
 import type { CalendarWatchResponse } from "@otter/contracts/relay";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { broadcast } from "@otter/runtime/events";
 import { jobsByKey } from "@otter/runtime/jobs";
 import { serialBy } from "@otter/runtime/serial";
@@ -35,7 +37,8 @@ export type CalendarSession = {
   pending?: Fiber.Fiber<void>;
 };
 
-export const calendarRuntime = backendCache(() => ({
+export const calendarRuntime = backendState(() => ({
+  scope: Scope.makeUnsafe(),
   stopped: false,
   accounts: new Map<string, CalendarSession>(),
   reminders: {
@@ -50,12 +53,13 @@ export const calendarRuntime = backendCache(() => ({
 }));
 
 export function calendarSession(accountId: string): CalendarSession {
-  const runtime = calendarRuntime();
+  const runtime = calendarRuntime.current();
   const prior = runtime.accounts.get(accountId);
   if (prior) return prior;
   const session: CalendarSession = {
     accountId,
-    current: () => !runtime.stopped && calendarRuntime().accounts.get(accountId) === session,
+    current: () =>
+      !runtime.stopped && calendarRuntime.current().accounts.get(accountId) === session,
     assertActive: () => {
       if (!session.current()) throw new Superseded();
     },
@@ -82,7 +86,7 @@ export function changed(session: CalendarSession) {
   if (!session.current()) return;
   const { accountId } = session;
   broadcast("calendar:changed", { accountId });
-  for (const listener of calendarRuntime().listeners) listener(accountId);
+  for (const listener of calendarRuntime.current().listeners) listener(accountId);
 }
 
 export function clearReminders(session: CalendarSession) {
@@ -91,7 +95,7 @@ export function clearReminders(session: CalendarSession) {
 }
 
 export function closeCalendarAccount(accountId: string) {
-  const runtime = calendarRuntime();
+  const runtime = calendarRuntime.current();
   // A reminder check may still be loading the mailbox list before a session exists.
   runtime.reminders.generation++;
   const session = runtime.accounts.get(accountId);
@@ -104,7 +108,8 @@ export function closeCalendarAccount(accountId: string) {
 }
 
 export function openCalendarSync() {
-  const runtime = calendarRuntime();
+  const runtime = calendarRuntime.current();
+  if (runtime.stopped) runtime.scope = Scope.makeUnsafe();
   runtime.stopped = false;
   return Effect.gen(function* () {
     runtime.stopped = true;
@@ -114,9 +119,7 @@ export function openCalendarSync() {
       clearReminders(session);
       session.pending?.interruptUnsafe();
     }
-    runtime.running.cancelAll();
-    runtime.covering.cancelAll();
-    yield* Effect.all([runtime.running.settled, runtime.covering.settled], { discard: true });
+    yield* Scope.close(runtime.scope, Exit.void);
     runtime.accounts.clear();
     runtime.listeners.clear();
     runtime.turnedOff.clear();

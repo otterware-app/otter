@@ -1,13 +1,13 @@
+import { Files } from "../services.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
-import { attempt, evaluate } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import * as Effect from "effect/Effect";
 import type { KeybindingRule, KeybindingsFile } from "@otter/contracts/operations";
-export type { KeybindingRule, KeybindingsFile } from "@otter/contracts/operations";
-import { captureBackend } from "../cache.ts";
+import { captureBackend } from "../scope.ts";
 import { utf8Decode } from "@otter/shared/bytes";
 import { logger } from "../logger.ts";
-import { platform } from "../platform.ts";
+export type { KeybindingRule, KeybindingsFile } from "@otter/contracts/operations";
 
 export const KEYBINDINGS_FILE = "keybindings.json";
 
@@ -27,9 +27,9 @@ export const readKeybindings = Effect.fnUntraced(function* (): Effect.fn.Return<
   KeybindingsFile,
   Error
 > {
-  const bytes = yield* attempt(() => platform().files.read(KEYBINDINGS_FILE)).pipe(
-    Effect.catch(() => Effect.succeed(null)),
-  );
+  const bytes = yield* (yield* Files)
+    .read(KEYBINDINGS_FILE)
+    .pipe(Effect.catch(() => Effect.succeed(null)));
   if (!bytes) return { rules: null };
   let parsed: unknown;
   try {
@@ -59,16 +59,16 @@ export const writeKeybindings = Effect.fnUntraced(function* (
 ): Effect.fn.Return<KeybindingsFile, Error> {
   const clean = yield* evaluate(() => cleanKeybindings(rules));
   const host = captureBackend();
-  const { files } = platform();
-  const previous = yield* attempt(() => files.read(KEYBINDINGS_FILE));
+  const files = yield* Files;
+  const previous = yield* files.read(KEYBINDINGS_FILE);
   yield* evaluate(() => assertActive());
-  yield* attempt(() => files.write(KEYBINDINGS_FILE, JSON.stringify(clean, null, 2) + "\n"));
+  yield* files.write(KEYBINDINGS_FILE, JSON.stringify(clean, null, 2) + "\n");
   const result = yield* Effect.result(evaluate(assertActive));
   if (result._tag === "Failure") {
     const error = result.failure;
     if (host()) {
-      if (previous) yield* attempt(() => files.write(KEYBINDINGS_FILE, previous));
-      else yield* attempt(() => files.remove(KEYBINDINGS_FILE));
+      if (previous) yield* files.write(KEYBINDINGS_FILE, previous);
+      else yield* files.remove(KEYBINDINGS_FILE);
     }
     return yield* Effect.fail(error);
   }

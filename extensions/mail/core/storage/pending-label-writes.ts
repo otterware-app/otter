@@ -1,9 +1,11 @@
 // Overlay pending local labels on server reads until writes settle; even successful writes can have older reads in flight.
 
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
 import { landLabelChange, type Landing } from "@otter/contracts";
 
 import type { MessageSummary } from "@otter/contracts/mail-model";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 
 const SETTLED_GRACE_MS = 30_000;
@@ -12,47 +14,54 @@ type PendingChange = {
   add: string[];
   remove: string[];
   landing: Landing;
-  until: number;
+  current(): boolean;
 };
 
 type Writes = Map<string, PendingChange[]>;
-const mailboxes = backendCache(() => new Map<string, { owner: MailboxSession; writes: Writes }>());
+const mailboxes = backendState(() => new Map<string, { owner: MailboxSession; writes: Writes }>());
 
 function writesFor(accountId: string) {
-  const mailbox = mailboxes().get(accountId);
+  const mailbox = mailboxes.current().get(accountId);
   return mailbox?.owner.current() ? mailbox.writes : undefined;
 }
 
 export function forgetPendingLabels(accountId?: string) {
-  if (accountId === undefined) mailboxes().clear();
-  else mailboxes().delete(accountId);
+  if (accountId === undefined) mailboxes.current().clear();
+  else mailboxes.current().delete(accountId);
 }
 
-function live(pending: Writes, key: string, now = Date.now()): PendingChange[] {
-  const changes = pending.get(key)?.filter((c) => c.until > now) ?? [];
+function live(pending: Writes, key: string): PendingChange[] {
+  const changes = pending.get(key)?.filter((c) => c.current()) ?? [];
   if (changes.length === 0) pending.delete(key);
   else pending.set(key, changes);
   return changes;
 }
 
-export function trackLabelWrite(
+export const trackLabelWrite = Effect.fnUntraced(function* (
   accountId: string,
   messageIds: string[],
   add: string[],
   remove: string[],
   landing: Landing = {},
-): { settled: () => void; dropped: () => void } {
-  const change: PendingChange = { add, remove, landing, until: Number.POSITIVE_INFINITY };
+) {
+  const clock = yield* Clock.Clock;
+  let until = Number.POSITIVE_INFINITY;
+  const change: PendingChange = {
+    add,
+    remove,
+    landing,
+    current: () => clock.currentTimeMillisUnsafe() < until,
+  };
   const ids = new Set(messageIds);
   let pending = writesFor(accountId);
   if (!pending) {
     pending = new Map<string, PendingChange[]>();
-    mailboxes().set(accountId, { owner: mailboxSession(accountId), writes: pending });
+    (yield* mailboxes).set(accountId, { owner: mailboxSession(accountId), writes: pending });
   }
   for (const id of ids) pending.set(id, [...live(pending, id), change]);
   return {
     settled: () => {
-      change.until = Date.now() + SETTLED_GRACE_MS;
+      until = clock.currentTimeMillisUnsafe() + SETTLED_GRACE_MS;
     },
     dropped: () => {
       for (const key of ids) {
@@ -62,7 +71,7 @@ export function trackLabelWrite(
       }
     },
   };
-}
+});
 
 /**
  * A label's id changed (Outlook's categories are named by their id): pending
@@ -93,14 +102,13 @@ export function withPendingLabelIds(
   accountId: string,
   messageId: string,
   labelIds: string[],
-  now = Date.now(),
 ): string[] {
   const pending = writesFor(accountId);
-  return pending?.size ? applyChanges(pending, messageId, labelIds, now) : labelIds;
+  return pending?.size ? applyChanges(pending, messageId, labelIds) : labelIds;
 }
 
-function applyChanges(pending: Writes, messageId: string, labelIds: string[], now: number) {
-  const changes = live(pending, messageId, now);
+function applyChanges(pending: Writes, messageId: string, labelIds: string[]) {
+  const changes = live(pending, messageId);
   if (changes.length === 0) return labelIds;
   const labels = new Set(labelIds);
   for (const c of changes) {
@@ -114,9 +122,8 @@ function applyChanges(pending: Writes, messageId: string, labelIds: string[], no
 export function withPendingLabels<T extends MessageSummary>(accountId: string, messages: T[]): T[] {
   const pending = writesFor(accountId);
   if (!pending?.size) return messages;
-  const now = Date.now();
   return messages.map((m) => {
-    const labelIds = applyChanges(pending, m.id, m.labelIds, now);
+    const labelIds = applyChanges(pending, m.id, m.labelIds);
     if (labelIds === m.labelIds) return m;
     return {
       ...m,

@@ -4,10 +4,11 @@ import { unlessAborted } from "../pool.ts";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { gate } from "../testing.ts";
+import { testClock, gate, setTestHttpClient, testHttpClient } from "../testing.ts";
 import { closeMailbox } from "./session.ts";
 
-import { setPlatform, platform, type Platform } from "../platform.ts";
+import { type Platform } from "../platform.ts";
+import { setTestHost, testHost } from "../test-host.ts";
 import {
   forgetGraph,
   askGraph,
@@ -19,29 +20,35 @@ import {
 
 import { CurrentLane } from "./requests.ts";
 const graph = (id: string, path: string, init?: GraphInit, deadline?: AbortSignal) =>
-  Effect.runPromise(unlessAborted(askGraph(S.Unknown, id, path, init), deadline));
+  time.run(unlessAborted(askGraph(S.Unknown, id, path, init), deadline));
 const ME = "me@contoso.test";
 
 let pending: { path: string; answer: () => void }[];
 
-beforeEach(() => {
+let time: Awaited<ReturnType<typeof testClock>>;
+beforeEach(async () => {
+  time = await testClock();
   pending = [];
-  setPlatform({
-    microsoft: { getAccessToken: async () => "token" },
+  setTestHost({
+    microsoft: { getAccessToken: () => Effect.succeed("token") },
   } as unknown as Platform);
-  vi.stubGlobal(
-    "fetch",
-    (url: string) =>
-      new Promise<Response>((resolve) =>
-        pending.push({ path: new URL(url).pathname, answer: () => resolve(new Response("{}")) }),
-      ),
+  setTestHttpClient(
+    testHttpClient(
+      (url) =>
+        new Promise<Response>((resolve) =>
+          pending.push({
+            path: new URL(String(url)).pathname,
+            answer: () => resolve(new Response("{}")),
+          }),
+        ),
+    ),
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
   forgetGraph(ME);
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
+  await time.close();
+  setTestHttpClient();
 });
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -49,7 +56,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe("Graph's requests in flight", () => {
   it("keeps a slot for the user while sync fills the rest", async () => {
     const sync = Array.from({ length: 5 }, (_, i) =>
-      Effect.runPromise(
+      time.run(
         askGraph(S.Unknown, ME, `/sync/${i}`).pipe(Effect.provideService(CurrentLane, "sync")),
       ),
     );
@@ -93,12 +100,13 @@ describe("Graph's requests in flight", () => {
   it("gives up on an opened message once its deadline passes", async () => {
     const deadline = new AbortController();
     const opened = { mark: () => {} };
-    vi.stubGlobal(
-      "fetch",
-      (_url: string, init: RequestInit) =>
-        new Promise((_, reject) =>
-          init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
-        ),
+    setTestHttpClient(
+      testHttpClient(
+        (_url, init = {}) =>
+          new Promise((_, reject) =>
+            init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
+          ),
+      ),
     );
     const message = graph(ME, "/me/messages/m1", { opened }, deadline.signal).catch(
       (error: unknown) => error,
@@ -128,9 +136,9 @@ describe("Graph's requests in flight", () => {
   });
 
   it("releases the Graph slot when token refresh stalls past the opened deadline", async () => {
-    setPlatform({
+    setTestHost({
       microsoft: {
-        getAccessToken: () => new Promise<string>(() => {}),
+        getAccessToken: () => Effect.never,
       },
     } as unknown as Platform);
 
@@ -141,8 +149,8 @@ describe("Graph's requests in flight", () => {
     await expect(stalled).rejects.toThrow("timed out");
 
     // Restore auth and confirm all 4 slots are free (none leaked by the aborted token wait).
-    setPlatform({
-      microsoft: { getAccessToken: async () => "token" },
+    setTestHost({
+      microsoft: { getAccessToken: () => Effect.succeed("token") },
     } as unknown as Platform);
     const allFour = Array.from({ length: 4 }, (_, i) => graph(ME, `/after/${i}`));
     await settle();
@@ -159,7 +167,6 @@ describe("Graph's requests in flight", () => {
   });
 
   it("aborts a /$batch inner 429 Retry-After sleep immediately without leaving dangling timers", async () => {
-    vi.useFakeTimers();
     const fetchMock = vi.fn(
       async () =>
         new Response(
@@ -176,10 +183,10 @@ describe("Graph's requests in flight", () => {
           { status: 200 },
         ),
     );
-    vi.stubGlobal("fetch", fetchMock);
+    setTestHttpClient(testHttpClient(fetchMock));
 
     const deadline = new AbortController();
-    const running = Effect.runPromise(
+    const running = time.run(
       unlessAborted(
         graphBatch(ME, [{ method: "GET", url: "/me/mailFolders/inbox?$select=id" }], {
           opened: { mark: () => {} },
@@ -188,19 +195,19 @@ describe("Graph's requests in flight", () => {
       ),
     );
 
-    await vi.advanceTimersByTimeAsync(0);
+    await time.adjust(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(vi.getTimerCount()).toBe(1);
+    expect(time.pending()).toBe(1);
 
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(running).rejects.toThrow("timed out");
-    expect(vi.getTimerCount()).toBe(0);
+    expect(time.pending()).toBe(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not call getAccessToken and releases the slot when aborted synchronously before slot resumption", async () => {
-    const getAccessToken = vi.fn(async () => "token");
-    setPlatform({
+    const getAccessToken = vi.fn(() => Effect.succeed("token"));
+    setTestHost({
       microsoft: { getAccessToken },
     } as unknown as Platform);
 
@@ -220,8 +227,8 @@ describe("Graph's requests in flight", () => {
   });
 
   it("honors explicit lane: 'prefetch' even without AsyncContext (Web Worker) so a foreground open keeps a free slot", async () => {
-    setPlatform({
-      microsoft: { getAccessToken: async () => "token" },
+    setTestHost({
+      microsoft: { getAccessToken: () => Effect.succeed("token") },
     } as unknown as Platform);
 
     const prefetches = Array.from({ length: 4 }, (_, i) =>
@@ -258,21 +265,29 @@ describe("Graph failures", () => {
   });
 
   it("waits for the connection when Expo's fetch drops an answer it was still reading", async () => {
-    vi.stubGlobal("fetch", async () => ({
-      ok: true,
-      text: () => Promise.reject(new Error("Fetch request has been canceled")),
-    }));
+    setTestHttpClient(
+      testHttpClient(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new Error("Fetch request has been canceled"));
+              },
+            }),
+          ),
+      ),
+    );
     const failed = await graph(ME, "/me/messages").catch((error: unknown) => error);
     expect(failed).toMatchObject({ _tag: "ProviderOffline" });
   });
 
   it("waits for the connection when the iPhone can't reach Microsoft to refresh the sign-in", async () => {
-    setPlatform({
-      ...platform(),
+    setTestHost({
+      ...testHost(),
       microsoft: {
         // What packages/mobile/ios/MailAuth.swift throws on a URLError.
         getAccessToken: () =>
-          Promise.reject(
+          Effect.fail(
             new Error("Couldn't reach Microsoft to refresh the sign-in: network error -1005."),
           ),
       },
@@ -304,19 +319,18 @@ it("tells Microsoft failing to resolve a notification address from other refusal
 it.each(["gateway", "network", "stalled body"])(
   "doesn't replay a background send on a %s failure",
   async (failure) => {
-    vi.useFakeTimers();
     const post = vi.fn(async () => {
       if (failure === "network") throw new TypeError("fetch failed");
       if (failure === "stalled body") return new Response(new ReadableStream());
       return new Response("", { status: 503 });
     });
-    vi.stubGlobal("fetch", post);
+    setTestHttpClient(testHttpClient(post));
     const result = graph(ME, "/me/messages/message/send", {
       method: "POST",
       onUncertain: (cause) => new SendUncertain({ cause }),
       lane: "sync",
     }).catch((error: unknown) => error);
-    await vi.runAllTimersAsync();
+    await time.adjust(90_000);
     expect(await result).toBeInstanceOf(SendUncertain);
     expect(post).toHaveBeenCalledOnce();
   },
@@ -326,15 +340,16 @@ it("checks mailbox ownership before sending with a delayed access token", async 
   const started = gate(),
     release = gate();
   const post = vi.fn(async () => new Response(""));
-  vi.stubGlobal("fetch", post);
-  setPlatform({
-    ...platform(),
+  setTestHttpClient(testHttpClient(post));
+  setTestHost({
+    ...testHost(),
     microsoft: {
-      getAccessToken: async () => {
-        started.resolve();
-        await release.promise;
-        return "token";
-      },
+      getAccessToken: () =>
+        Effect.promise(async () => {
+          started.resolve();
+          await release.promise;
+          return "token";
+        }),
     },
   } as unknown as Platform);
   const result = graph(ME, "/me/messages/message/send", {
@@ -342,7 +357,7 @@ it("checks mailbox ownership before sending with a delayed access token", async 
     onUncertain: (cause) => new SendUncertain({ cause }),
   });
   await started.promise;
-  await Effect.runPromise(closeMailbox(ME));
+  await time.run(closeMailbox(ME));
   release.resolve();
   await expect(result).rejects.toThrow();
   expect(post).not.toHaveBeenCalled();

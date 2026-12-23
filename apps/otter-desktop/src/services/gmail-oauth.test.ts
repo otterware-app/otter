@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -18,20 +19,29 @@ vi.mock("../backend-protocol.ts", async (original) => ({
 vi.mock("./credentials-store.ts", () => ({
   getCredentials: async () => ({ clientId: "client", clientSecret: "secret" }),
 }));
-import { setPlatform, type Platform } from "@otter/core/testing";
+import {
+  mockHttp,
+  mockTransport,
+  setTestHttpClient,
+  testClock,
+  setTestHost,
+  type Platform,
+} from "@otter/core/testing";
 import type { DemoGmailMailbox } from "@otter/contracts/demo";
 import { GMAIL_ACCESS_MISSING_MESSAGE, GOOGLE_UNAVAILABLE_MESSAGE, UserError } from "@otter/core";
 
 import { SECRETS_UNAVAILABLE } from "../backend-protocol.ts";
 import { googleAuth } from "./gmail-oauth.ts";
 
-const realFetch = globalThis.fetch;
 let grantedScope = "";
 
+let time: Awaited<ReturnType<typeof testClock>>;
+
 beforeEach(async () => {
+  time = await testClock();
   stateDir.path = await fs.mkdtemp(path.join(os.tmpdir(), "gmail-oauth-"));
   saved.length = 0;
-  setPlatform({
+  setTestHost({
     files: {
       read: async () => null,
       write: async (name: string, value: string) => {
@@ -45,11 +55,11 @@ beforeEach(async () => {
     if (kind === "seal") return params.text;
     if (kind === "openExternal") {
       const consent = new URL(params.url!).searchParams;
-      await realFetch(`${consent.get("redirect_uri")}?state=${consent.get("state")}&code=code`);
+      await fetch(`${consent.get("redirect_uri")}?state=${consent.get("state")}&code=code`);
     }
   });
-  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
-    const url = String(input);
+  grantedScope = "https://mail.google.com/";
+  mockHttp(async (url) => {
     if (url === "https://oauth2.googleapis.com/token") {
       return Response.json({
         access_token: "access",
@@ -61,19 +71,19 @@ beforeEach(async () => {
     if (url === "https://www.googleapis.com/oauth2/v3/userinfo") {
       return Response.json({ email: "me@example.com", name: "Me" });
     }
-    if (url.startsWith("http://127.0.0.1:")) return realFetch(input, init);
     throw new Error(`Unexpected request: ${url}`);
   });
 });
 
 afterEach(async () => {
-  vi.unstubAllGlobals();
+  await time.close();
+  setTestHttpClient();
   await fs.rm(stateDir.path, { recursive: true, force: true });
 });
 
 it("refuses a grant where Gmail access was unticked", async () => {
   grantedScope = "openid email profile https://www.googleapis.com/auth/calendar.events";
-  await expect(googleAuth.addAccount("me@example.com")).rejects.toThrow(
+  await expect(time.run(googleAuth.addAccount("me@example.com"))).rejects.toThrow(
     GMAIL_ACCESS_MISSING_MESSAGE,
   );
   expect(saved).toEqual([]);
@@ -81,7 +91,7 @@ it("refuses a grant where Gmail access was unticked", async () => {
 
 it("adds a mailbox that allowed Gmail, even without the optional permissions", async () => {
   grantedScope = "openid email profile https://mail.google.com/";
-  await expect(googleAuth.addAccount("me@example.com")).resolves.toMatchObject({
+  await expect(time.run(googleAuth.addAccount("me@example.com"))).resolves.toMatchObject({
     id: "me@example.com",
   });
   expect(saved).toHaveLength(1);
@@ -98,7 +108,7 @@ it("keeps installed grants when the keychain refuses a new Google sign-in", asyn
     if (kind === "seal") throw new Error(SECRETS_UNAVAILABLE);
     return request(kind, params);
   });
-  const failed = googleAuth.addAccount("me@example.com");
+  const failed = time.run(googleAuth.addAccount("me@example.com"));
   await expect(failed).rejects.toThrow(SECRETS_UNAVAILABLE);
   expect(await fs.readFile(file, "utf8")).toBe(original);
   await expect(failed).rejects.toBeInstanceOf(UserError);
@@ -113,11 +123,13 @@ it("asks Google only for the services chosen, and adds a calendar-only account",
     if (kind === "openExternal") {
       const consent = new URL(params.url!).searchParams;
       asked = consent.get("scope") ?? "";
-      await realFetch(`${consent.get("redirect_uri")}?state=${consent.get("state")}&code=code`);
+      await fetch(`${consent.get("redirect_uri")}?state=${consent.get("state")}&code=code`);
     }
   });
   grantedScope = "openid email profile https://www.googleapis.com/auth/calendar.events";
-  await expect(googleAuth.addAccount("me@example.com", ["calendar"])).resolves.toMatchObject({
+  await expect(
+    time.run(googleAuth.addAccount("me@example.com", ["calendar"])),
+  ).resolves.toMatchObject({
     id: "me@example.com",
     granted: ["calendar"],
   });
@@ -137,11 +149,10 @@ describe("a refresh while Google's token endpoint is failing", () => {
   let tokenCalls: number;
 
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
     tokenCalls = 0;
-    const fakeFetch = globalThis.fetch;
-    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
-      if (String(input) !== "https://oauth2.googleapis.com/token") return fakeFetch(input, init);
+    const fakeFetch = mockTransport();
+    mockHttp(async (url, init) => {
+      if (url !== "https://oauth2.googleapis.com/token") return fakeFetch(url, init);
       if (tokenCalls++ < failures) {
         return Response.json({ error: "internal_failure" }, { status: 500 });
       }
@@ -149,42 +160,37 @@ describe("a refresh while Google's token endpoint is failing", () => {
     });
   });
 
-  afterEach(() => vi.useRealTimers());
-
   it("retries, and keeps the sign-in", async () => {
     failures = 2;
-    const added = addDemoAccount(mailbox);
-    await vi.advanceTimersByTimeAsync(999);
+    const added = time.run(addDemoAccount(mailbox));
+    await time.adjust(999);
     expect(tokenCalls).toBe(1);
-    await vi.advanceTimersByTimeAsync(1);
+    await time.adjust(1);
     expect(tokenCalls).toBe(2);
-    await vi.advanceTimersByTimeAsync(2999);
+    await time.adjust(2999);
     expect(tokenCalls).toBe(2);
-    await vi.advanceTimersByTimeAsync(1);
+    await time.adjust(1);
     await expect(added).resolves.toMatchObject({ id: "me@example.com" });
     expect(tokenCalls).toBe(3);
   });
 
-  it("gives up as Google's trouble, not a lost sign-in", async () => {
+  it("reports Google unavailability after the last retry", async () => {
     failures = Infinity;
-    const added = addDemoAccount(mailbox).then(
-      () => new Error("signed in"),
-      (e: unknown) => e as Error,
-    );
-    await vi.runAllTimersAsync();
-    const err = await added;
-    expect(err.message).toContain(GOOGLE_UNAVAILABLE_MESSAGE);
-    expect(err.message).toContain("internal_failure");
+    const added = time.run(Effect.flip(addDemoAccount(mailbox)));
+    await time.adjust(4000);
+    const error = await added;
+    expect(error.message).toContain(GOOGLE_UNAVAILABLE_MESSAGE);
+    expect(error.message).toContain("internal_failure");
     expect(tokenCalls).toBe(3);
   });
 
   it("still asks to sign in again when Google revoked the grant", async () => {
     let calls = 0;
-    vi.stubGlobal("fetch", async () => {
+    mockHttp(async () => {
       calls++;
       return Response.json({ error: "invalid_grant", error_description: "Bad" }, { status: 400 });
     });
-    await expect(addDemoAccount(mailbox)).rejects.toThrow("Google sign-in expired");
+    await expect(time.run(addDemoAccount(mailbox))).rejects.toThrow("Google sign-in expired");
     expect(calls).toBe(1);
   });
 });
@@ -192,7 +198,7 @@ describe("a refresh while Google's token endpoint is failing", () => {
 it("loads installed grants only for the current OAuth client", async () => {
   const existing = {
     accessToken: "first",
-    expiresAt: Date.now() + 3600_000,
+    expiresAt: time.clock.currentTimeMillisUnsafe() + 3600_000,
     refreshToken: "refresh",
   };
   const file = path.join(stateDir.path, "google-tokens.json");
@@ -209,24 +215,26 @@ it("loads installed grants only for the current OAuth client", async () => {
   requestMain.mockImplementation(async (kind: string, { items }: { items: string[] }) =>
     kind === "unsealMany" ? items : undefined,
   );
-  await googleAuth.load();
-  expect(await googleAuth.getAccessToken("valid@example.test")).toBe("first");
+  await time.run(googleAuth.load());
+  expect(await time.run(googleAuth.getAccessToken("valid@example.test"))).toBe("first");
   expect(googleAuth.isSignedIn("other@example.test")).toBe(false);
-  await googleAuth.removeTokens("valid@example.test");
+  await time.run(googleAuth.removeTokens("valid@example.test"));
   expect(JSON.parse(await fs.readFile(file, "utf-8"))).toEqual({ version: 1, accounts: {} });
 });
 
 it("doesn't save an old Google profile after the backend has restarted", async () => {
-  const request = globalThis.fetch;
-  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
-    if (String(input).endsWith("/userinfo")) setPlatform({} as Platform);
-    return request(input, init);
+  const request = mockTransport();
+  mockHttp(async (url, init) => {
+    if (url.endsWith("/userinfo")) setTestHost({} as Platform);
+    return request(url, init);
   });
-  const result = googleAuth.addDemoAccount!({
-    provider: "gmail",
-    email: "me@example.com",
-    refreshTokens: { desktop: "refresh" },
-  });
+  const result = time.run(
+    googleAuth.addDemoAccount!({
+      provider: "gmail",
+      email: "me@example.com",
+      refreshTokens: { desktop: "refresh" },
+    }),
+  );
   await expect(result).rejects.toThrow("Otter account changed");
   expect(googleAuth.isSignedIn("me@example.com")).toBe(false);
   expect(await fs.readdir(stateDir.path)).toEqual([]);
@@ -237,28 +245,30 @@ it("opens other mail when the grant file can't be read and refuses to overwrite 
   const file = path.join(stateDir.path, "google-tokens.json");
   const damaged = '{"version":1,"accounts":{';
   await fs.writeFile(file, damaged);
-  await googleAuth.load();
+  await time.run(googleAuth.load());
   expect(googleAuth.isSignedIn("me@example.com")).toBe(false);
   await expect(
-    googleAuth.addDemoAccount!({
-      provider: "gmail",
-      email: "me@example.com",
-      refreshTokens: { desktop: "refresh" },
-    }),
+    time.run(
+      googleAuth.addDemoAccount!({
+        provider: "gmail",
+        email: "me@example.com",
+        refreshTokens: { desktop: "refresh" },
+      }),
+    ),
   ).rejects.toThrow("Couldn't open stored Google sign-ins.");
   expect(await fs.readFile(file, "utf-8")).toBe(damaged);
   expect(saved).toHaveLength(0);
 });
 
 it("never resubmits a spent authorization code on a server failure", async () => {
-  const request = globalThis.fetch;
+  const request = mockTransport();
   let exchanges = 0;
-  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
-    if (String(input) !== "https://oauth2.googleapis.com/token") return request(input, init);
+  mockHttp(async (url, init) => {
+    if (url !== "https://oauth2.googleapis.com/token") return request(url, init);
     exchanges++;
     return Response.json({ error: "server_error" }, { status: 500 });
   });
-  await expect(googleAuth.addAccount("me@example.com")).rejects.toThrow(
+  await expect(time.run(googleAuth.addAccount("me@example.com"))).rejects.toThrow(
     `Google OAuth authorization failed: Error: ${GOOGLE_UNAVAILABLE_MESSAGE} (server_error)`,
   );
   expect(exchanges).toBe(1);
@@ -273,7 +283,7 @@ it.each(["refresh", null])(
       accessToken: "cached",
       refreshToken,
       ...(refreshToken === null ? { scope: null } : {}),
-      expiresAt: Date.now() + 3600_000,
+      expiresAt: time.clock.currentTimeMillisUnsafe() + 3600_000,
       future: { value: true },
     };
     const file = path.join(stateDir.path, "google-tokens.json");
@@ -289,11 +299,93 @@ it.each(["refresh", null])(
       async (kind: string, params: { items?: string[]; text?: string }) =>
         kind === "unsealMany" ? params.items : params.text,
     );
-    await googleAuth.load();
-    await googleAuth.removeTokens("remove");
+    await time.run(googleAuth.load());
+    await time.run(googleAuth.removeTokens("remove"));
     const stored = JSON.parse(await fs.readFile(file, "utf8"));
     expect(stored).toMatchObject(header);
     expect(Object.keys(stored.accounts)).toEqual(["keep"]);
     expect(JSON.parse(stored.accounts.keep)).toEqual(grant);
   },
 );
+
+it("refreshes a sealed Google grant without losing scopes, metadata or unreadable accounts", async () => {
+  const file = path.join(stateDir.path, "google-tokens.json");
+  const id = "me@example.test";
+  const grant = {
+    clientId: "client",
+    accessToken: "expired",
+    refreshToken: "original",
+    expiresAt: 0,
+    scope: "openid email",
+    extra: true,
+  };
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      version: 1,
+      source: "desktop",
+      accounts: { [id]: "sealed", other: "unreadable" },
+    }),
+  );
+  requestMain.mockResolvedValueOnce([JSON.stringify(grant), null]);
+  mockHttp(async (url, init) => {
+    const request = new Request(url, init);
+    expect(request.url).toBe("https://oauth2.googleapis.com/token");
+    expect(request.redirect).toBe("error");
+    expect(request.credentials).toBe("omit");
+    expect(request.headers.has("traceparent")).toBe(false);
+    expect(Object.fromEntries(await request.formData())).toEqual({
+      client_id: "client",
+      client_secret: "secret",
+      grant_type: "refresh_token",
+      refresh_token: "original",
+    });
+    return Response.json({ access_token: "new", expires_in: 3600 });
+  });
+  await time.run(googleAuth.load());
+  expect(await time.run(googleAuth.getAccessToken(id))).toBe("new");
+  const stored = JSON.parse(await fs.readFile(file, "utf8"));
+  expect(stored).toMatchObject({
+    version: 1,
+    source: "desktop",
+    accounts: { other: "unreadable" },
+  });
+  expect(JSON.parse(stored.accounts[id])).toEqual({
+    ...grant,
+    accessToken: "new",
+    expiresAt: time.clock.currentTimeMillisUnsafe() + 3600_000,
+  });
+});
+
+it("releases a failed profile response before retrying it", async () => {
+  const request = mockTransport();
+  const attempts: AbortSignal[] = [];
+  mockHttp(async (url, init) => {
+    if (url.endsWith("/userinfo")) {
+      attempts.push(init.signal!);
+      if (attempts.length === 1) return new Response("unavailable", { status: 503 });
+    }
+    return request(url, init);
+  });
+  const added = time.run(
+    googleAuth.addDemoAccount!({
+      provider: "gmail",
+      email: "me@example.com",
+      refreshTokens: { desktop: "refresh" },
+    }),
+  );
+  await time.adjust(999);
+  expect(attempts).toHaveLength(1);
+  expect(attempts[0]?.aborted).toBe(true);
+  await time.adjust(1);
+  expect(await added).toMatchObject({ id: "me@example.com" });
+  expect(attempts).toHaveLength(2);
+});
+
+it("keeps malformed token responses out of sign-in errors and storage", async () => {
+  mockHttp(async () => Response.json({ access_token: "", refresh_token: "private" }));
+  await expect(time.run(googleAuth.addAccount())).rejects.toThrow(
+    "Google OAuth authorization failed: Error: The token endpoint returned an invalid response.",
+  );
+  expect(await fs.readdir(stateDir.path)).toEqual([]);
+});

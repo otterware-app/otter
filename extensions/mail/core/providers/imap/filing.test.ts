@@ -1,8 +1,9 @@
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { gate, answering } from "@otter/runtime/testing";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
+import { testClock, gate, answering } from "@otter/runtime/testing";
 import { closeMailbox, mailboxSession } from "@otter/runtime/connections/session";
 import { SmtpError } from "../../protocols/index.ts";
 import { DraftChanged, SendUncertain } from "../provider.ts";
@@ -36,7 +37,7 @@ vi.mock("./connection.ts", async (actual) => {
     imapAccess: () =>
       Effect.succeed({ settings: { smtp: {} }, password: "fake", current: () => true }),
     useImapClient: (id: string, use: (client: unknown) => Effect.Effect<unknown, Error>) =>
-      answering(fake.withImap)(id, (client) => Effect.runPromise(use(client))),
+      answering(fake.withImap)(id, (client) => time.run(use(client))),
   };
 });
 vi.mock("./folders.ts", async (actual) => ({
@@ -45,18 +46,17 @@ vi.mock("./folders.ts", async (actual) => ({
   ensureFolder: () => Effect.promise(() => fake.ensureFolder()),
 }));
 
-beforeEach(() => {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-  });
+let time: Awaited<ReturnType<typeof testClock>>;
+beforeEach(async () => {
+  time = await testClock();
   vi.clearAllMocks();
   fake.withImap.mockImplementation(async (_id, run) => run({ append: answering(fake.append) }));
-  setPlatform({ log: vi.fn() } as unknown as Platform);
+  setTestHost({ log: vi.fn() } as unknown as Platform);
 });
 
 afterEach(async () => {
-  await Effect.runPromise(closeMailbox(accountId));
-  vi.useRealTimers();
+  await time.run(closeMailbox(accountId));
+  await time.close();
 });
 
 function draftMailbox(versions: number[], uidValidity = 1) {
@@ -80,16 +80,16 @@ function draftMailbox(versions: number[], uidValidity = 1) {
 it("leaves all versions alone when another IMAP client has appended a newer draft", async () => {
   const { draftId, store } = draftMailbox([2, 3]);
   fake.withRole.mockReturnValueOnce({ path: "Drafts" });
-  await expect(
-    Effect.runPromise(deleteDraft(accountId, draftId, "1:2:Drafts")),
-  ).rejects.toBeInstanceOf(DraftChanged);
+  await expect(time.run(deleteDraft(accountId, draftId, "1:2:Drafts"))).rejects.toBeInstanceOf(
+    DraftChanged,
+  );
   expect(store).not.toHaveBeenCalled();
 });
 
 it("keeps a later IMAP draft while SMTP accepts the outgoing version", async () => {
   const { draftId, store } = draftMailbox([2, 3]);
   fake.withRole.mockReturnValueOnce({ path: "Drafts" });
-  await Effect.runPromise(sendDraft(accountId, draftId, mail, { expectRevision: "1:2:Drafts" }));
+  await time.run(sendDraft(accountId, draftId, mail, { expectRevision: "1:2:Drafts" }));
   expect(fake.sendMail).toHaveBeenCalledOnce();
   expect(store).not.toHaveBeenCalled();
 });
@@ -101,7 +101,7 @@ it.each([
   const { draftId, store } = draftMailbox(versions, validity);
   fake.ensureFolder.mockResolvedValueOnce({ path: "Drafts" });
   await expect(
-    Effect.runPromise(saveDraft(accountId, { ...mail, draftId, expectRevision: "1:1:Drafts" })),
+    time.run(saveDraft(accountId, { ...mail, draftId, expectRevision: "1:1:Drafts" })),
   ).rejects.toBeInstanceOf(DraftChanged);
   expect(store).not.toHaveBeenCalled();
 });
@@ -109,29 +109,27 @@ it.each([
 it("keeps the draft of a send that may have gone, and lets a refused one be sent again", async () => {
   const draftId = "<draft@example.test>";
   fake.sendMail.mockRejectedValueOnce(new SmtpError("Lost", "network", { uncertain: true }));
-  await expect(Effect.runPromise(sendDraft(accountId, draftId, mail))).rejects.toBeInstanceOf(
-    SendUncertain,
-  );
+  await expect(time.run(sendDraft(accountId, draftId, mail))).rejects.toBeInstanceOf(SendUncertain);
   const refused = new SmtpError("Lost", "network");
   fake.sendMail.mockRejectedValueOnce(refused);
-  await expect(Effect.runPromise(sendDraft(accountId, draftId, mail))).rejects.toBe(refused);
+  await expect(time.run(sendDraft(accountId, draftId, mail))).rejects.toBe(refused);
   expect(fake.append).not.toHaveBeenCalled();
 });
 
 it("checks for the server copy twice before filing a sent message", async () => {
-  await Effect.runPromise(send(accountId, mail));
+  await time.run(send(accountId, mail));
   expect(fake.sendMail).toHaveBeenCalledOnce();
   expect(fake.withImap).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(5000);
+  await time.adjust(5000);
   expect(fake.withImap).toHaveBeenCalledTimes(3);
   expect(fake.append).toHaveBeenCalledOnce();
 });
 
 it("removes pending checks before the same address reconnects", async () => {
-  await Effect.runPromise(send(accountId, mail));
-  await Effect.runPromise(closeMailbox(accountId));
+  await time.run(send(accountId, mail));
+  await time.run(closeMailbox(accountId));
   mailboxSession(accountId);
-  await vi.advanceTimersByTimeAsync(5000);
+  await time.adjust(5000);
   expect(fake.withImap).not.toHaveBeenCalled();
   expect(fake.append).not.toHaveBeenCalled();
 });
@@ -143,13 +141,13 @@ it("doesn't file into a replacement account after an SMTP reply arrives late", a
     started.resolve();
     await release.promise;
   });
-  const result = Effect.runPromise(sendDraft(accountId, "<draft@example.test>", mail));
+  const result = time.run(sendDraft(accountId, "<draft@example.test>", mail));
   await started.promise;
-  await Effect.runPromise(closeMailbox(accountId));
+  await time.run(closeMailbox(accountId));
   mailboxSession(accountId);
   release.resolve();
   await result;
-  await vi.advanceTimersByTimeAsync(5000);
+  await time.adjust(5000);
   expect(fake.withImap).not.toHaveBeenCalled();
   expect(fake.append).not.toHaveBeenCalled();
 });
@@ -160,11 +158,11 @@ it("stops an in-flight filing before APPEND when the mailbox is closed", async (
     await ready.promise;
     return { path: "Sent" };
   });
-  await Effect.runPromise(send(accountId, mail));
-  await vi.advanceTimersByTimeAsync(5000);
+  await time.run(send(accountId, mail));
+  await time.adjust(5000);
   expect(fake.ensureFolder).toHaveBeenCalledOnce();
-  await Effect.runPromise(closeMailbox(accountId));
+  await time.run(closeMailbox(accountId));
   ready.resolve();
-  await vi.advanceTimersByTimeAsync(1);
+  await time.adjust(1);
   expect(fake.append).not.toHaveBeenCalled();
 });

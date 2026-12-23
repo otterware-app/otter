@@ -1,19 +1,22 @@
+import * as Fiber from "effect/Fiber";
+import { oauthTokens } from "@otter/runtime/connections/oauth-tokens";
 import { mailboxPrincipal, type ImapSettings } from "@otter/contracts/mail";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { ProviderRefused, BackendStopped } from "@otter/contracts/failures";
 import { reconfigureMailbox } from "@otter/runtime/connections/account-store";
 import { bindAccountEvents } from "@otter/runtime/account-copy";
-import { gate as makeGate } from "@otter/runtime/testing";
+import { testClock, gate as makeGate } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { openBackend } from "../core.ts";
+import { openTestBackend } from "../testing.ts";
 import { reportFailure } from "@otter/runtime/support/operation-errors";
 import * as Cause from "effect/Cause";
 import { attempt } from "@otter/runtime/effects";
 import { background, BackendScope } from "@otter/runtime/background";
-import { platform, type Platform, type SqlDatabase } from "@otter/runtime/platform";
+import { type Platform, type SqlDatabase } from "@otter/runtime/platform";
+import { testHost } from "@otter/runtime/test-host";
 import { withinBudget, writesUnderway } from "@otter/runtime/writes";
 import { getOtterUser, SESSION_SECRET } from "@otter/runtime/identity/otter-account";
 import { readSettings, changeSettings } from "@otter/runtime/preferences/settings-store";
@@ -21,7 +24,6 @@ import { readSettings, changeSettings } from "@otter/runtime/preferences/setting
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   for (const release of cleanup.splice(0).toReversed()) await release();
-  vi.useRealTimers();
 });
 
 function fixture() {
@@ -32,7 +34,7 @@ function fixture() {
   const host = {
     database: () => database as unknown as SqlDatabase,
     kind: "desktop",
-    google: { load: async () => {} },
+    google: { load: () => Effect.void },
     relaySession: "bearer",
     files: { read: async () => null, write: async () => {}, list: async () => [] },
     secrets: { get: async () => null },
@@ -46,8 +48,8 @@ function fixture() {
   return { host, database, resume, broadcast };
 }
 
-async function startCore(...args: Parameters<typeof openBackend>) {
-  const { core, registry, scope, runtime } = await openBackend(...args);
+async function startCore(...args: Parameters<typeof openTestBackend>) {
+  const { core, registry, scope, runtime } = await openTestBackend(...args);
   let closed = false;
   return {
     ...core,
@@ -75,17 +77,33 @@ async function own(starting: ReturnType<typeof startCore>) {
   return core;
 }
 
-it("releases a failed startup and prevents a second owner taking the first one's platform", async () => {
+it("releases a failed startup and keeps two simultaneous backends independent", async () => {
   const first = fixture();
   const second = fixture();
-  first.host.google.load = async () => {
-    throw new Error("Cannot open the keychain");
-  };
+  first.host.google.load = () => Effect.fail(new Error("Cannot open the keychain"));
   await expect(startCore(first.host)).rejects.toThrow("Cannot open the keychain");
-  expect(() => platform()).toThrow("not running");
+  expect(() => testHost()).toThrow("not running");
   const live = await own(startCore(second.host, [], { modules: [] }));
-  await expect(startCore(first.host)).rejects.toThrow("already running");
-  expect(platform()).toBe(second.host);
+  first.host.google.load = () => Effect.void;
+  const other = await own(startCore(first.host, [], { modules: [] }));
+  const read = (backend: typeof live) =>
+    backend.invoke("settings:get").then((result) => result as { syncIntervalSeconds: number });
+  await Promise.all([
+    live.invoke("settings:set", { syncIntervalSeconds: 10 }),
+    other.invoke("settings:set", { syncIntervalSeconds: 20 }),
+  ]);
+  expect((await read(live)).syncIntervalSeconds).toBe(10);
+  expect((await read(other)).syncIntervalSeconds).toBe(20);
+  expect(first.broadcast).toHaveBeenCalledWith(
+    "settings:changed",
+    expect.objectContaining({ syncIntervalSeconds: 20 }),
+  );
+  expect(second.broadcast).toHaveBeenCalledWith(
+    "settings:changed",
+    expect.objectContaining({ syncIntervalSeconds: 10 }),
+  );
+  await other.shutdown();
+  expect((await read(live)).syncIntervalSeconds).toBe(10);
   expect(live.channels()).toContain("otter:getState");
   expect(live.channels()).not.toContain("gmail:listAccounts");
 });
@@ -96,9 +114,10 @@ it("restores the account before mail adapters load local mailboxes", async () =>
   host.secrets.get = async (key) =>
     key === SESSION_SECRET ? JSON.stringify({ token: "fixture", user: restored }) : null;
   let owner: string | undefined;
-  host.google.load = async () => {
-    owner = getOtterUser()?.id;
-  };
+  host.google.load = () =>
+    Effect.sync(() => {
+      owner = getOtterUser()?.id;
+    });
   await own(startCore(host));
   expect(owner).toBe(restored.id);
 });
@@ -108,36 +127,39 @@ const migrated = (database: DatabaseSync) =>
   undefined;
 
 it("owns its extensions, operation table, timers, subscriptions and database for exactly one lifetime", async () => {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-  });
+  const time = await testClock();
+  cleanup.push(time.close);
   const first = fixture();
   const second = fixture();
   const disposed = vi.fn();
   const live = await own(
-    startCore(first.host, [
-      {
-        manifest: {
-          id: "example",
-          name: "Example",
-          apiVersion: 1,
-          contributes: {},
-          description: "",
-          dataUse: "",
+    startCore(
+      first.host,
+      [
+        {
+          manifest: {
+            id: "example",
+            name: "Example",
+            apiVersion: 1,
+            contributes: {},
+            description: "",
+            dataUse: "",
+          },
+          operations: { "example:origin": (_params, origin) => Effect.succeed(origin) },
+          activate: () =>
+            Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                disposed();
+              }),
+            ),
         },
-        operations: { "example:origin": (_params, origin) => Effect.succeed(origin) },
-        activate: () =>
-          Effect.addFinalizer(() =>
-            Effect.sync(() => {
-              disposed();
-            }),
-          ),
-      },
-    ]),
+      ],
+      { context: time.context },
+    ),
   );
   expect(await live.invoke("example:origin", null, 37)).toBe(37);
   expect(migrated(first.database)).toBe(true);
-  await vi.advanceTimersByTimeAsync(200);
+  await time.adjust(200);
   expect(first.resume.size).toBe(1);
   await Effect.runPromise(changeSettings({ syncIntervalSeconds: 10 }));
   expect(first.broadcast).toHaveBeenCalledWith("settings:changed", expect.anything());
@@ -146,7 +168,7 @@ it("owns its extensions, operation table, timers, subscriptions and database for
   expect(disposed).toHaveBeenCalledOnce();
   expect(first.resume.size).toBe(0);
   expect(live.channels()).toEqual([]);
-  expect(vi.getTimerCount()).toBe(0);
+  expect(time.pending()).toBe(0);
   const reopened = await own(startCore(second.host, [], { modules: [] }));
   expect(migrated(second.database)).toBe(true);
   await expect(live.invoke("settings:get")).rejects.toThrow("stopped");
@@ -173,11 +195,11 @@ it("drains accepted writes before releasing the platform", async () => {
   const closing = live.shutdown();
   await Promise.resolve();
   expect(writesUnderway()).toBe(true);
-  expect(platform()).toBe(host);
+  expect(testHost()).toBe(host);
   done();
   await Promise.all([closing, waiting]);
   expect(writesUnderway()).toBe(false);
-  expect(() => platform()).toThrow("not running");
+  expect(() => testHost()).toThrow("not running");
 });
 
 it("stops work launched by a completed request before releasing the host", async () => {
@@ -194,7 +216,7 @@ it("stops work launched by a completed request before releasing the host", async
             Effect.gen(function* () {
               started.resolve();
               yield* Effect.never;
-            }).pipe(Effect.ensuring(Effect.sync(() => stopped(platform())))),
+            }).pipe(Effect.ensuring(Effect.sync(() => stopped(testHost())))),
           ),
       },
     }),
@@ -249,7 +271,7 @@ it("answers requests that shutdown interrupts as stopped and reports every other
   await expect(waiting).rejects.toThrow("Otter's backend has stopped.");
   await expect(failingCleanup).rejects.toThrow("Cleanup failed");
   await expect(sending).rejects.toThrow("Otter's backend has stopped.");
-  expect(platform()).toBe(host);
+  expect(testHost()).toBe(host);
   accepted.resolve();
   await closing;
   expect(late).toHaveBeenCalledWith(expect.objectContaining({ _tag: "Success", value: "sent" }));
@@ -499,4 +521,36 @@ it("never creates a reporting ID on a replacement host after a delayed lookup", 
   await request;
   await new Promise<void>((complete) => setImmediate(complete));
   expect(writes).not.toContain("error-reports.json");
+});
+
+it("interrupts a pending token refresh when its backend closes", async () => {
+  const { host } = fixture();
+  const started = makeGate();
+  const stopped = vi.fn();
+  const write = vi.fn(() => Effect.void);
+  const id = "owner@example.test";
+  const storage = oauthTokens("gmail", {
+    read: () => Effect.succeed(new Map([[id, { accessToken: "expired", expiresAt: 0 }]])),
+    write,
+    refresh: () =>
+      Effect.gen(function* () {
+        started.resolve();
+        return yield* Effect.never;
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            stopped();
+          }),
+        ),
+      ),
+  });
+  const live = await own(startCore(host, [], { modules: [] }));
+  const waiting = live.runFork(storage.auth.getAccessToken(id));
+  await started.promise;
+  await live.shutdown();
+  const exit = await Effect.runPromise(Fiber.await(waiting));
+  expect(exit._tag === "Failure" && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+  expect(stopped).toHaveBeenCalledOnce();
+  expect(write).not.toHaveBeenCalled();
+  await expect(live.runPromise(storage.auth.load())).rejects.toThrow();
 });

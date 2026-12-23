@@ -3,9 +3,10 @@ import * as Effect from "effect/Effect";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { connectionAction, registerConnectionProvider } from "./registry.ts";
-import { setPlatform, type Platform } from "../platform.ts";
+import { type Platform } from "../platform.ts";
+import { setTestHost } from "../test-host.ts";
 
-setPlatform({ broadcast: () => {}, log: () => {} } as unknown as Platform);
+setTestHost({ broadcast: () => {}, log: () => {} } as unknown as Platform);
 
 const row = { id: "a", label: "A", signedIn: true, resources: [] };
 const connect = vi.fn((_options: ConnectionOptions) => Effect.succeed(row));

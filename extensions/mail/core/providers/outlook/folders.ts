@@ -1,8 +1,9 @@
+import * as Clock from "effect/Clock";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { undisturbed } from "@otter/runtime/sql-client";
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { ARCHIVE_LABEL_ID, SNOOZED_LABEL_ID } from "@otter/contracts";
 
 import * as Effect from "effect/Effect";
@@ -89,24 +90,24 @@ function savedMailbox(saved: string): Mailbox | null {
   return Option.getOrNull(decodeMailbox(saved));
 }
 
-const mailboxes = backendCache(() => new Map<string, Mailbox>());
+const mailboxes = backendState(() => new Map<string, Mailbox>());
 const key = (accountId: string) => `outlookMailbox:${accountId}`;
 
 export function mailboxOf(accountId: string): Mailbox | null {
-  return mailboxes().get(accountId) ?? null;
+  return mailboxes.current().get(accountId) ?? null;
 }
 export const loadMailbox = Effect.fnUntraced(function* (accountId: string) {
-  const known = mailboxes().get(accountId);
+  const known = (yield* mailboxes).get(accountId);
   if (known) return known;
   const saved = yield* store.getKv(key(accountId));
   const read = saved ? savedMailbox(saved) : null;
-  if (read) mailboxes().set(accountId, read);
+  if (read) (yield* mailboxes).set(accountId, read);
   return read;
 }, undisturbed);
 
 export function forgetFolders(accountId: string): void {
-  mailboxes().delete(accountId);
-  recoverableRetry().delete(accountId);
+  mailboxes.current().delete(accountId);
+  recoverableRetry.current().delete(accountId);
 }
 
 const FOLDER_FIELDS =
@@ -136,7 +137,7 @@ const lastListed = Effect.fnUntraced(function* (
   );
 });
 
-const recoverableRetry = backendCache(() => new Map<string, number>());
+const recoverableRetry = backendState(() => new Map<string, number>());
 
 type Asked = { accountId: string; opened?: Opened };
 const RECOVERABLE_RETRY_MS = 60 * 60_000;
@@ -174,7 +175,8 @@ const wellKnownSince = Effect.fnUntraced(function* (asked: Asked, known: Mailbox
   }
   const missing = RECOVERABLE.filter((name) => !known[name]);
   const looksForMissing =
-    missing.length > 0 && Date.now() >= (recoverableRetry().get(accountId) ?? 0);
+    missing.length > 0 &&
+    (yield* Clock.currentTimeMillis) >= ((yield* recoverableRetry).get(accountId) ?? 0);
   if (looksForMissing) {
     Object.assign(
       wellKnown,
@@ -266,8 +268,12 @@ export const readMailbox = Effect.fnUntraced(function* (
       const categories = value.map((c) => ({ name: c.displayName, color: c.color ?? "none" }));
       const mailbox: Mailbox = { wellKnown, folders, categories };
       yield* store.setKv(key(accountId), JSON.stringify(mailbox));
-      mailboxes().set(accountId, mailbox);
-      if (triedRecoverable) recoverableRetry().set(accountId, Date.now() + RECOVERABLE_RETRY_MS);
+      (yield* mailboxes).set(accountId, mailbox);
+      if (triedRecoverable)
+        (yield* recoverableRetry).set(
+          accountId,
+          (yield* Clock.currentTimeMillis) + RECOVERABLE_RETRY_MS,
+        );
       return mailbox;
     }),
   );

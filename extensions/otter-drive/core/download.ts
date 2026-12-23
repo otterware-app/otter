@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { attempt, platform, toBase64 } from "@otter/core/extension-kit";
+import { interactionsFor, toBase64 } from "@otter/core/extension-kit";
 import { documentAccess } from "./access.ts";
 
 import * as answers from "./answers.ts";
@@ -50,8 +50,9 @@ export const download = Effect.fnUntraced(function* (
   id: string,
   folderId: string | undefined,
   versionNumber?: number,
-  files = platform().userFiles,
+  origin?: number,
 ) {
+  const { userFiles } = yield* interactionsFor(origin);
   const { auth, folder, raw } = yield* documentAccess(id, folderId);
   let entry = raw.currentVersion;
   if (versionNumber && versionNumber !== entry?.number) {
@@ -71,12 +72,12 @@ export const download = Effect.fnUntraced(function* (
       folder,
     });
     const name = safeName(entry.entryPath.split("/").pop() ?? "") || raw.slug;
-    return yield* attempt<boolean>(() => files.save(name, bytes));
+    return yield* userFiles.save(name, bytes);
   }
   const { bytes } = yield* fetchFile(
     `${API}/artifacts/${ref(id)}/download${query.size ? `?${query}` : ""}`,
     "application/zip",
     { auth, folder },
   );
-  return yield* attempt<boolean>(() => files.save(`${raw.slug}.zip`, bytes));
+  return yield* userFiles.save(`${raw.slug}.zip`, bytes);
 });

@@ -1,7 +1,8 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform } from "@otter/core/testing";
+import { setTestHost, setTestHttpClient, testHttpClient } from "@otter/core/testing";
 import { utf8Encode } from "@otter/core/extension-kit";
 import { installFakeDrive } from "@otter/core/fake";
 
@@ -12,7 +13,11 @@ const run = Effect.runPromise;
 vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => ({ id: "demo-user" }),
-  relayRequest: () => Effect.succeed({ token: "demo-drive", expiresAt: Date.now() + 3_600_000 }),
+  relayRequest: () =>
+    Effect.map(Clock.currentTimeMillis, (now) => ({
+      token: "demo-drive",
+      expiresAt: now + 3_600_000,
+    })),
 }));
 
 const files = new Map<string, Uint8Array>();
@@ -33,8 +38,9 @@ const platform = {
 };
 
 beforeAll(async () => {
-  setPlatform(platform as never);
-  await installFakeDrive(platform.files as never);
+  setTestHost(platform as never);
+  setTestHttpClient(testHttpClient(await installFakeDrive(platform.files as never)));
+  return () => setTestHttpClient();
 });
 
 const textOf = async (id: string, version?: number) => {

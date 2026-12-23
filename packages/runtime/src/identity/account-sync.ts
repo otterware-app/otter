@@ -1,3 +1,5 @@
+import { forkForBackend } from "../background.ts";
+import * as Clock from "effect/Clock";
 import { isSignedOut } from "@otter/contracts/failures";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -15,7 +17,7 @@ import {
 import { undisturbed } from "../sql-client.ts";
 export { hasTable, undisturbed } from "../sql-client.ts";
 import { clearCatalog } from "../catalog/store.ts";
-import { backendCache } from "../cache.ts";
+import { backendState } from "../scope.ts";
 import { touching, store, type Touched } from "./account-replica.ts";
 import { exchange } from "./exchange.ts";
 import { observers } from "../observers.ts";
@@ -105,12 +107,12 @@ const announceChanges = Effect.fnUntraced(function* (
   const chats = idsOf(keys, CHAT_KINDS);
   const agents = idsOf(keys, AGENT_KINDS);
   const selected = keys.includes(SELECTED_KEY);
-  if (remote) for (const key of keys) coordinator().cycle.arrived.add(key.split("/")[0]!);
+  if (remote) for (const key of keys) (yield* coordinator).cycle.arrived.add(key.split("/")[0]!);
   let stored = true;
   if (touched.secrets.size) {
     const owner = getOtterUser();
     stored = yield* saveRemoteSecrets(touched.secrets, agents);
-    if (getOtterUser() !== owner || coordinator().stopped) return;
+    if (getOtterUser() !== owner || (yield* coordinator).stopped) return;
   }
   if (chats.size > 0) broadcast(CHATS_CHANGED, { ids: [...chats] });
   if (!remote) return;
@@ -119,7 +121,7 @@ const announceChanges = Effect.fnUntraced(function* (
 });
 
 type MutationOptions = {
-  current?: () => boolean;
+  current?: Effect.Effect<boolean, Error>;
   deviceSecrets?: ReadonlyMap<string, string | null>;
 };
 
@@ -141,8 +143,8 @@ export const mutate = Effect.fnUntraced(function* (
     if (options.current) return yield* Effect.fail(new Error("The Otter account changed."));
     return;
   }
-  const current = options.current ?? (() => true);
-  if (!current()) return yield* Effect.fail(new Error("The agent connection changed."));
+  const current = options.current ?? Effect.succeed(true);
+  if (!(yield* current)) return yield* Effect.fail(new Error("The agent connection changed."));
   const sql = yield* accountDb;
   const touched = touching();
   const apply = Effect.fnUntraced(function* (queued: StoredMutation[]) {
@@ -166,7 +168,7 @@ export const mutate = Effect.fnUntraced(function* (
       }),
     );
   else yield* announceChanges(touched, false);
-  if (getOtterUser() === user) requestSync(delay);
+  if (getOtterUser() === user) yield* requestSync(delay);
 }, undisturbed);
 
 export const ownsAccountData = Effect.map(
@@ -270,11 +272,11 @@ export const clearAccountData = Effect.fnUntraced(function* (
 }, undisturbed);
 
 const prepareOutbox = Effect.fnUntraced(function* (copy: string) {
-  const { cycle } = coordinator();
+  const { cycle } = yield* coordinator;
   cycle.ready = false;
   const current = Effect.map(
     state("copy"),
-    (kept) => coordinator().cycle === cycle && kept === copy,
+    (kept) => coordinator.current().cycle === cycle && kept === copy,
   );
   yield* withSecretWrite(protectInstalledChanges(current));
   if (yield* current) cycle.ready = true;
@@ -297,7 +299,7 @@ const freshCycle = (): Cycle => ({
   failures: 0,
   arrived: new Set(),
 });
-const coordinator = backendCache(() => ({
+const coordinator = backendState(() => ({
   stopped: false,
   cycle: freshCycle(),
   readOutbox: undefined as ReadOutbox | undefined,
@@ -305,7 +307,7 @@ const coordinator = backendCache(() => ({
 const RETRY_MS = [2_000, 5_000, 15_000, 60_000];
 
 export function openAccountSync(readOutbox?: ReadOutbox) {
-  const host = coordinator();
+  const host = coordinator.current();
   host.stopped = false;
   host.readOutbox = readOutbox;
   return () =>
@@ -318,38 +320,38 @@ export function openAccountSync(readOutbox?: ReadOutbox) {
 }
 
 function resetSync() {
-  const host = coordinator();
+  const host = coordinator.current();
   const old = host.cycle;
   host.cycle = freshCycle();
   old.timer?.interruptUnsafe();
   old.running?.interruptUnsafe();
 }
 
-export function requestSync(delay = 0): void {
-  const host = coordinator();
+const requestSync = Effect.fnUntraced(function* (delay = 0): Effect.fn.Return<void> {
+  const host = yield* coordinator;
   const { cycle } = host;
   if (host.stopped || !getOtterUser()) return;
-  const due = Date.now() + delay;
+  const due = (yield* Clock.currentTimeMillis) + delay;
   if (cycle.timer && cycle.due <= due) return;
   cycle.timer?.interruptUnsafe();
   cycle.due = due;
-  cycle.timer = Effect.runFork(
+  cycle.timer = yield* forkForBackend(
     Effect.gen(function* () {
       yield* Effect.sleep(delay);
       cycle.timer = undefined;
       if (host.cycle === cycle) yield* syncAccountData();
     }),
   );
-}
+});
 
 function sync(cycle: Cycle) {
   const user = getOtterUser();
-  const current = () => coordinator().cycle === cycle && getOtterUser() === user;
+  const current = () => coordinator.current().cycle === cycle && getOtterUser() === user;
   return Effect.gen(function* () {
     if (!user || !current()) return;
     if ((yield* state("user")) !== user.id) yield* selectAccountData(user.id);
     if (current() && !cycle.ready) yield* prepareOutbox(yield* ownId("copy"));
-    const { readOutbox } = coordinator();
+    const { readOutbox } = yield* coordinator;
     if (readOutbox && current() && !(yield* state("client"))) {
       yield* restoreAgentOutbox(user.id, readOutbox, current);
     }
@@ -369,7 +371,7 @@ function sync(cycle: Cycle) {
     undisturbed,
     Effect.withSpan("Identity.sync"),
     Effect.catchCause((cause) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         if (!current()) return;
         cycle.again = false;
         const err = Cause.squash(cause);
@@ -377,14 +379,14 @@ function sync(cycle: Cycle) {
         logger.failure("account-sync", "Couldn't sync the Otter account, retrying", err, {
           phase: "sync",
         });
-        requestSync(RETRY_MS[Math.min(cycle.failures++, RETRY_MS.length - 1)]);
+        yield* requestSync(RETRY_MS[Math.min(cycle.failures++, RETRY_MS.length - 1)]);
       }),
     ),
   );
 }
 
 export const syncAccountData = Effect.fnUntraced(function* () {
-  const host = coordinator();
+  const host = yield* coordinator;
   if (host.stopped || !getOtterUser()) return;
   const { cycle } = host;
   if (cycle.running) {
@@ -394,11 +396,17 @@ export const syncAccountData = Effect.fnUntraced(function* () {
   }
   cycle.timer?.interruptUnsafe();
   cycle.timer = undefined;
-  const job = yield* Effect.forkDetach(sync(cycle), { startImmediately: true });
-  cycle.running = job;
-  job.addObserver(() => {
-    cycle.running = undefined;
-    if (cycle.again && host.cycle === cycle) requestSync();
-  });
+  const job = yield* forkForBackend(
+    sync(cycle).pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          cycle.running = undefined;
+          if (cycle.again && host.cycle === cycle) yield* requestSync();
+        }),
+      ),
+    ),
+    { startImmediately: true },
+  );
+  if (!job.pollUnsafe()) cycle.running = job;
   yield* Fiber.await(job);
 });

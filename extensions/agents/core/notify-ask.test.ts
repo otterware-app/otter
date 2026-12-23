@@ -1,3 +1,6 @@
+import { testClock } from "@otter/runtime/testing";
+import * as Context from "effect/Context";
+import { NotificationCenter } from "@otter/runtime/services";
 import { evaluate } from "@otter/runtime/effects";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
@@ -9,9 +12,6 @@ const dismissNotification = vi.fn();
 const broadcast = vi.fn();
 let mockSettings = { notificationsMode: "inbox", agentNotificationsMode: "all" as const };
 
-vi.mock("@otter/runtime/platform", () => ({
-  platform: () => ({ notify, dismissNotification }),
-}));
 vi.mock("@otter/runtime/events", () => ({ broadcast }));
 vi.mock("@otter/runtime/preferences/settings-store", () => ({
   readSettings: Effect.sync(() => mockSettings),
@@ -51,7 +51,17 @@ vi.mock("@otter/runtime/images", () => ({
 
 const { makeNotifications } = await import("./notifications.ts");
 const scope = Scope.makeUnsafe();
-const { notifyAsk, dismissNotification: dismiss } = await Effect.runPromise(
+const time = await testClock();
+afterAll(time.close);
+const run = Effect.runPromiseWith(
+  Context.add(time.context, NotificationCenter, {
+    notify: (notice) => Effect.sync(() => notify(notice)),
+    dismissNotification: (match) => Effect.sync(() => dismissNotification(match)),
+    setUnreadCount: () => Effect.void,
+    showUpcoming: () => Effect.void,
+  }),
+);
+const { notifyAsk, dismissNotification: dismiss } = await run(
   Scope.provide(makeNotifications, scope),
 );
 afterAll(() => Effect.runPromise(Scope.close(scope, Exit.void)));
@@ -67,19 +77,17 @@ const ask = (key: string, viewing: boolean) =>
     viewing,
     appFocused: false,
   });
-const settle = () => vi.advanceTimersByTimeAsync(600);
+const settle = () => time.adjust(600);
 
 afterEach(() => {
   notify.mockReset();
   dismissNotification.mockReset();
   broadcast.mockReset();
   mockSettings = { notificationsMode: "inbox", agentNotificationsMode: "all" };
-  vi.useRealTimers();
 });
 
 describe("what an agent asks of the user", () => {
   it("notifies once, from the agent and its chat, with Approve and Deny, however many windows report it", async () => {
-    vi.useFakeTimers();
     ask("openclaw:req-1:approval:a", false);
     ask("openclaw:req-1:approval:a", false);
     await settle();
@@ -99,7 +107,6 @@ describe("what an agent asks of the user", () => {
   });
 
   it("doesn't notify when a window is actively viewing that chat", async () => {
-    vi.useFakeTimers();
     ask("openclaw:req-2:approval:a", false);
     ask("openclaw:req-2:approval:a", true);
     await settle();
@@ -108,7 +115,6 @@ describe("what an agent asks of the user", () => {
   });
 
   it("sends an in-app notice instead of an OS banner when Otter is focused elsewhere", async () => {
-    vi.useFakeTimers();
     notifyAsk("home", {
       key: "openclaw:req-inapp:approval:a",
       kind: "approval",
@@ -132,7 +138,6 @@ describe("what an agent asks of the user", () => {
   });
 
   it("sends finished replies quietly and decouples agent notifications from mail settings", async () => {
-    vi.useFakeTimers();
     mockSettings = { notificationsMode: "off", agentNotificationsMode: "all" };
     notifyAsk("home", {
       key: "openclaw:req-5",
@@ -159,7 +164,6 @@ describe("what an agent asks of the user", () => {
   });
 
   it("gives an agent without a picture its kind's mark", async () => {
-    vi.useFakeTimers();
     notifyAsk("work", {
       key: "hermes:req-6",
       kind: "message",
@@ -181,7 +185,6 @@ describe("what an agent asks of the user", () => {
   });
 
   it("shows a gateway's own agent by its picture, else its emoji, else the gateway's picture", async () => {
-    vi.useFakeTimers();
     for (const persona of [...Object.keys(personas), "unknown"])
       notifyAsk("home", {
         key: persona,
@@ -236,7 +239,6 @@ describe("what an agent asks of the user", () => {
   });
 
   it("respects agentNotificationsMode needs-you and off", async () => {
-    vi.useFakeTimers();
     mockSettings = { notificationsMode: "all", agentNotificationsMode: "needs-you" as never };
     notifyAsk("home", {
       key: "openclaw:req-needs-finished",
@@ -282,7 +284,6 @@ describe("what an agent asks of the user", () => {
   });
 
   it("cancels in-flight notices dismissed during the settle window and forwards dismissals", async () => {
-    vi.useFakeTimers();
     ask("openclaw:req-cancel-id", false);
     dismiss({ id: "openclaw:req-cancel-id" });
     ask("openclaw:req-cancel-chat", false);
@@ -301,8 +302,7 @@ describe("what an agent asks of the user", () => {
 });
 
 it("releases unsettled notifications when the runtime closes", async () => {
-  vi.useFakeTimers();
-  await Effect.runPromise(
+  await run(
     Effect.scoped(
       Effect.gen(function* () {
         const { notifyAsk } = yield* makeNotifications;

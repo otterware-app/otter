@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { GMAIL_CAPABILITIES } from "@otter/contracts";
 
 import { SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/google";
-import { platform } from "@otter/runtime/platform";
+import { isSignedIn } from "@otter/runtime/connections/sign-in-state";
 import { mailRequest, type MailProvider } from "../provider.ts";
 
 import { deleteDraft, findDraftIdByMessageId, getDraftVersion } from "./drafts.ts";
@@ -28,7 +28,7 @@ export const gmailProvider: MailProvider = {
   kind: "gmail",
   capabilities: GMAIL_CAPABILITIES,
 
-  isSignedIn: (accountId) => platform().google.isSignedIn(accountId),
+  isSignedIn,
   signedOutMessage: SIGNED_OUT_MESSAGE,
 
   sync: mailRequest(syncGmail),

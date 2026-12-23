@@ -1,5 +1,6 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { evaluate } from "@otter/runtime/effects";
 import { CurrentLane, type Lane } from "@otter/runtime/connections/requests";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
@@ -31,40 +32,39 @@ type Bucket = {
   waiting: Record<Lane, number>;
 };
 
-const buckets = backendCache(() => new Map<string, Bucket>());
-const spent = backendCache(() => new Map<string, [number, number][]>());
+const buckets = backendState(() => new Map<string, Bucket>());
+const spent = backendState(() => new Map<string, [number, number][]>());
 
-export function budgetOf(accountId: string): number {
-  return Math.round(bucketFor(accountId).budget);
+export function budgetOf(accountId: string, now: number): number {
+  return Math.round(bucketFor(accountId, now).budget);
 }
 
-export function spentLastMinute(accountId: string): number {
-  const recent = (spent().get(accountId) ?? []).filter(([at]) => at > Date.now() - 60_000);
-  spent().set(accountId, recent);
+export function spentLastMinute(accountId: string, now: number): number {
+  const recent = (spent.current().get(accountId) ?? []).filter(([at]) => at > now - 60_000);
+  spent.current().set(accountId, recent);
   return recent.reduce((sum, [, units]) => sum + units, 0);
 }
 
-function record(accountId: string, units: number): void {
-  const list = spent().get(accountId) ?? [];
-  list.push([Date.now(), units]);
+function record(accountId: string, units: number, now: number): void {
+  const list = spent.current().get(accountId) ?? [];
+  list.push([now, units]);
   if (list.length > 2000) list.splice(0, list.length - 1000);
-  spent().set(accountId, list);
+  spent.current().set(accountId, list);
 }
 
-function bucketFor(accountId: string): Bucket {
-  let bucket = buckets().get(accountId);
+function bucketFor(accountId: string, now: number): Bucket {
+  let bucket = buckets.current().get(accountId);
   if (!bucket) {
     bucket = {
       tokens: CAPACITY,
-      updatedAt: Date.now(),
+      updatedAt: now,
       budget: START_BUDGET,
       cooldownUntil: 0,
       foregroundWaiting: 0,
       waiting: { sync: 0, backfill: 0, prefetch: 0 },
     };
-    buckets().set(accountId, bucket);
+    buckets.current().set(accountId, bucket);
   }
-  const now = Date.now();
   const elapsed = now - bucket.updatedAt;
   bucket.budget = Math.min(MAX_BUDGET, bucket.budget + (elapsed / 60_000) * RECOVERY_PER_MINUTE);
   bucket.tokens = Math.min(CAPACITY, bucket.tokens + (elapsed / 1000) * unitsPerSecond(bucket));
@@ -76,13 +76,13 @@ function unitsPerSecond(bucket: Bucket): number {
   return Math.max(1, (bucket.budget - CAPACITY) / 60);
 }
 
-export function isCoolingDown(accountId: string): boolean {
-  return Date.now() < bucketFor(accountId).cooldownUntil;
+export function isCoolingDown(accountId: string, now: number): boolean {
+  return now < (buckets.current().get(accountId)?.cooldownUntil ?? 0);
 }
 
 const spend = (accountId: string, bucket: Bucket, units: number) => {
   bucket.tokens -= units;
-  record(accountId, units);
+  record(accountId, units, bucket.updatedAt);
 };
 
 const refill = (bucket: Bucket, needed: number) =>
@@ -98,19 +98,19 @@ export const takeQuota = Effect.fnUntraced(function* (
   const lane = yield* CurrentLane;
   if (lane && !opened) return yield* takeInTurn(owner, lane, units);
 
-  const now = bucketFor(accountId);
-  if (opened || now.tokens >= units) return spend(accountId, now, units);
+  const initial = bucketFor(accountId, yield* Clock.currentTimeMillis);
+  if (opened || initial.tokens >= units) return spend(accountId, initial, units);
   const enough = Effect.gen(function* () {
-    let bucket = now;
+    let bucket = initial;
     while (bucket.tokens < units) {
       yield* Effect.sleep(refill(bucket, units));
       yield* evaluate(owner.assertActive);
-      bucket = bucketFor(accountId);
+      bucket = bucketFor(accountId, yield* Clock.currentTimeMillis);
     }
     spend(accountId, bucket, units);
   });
-  now.foregroundWaiting += 1;
-  yield* enough.pipe(Effect.ensuring(Effect.sync(() => (now.foregroundWaiting -= 1))));
+  initial.foregroundWaiting += 1;
+  yield* enough.pipe(Effect.ensuring(Effect.sync(() => (initial.foregroundWaiting -= 1))));
 });
 
 const takeInTurn = (owner: MailboxSession, lane: Lane, units: number) => {
@@ -120,8 +120,9 @@ const takeInTurn = (owner: MailboxSession, lane: Lane, units: number) => {
   const turn = Effect.gen(function* () {
     for (;;) {
       yield* evaluate(owner.assertActive);
-      const bucket = bucketFor(accountId);
-      const cooldown = bucket.cooldownUntil - Date.now();
+      const now = yield* Clock.currentTimeMillis;
+      const bucket = bucketFor(accountId, now);
+      const cooldown = bucket.cooldownUntil - now;
       if (cooldown > 0) {
         yield* Effect.sleep(cooldown);
         continue;
@@ -132,8 +133,8 @@ const takeInTurn = (owner: MailboxSession, lane: Lane, units: number) => {
       yield* Effect.sleep(Math.max(50, refill(bucket, needed)));
     }
   });
-  return Effect.suspend(() => {
-    const { waiting } = bucketFor(accountId);
+  return Effect.flatMap(Clock.currentTimeMillis, (now) => {
+    const { waiting } = bucketFor(accountId, now);
     waiting[lane] += 1;
     return turn.pipe(Effect.ensuring(Effect.sync(() => (waiting[lane] -= 1))));
   });
@@ -145,12 +146,11 @@ const takeInTurn = (owner: MailboxSession, lane: Lane, units: number) => {
  * work away for `retryAfterMs` (at least COOLDOWN_MS). Refusals of requests
  * already in flight are the same event: false for those.
  */
-export function reportQuotaExceeded(accountId: string, retryAfterMs: number): boolean {
-  const bucket = bucketFor(accountId);
+export function reportQuotaExceeded(accountId: string, retryAfterMs: number, now: number): boolean {
+  const bucket = bucketFor(accountId, now);
   bucket.tokens = 0;
-  const now = Date.now();
   if (now < bucket.cooldownUntil) return false;
-  const used = spentLastMinute(accountId);
+  const used = spentLastMinute(accountId, now);
   const allowed = used > bucket.budget * 0.3 ? used * 0.9 : bucket.budget * 0.8;
   bucket.budget = Math.max(MIN_BUDGET, Math.min(bucket.budget, allowed));
   bucket.cooldownUntil = now + Math.max(retryAfterMs, COOLDOWN_MS);

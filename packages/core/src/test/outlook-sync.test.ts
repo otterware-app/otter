@@ -1,3 +1,4 @@
+import { testClock, mockHttp } from "@otter/runtime/testing";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
@@ -413,26 +414,15 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
 }
 
 async function until(check: () => boolean | Promise<boolean>, what: string): Promise<void> {
-  for (let i = 0; i < (vi.isFakeTimers() ? 800 : 400); i++) {
+  for (let i = 0; i < 400; i++) {
     if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error(`Timed out waiting for ${what}`);
 }
 
-async function withRetries(sync: () => Promise<void>) {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    const running = sync();
-    await vi.advanceTimersByTimeAsync(8000);
-    await running;
-  } finally {
-    vi.useRealTimers();
-  }
-}
-
 async function boot() {
-  const { setPlatform } = await import("@otter/runtime/platform");
+  const { setTestHost } = await import("@otter/runtime/test-host");
   const { startCore } = await import("../testing.ts");
   const mailSync = await import("@otter/extension-mail/core/sync/mail-sync");
   const mailStore = await import("@otter/extension-mail/core/storage/mail-store");
@@ -463,23 +453,23 @@ async function boot() {
     secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
     userFiles: { open: unused, save: unused, pick: unused },
     google: {
-      load: async () => {},
+      load: () => Effect.void,
       addAccount: unused,
       cancelSignIn: () => {},
       isSignedIn: () => false,
       getAccessToken: unused,
       getIdToken: unused,
-      removeTokens: async () => {},
+      removeTokens: () => Effect.void,
     },
     microsoft: {
-      available: async () => true,
-      load: async () => {},
+      available: () => Effect.succeed(true),
+      load: () => Effect.void,
       addAccount: unused,
       cancelSignIn: () => {},
       isSignedIn: (accountId) => accountId === account.id,
-      getAccessToken: async () => "token",
+      getAccessToken: () => Effect.succeed("token"),
       getIdToken: unused,
-      removeTokens: async () => {},
+      removeTokens: () => Effect.void,
     },
     connect: unused,
     relayUrl: "http://relay.test",
@@ -492,15 +482,19 @@ async function boot() {
     offlineDownloads: false,
   };
 
-  setPlatform(platform);
+  setTestHost(platform);
   const backend = await startCore(platform);
   onTestFinished(backend.shutdown);
   const status = async () => await Effect.runPromise(mailSync.getSyncStatus(account.id));
   const labelsOf = async (id: string) =>
     (await Effect.runPromise(mailStore.getAllMessageLabels(account.id))).get(id);
-  const sync = async () => {
-    mailSync.syncAccount(account.id, { force: true, trigger: "push" });
+  const time = await testClock();
+  onTestFinished(time.close);
+  const sync = async ({ at = Date.now(), advance = 0 } = {}) => {
+    await time.run(time.clock.setTime(at));
+    await time.run(mailSync.syncAccount(account.id, { force: true, trigger: "push" }));
     expect((await status()).syncing).toBe(true);
+    if (advance) await time.adjust(advance);
     await until(async () => !(await status()).syncing, "a sync");
   };
   const { invoke } = backend;
@@ -527,7 +521,7 @@ beforeEach(() => {
   failedTranslations = false;
   failures = [];
   created = 0;
-  vi.stubGlobal("fetch", fakeFetch);
+  mockHttp(fakeFetch);
 });
 
 afterEach(() => {
@@ -630,9 +624,8 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
 
     denied.children = "inbox";
     const now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now + 5 * 60_000);
     deliver("q", "inbox");
-    await sync();
+    await sync({ at: now + 5 * 60_000 });
     expect(await status()).toMatchObject({ signInNeeded: false, error: null });
     expect(await labelsOf("p")).toContain("folder:projects");
   });
@@ -650,9 +643,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
 
     subfolders = { deleteditems: ["proj"], proj: ["sub"] };
     denied.children = "proj";
-    const now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now + 5 * 60_000);
-    await sync();
+    await sync({ at: Date.now() + 5 * 60_000 });
     expect(await labelsOf("s")).toContain("TRASH");
     expect(await labelsOf("s")).not.toContain("folder:sub");
   });
@@ -669,14 +660,13 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
 
     denied.children = "inbox";
     let now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     now += 5 * 60_000;
-    await sync();
+    await sync({ at: now });
     deliver("p2", "projects");
     now += 1000;
-    await sync();
+    await sync({ at: now });
     now += 5 * 60_000;
-    await sync();
+    await sync({ at: now });
     expect(
       (await Effect.runPromise(mailStore.getLabels(account.id))).find(
         (l) => l.id === "folder:projects",
@@ -685,7 +675,6 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       total: 2,
       unread: 2,
     });
-    clock.mockRestore();
   });
 
   it("fails a write to a message Outlook won't let it read, rather than skip it", async () => {
@@ -857,7 +846,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       moveAll();
       remove("gone");
       listing = { pageSize: 1, failAt: { folder: "inbox", skip: 1 } };
-      await withRetries(sync);
+      await sync({ advance: 8000 });
       await until(
         async () => (await status()).error != null && !(await status()).syncing,
         "the interrupted listing",
@@ -868,9 +857,7 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       expect(await labelsOf("k2")).toContain("INBOX");
       expect((await shown(booted)).cached).toBe(6);
 
-      const now = Date.now();
-      vi.spyOn(Date, "now").mockImplementation(() => now + 60 * 60_000);
-      await sync();
+      await sync({ at: Date.now() + 60 * 60_000 });
       await until(
         async () => (await labelsOf("gone")) === undefined && !(await status()).syncing,
         "the listing",
@@ -992,13 +979,8 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       failedTranslations = true;
       deliver("new", "inbox");
       const before = (await status()).lastSyncAt!;
-      const clock = vi.spyOn(Date, "now").mockReturnValue(before);
-      try {
-        await withRetries(sync);
-        expect((await status()).lastSyncAt).toBe(before);
-      } finally {
-        clock.mockRestore();
-      }
+      await sync({ at: before, advance: 8000 });
+      expect((await status()).lastSyncAt).toBe(before);
       expect((await status()).error).toBeNull();
       expect(await labelsOf("new")).toEqual(["INBOX", "UNREAD"]);
       expect(await restRows(mailStore)).toHaveLength(2);
@@ -1136,12 +1118,10 @@ describe("Outlook sync", { timeout: 15_000 }, () => {
       await Effect.runPromise(provider.listLabels(account.id));
       recoverableKnown = true;
       const now = Date.now();
-      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5 * 60_000);
-      await sync();
+      await sync({ at: now + 5 * 60_000 });
       expect(await labelsOf("draft")).toContain("folder:recoverableitemspurges");
 
-      clock.mockReturnValue(now + 60 * 60_000);
-      await sync();
+      await sync({ at: now + 60 * 60_000 });
       expect(await labelsOf("draft")).toBeUndefined();
       expect(
         (await Effect.runPromise(mailStore.getLabels(account.id))).map((l) => l.id),

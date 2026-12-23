@@ -1,9 +1,9 @@
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { toBase64 } from "@otter/shared/bytes";
 import { UserError } from "@otter/runtime/logger";
-import { platform } from "@otter/runtime/platform";
+import { Files } from "@otter/runtime/services";
 import type { ChatAttachment } from "@otter/contracts/agent-provider";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -59,12 +59,10 @@ export const stagedAttachmentUri = Effect.fnUntraced(function* (
   id: string,
   name: string,
 ): Effect.fn.Return<string | null, Error> {
-  const { files } = platform();
+  const files = yield* Files;
   if (!files.uri || !UUID.test(id)) return null;
   const file = fileName(id, name);
-  const kept = (yield* attempt(() => files.list(ATTACHMENTS_DIR))).some(
-    (info) => info.name === file,
-  );
+  const kept = (yield* files.list(ATTACHMENTS_DIR)).some((info) => info.name === file);
   return kept ? yield* evaluate(() => files.uri!(`${ATTACHMENTS_DIR}/${file}`)) : null;
 });
 
@@ -83,7 +81,7 @@ export const stageAttachment = Effect.fnUntraced(function* (
   }
   const id = crypto.randomUUID();
   const file = `${ATTACHMENTS_DIR}/${fileName(id, name)}`;
-  yield* attempt(() => platform().files.write(file, bytes)).pipe(Effect.uninterruptible);
+  yield* (yield* Files).write(file, bytes).pipe(Effect.uninterruptible);
   return {
     id,
     name,
@@ -101,12 +99,17 @@ export class TurnRefused extends Data.TaggedError("TurnRefused")<{ error: UserEr
 }
 
 export const readAttachment = Effect.fnUntraced(function* (attachment: ChatAttachment) {
-  const bytes = yield* attempt(() => platform().files.read(attachment.path)).pipe(
-    Effect.mapError(
-      () =>
-        new TurnRefused(`Couldn't read '${attachment.name}'.`, "Couldn't read a chat attachment."),
-    ),
-  );
+  const bytes = yield* (yield* Files)
+    .read(attachment.path)
+    .pipe(
+      Effect.mapError(
+        () =>
+          new TurnRefused(
+            `Couldn't read '${attachment.name}'.`,
+            "Couldn't read a chat attachment.",
+          ),
+      ),
+    );
   if (!bytes)
     return yield* Effect.fail(new TurnRefused(`'${attachment.name}' is no longer attached.`));
   return bytes;

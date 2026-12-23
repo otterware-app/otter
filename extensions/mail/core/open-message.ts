@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { syncReason } from "@otter/runtime/connections/provider-failure";
 import { isNotFound, ProviderTimedOut } from "@otter/contracts/failures";
 import { undisturbed } from "@otter/runtime/sql-client";
@@ -87,10 +88,11 @@ const explicitRead = Effect.fn("Mail.explicitRead")(function* (
   accountId: string,
   messageId: string,
 ) {
-  const startedAt = Date.now();
+  const clock = yield* Clock.Clock;
+  const startedAt = yield* clock.currentTimeMillis;
   const steps: { [step in Parameters<Opened["mark"]>[0]]?: number } = {};
   const opened: Opened = {
-    mark: (step) => void (steps[step] ??= Date.now() - startedAt),
+    mark: (step) => void (steps[step] ??= clock.currentTimeMillisUnsafe() - startedAt),
   };
   const result = yield* provider.getMessage(accountId, messageId, opened).pipe(
     Effect.timeoutOrElse({
@@ -99,7 +101,7 @@ const explicitRead = Effect.fn("Mail.explicitRead")(function* (
     }),
     Effect.result,
   );
-  const ms = Date.now() - startedAt;
+  const ms = (yield* clock.currentTimeMillis) - startedAt;
   const outcome =
     result._tag === "Success"
       ? "ok"

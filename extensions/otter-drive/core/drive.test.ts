@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import * as XLSX from "@e965/xlsx";
@@ -9,17 +10,17 @@ import { parseDelimited } from "../shared/table.ts";
 
 describe("slugFor", () => {
   it("makes a valid Otter Drive slug with a random tail", () => {
-    const slug = slugFor("Q3 Report — Final (v2).xlsx");
+    const slug = Effect.runSync(slugFor("Q3 Report — Final (v2).xlsx"));
     expect(slug).toMatch(/^q3-report-final-v2-xlsx-[a-z0-9]{3}$/);
     expect(slug).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
   });
 
   it("falls back when the title has no letters or digits", () => {
-    expect(slugFor("—")).toMatch(/^email-[a-z0-9]{3}$/);
+    expect(Effect.runSync(slugFor("—"))).toMatch(/^email-[a-z0-9]{3}$/);
   });
 
   it("stays within Otter Drive's 80 characters", () => {
-    expect(slugFor("a".repeat(300)).length).toBeLessThanOrEqual(80);
+    expect(Effect.runSync(slugFor("a".repeat(300))).length).toBeLessThanOrEqual(80);
   });
 });
 

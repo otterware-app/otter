@@ -1,7 +1,9 @@
+import { testClock, setTestHttpClient, testHttpClient } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
 import { listHistory } from "./history.ts";
 import { CurrentLane } from "@otter/runtime/connections/requests";
 
@@ -20,30 +22,31 @@ const PRECONDITION = {
 let replies: { status: number; body: unknown }[];
 let calls: string[];
 
-beforeEach(() => {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-  });
+let time: Awaited<ReturnType<typeof testClock>>;
+beforeEach(async () => {
+  time = await testClock();
   replies = [];
   calls = [];
-  setPlatform({
-    google: { getAccessToken: async () => "token" },
+  setTestHost({
+    google: { getAccessToken: () => Effect.succeed("token") },
     log: () => {},
   } as unknown as Platform);
-  vi.stubGlobal("fetch", async (url: string) => {
-    calls.push(new URL(url).pathname.replace("/gmail/v1/users/me", ""));
-    const reply = replies.shift() ?? { status: 200, body: {} };
-    return new Response(JSON.stringify(reply.body), { status: reply.status });
-  });
+  setTestHttpClient(
+    testHttpClient(async (url) => {
+      calls.push(new URL(String(url)).pathname.replace("/gmail/v1/users/me", ""));
+      const reply = replies.shift() ?? { status: 200, body: {} };
+      return new Response(JSON.stringify(reply.body), { status: reply.status });
+    }),
+  );
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
+afterEach(async () => {
+  await time.close();
+  setTestHttpClient();
 });
 
 function syncHistory() {
-  return Effect.runPromise(
+  return time.run(
     listHistory("me@example.com", "1000").pipe(Effect.provideService(CurrentLane, "sync")),
   );
 }
@@ -53,7 +56,7 @@ describe("Gmail history feed", () => {
     replies.push(PRECONDITION, { status: 200, body: { historyId: "1042", history: [] } });
 
     const page = syncHistory();
-    await vi.runAllTimersAsync();
+    await time.adjust(90_000);
 
     expect(await page).toEqual({ historyId: "1042", history: [] });
     expect(calls).toEqual(["/history", "/history"]);
@@ -63,7 +66,7 @@ describe("Gmail history feed", () => {
     replies.push(PRECONDITION, PRECONDITION, PRECONDITION, PRECONDITION);
 
     const page = syncHistory().catch((err: unknown) => err);
-    await vi.runAllTimersAsync();
+    await time.adjust(90_000);
 
     const err = await page;
     expect(String(err)).toContain("Gmail API error: 400");

@@ -2,13 +2,13 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { OLD_THEME_KEYS, previousTheme, UI_PREFERENCE_FIELDS } from "@otter/contracts/operations";
 import { syncAccountData } from "../identity/account-sync.ts";
-import { backendCache } from "../cache.ts";
+import { backendState } from "../scope.ts";
 import { evaluate } from "../effects.ts";
 import { broadcast } from "../events.ts";
 import { localState } from "../local-state.ts";
 import { logger } from "../logger.ts";
 import { followUiPreferences } from "../modules.ts";
-import { platform } from "../platform.ts";
+import { deviceInfo } from "../services.ts";
 import {
   accountPreferences,
   canImportPreferences,
@@ -28,7 +28,7 @@ import { followSettings, readSettings, syncedSettings } from "./settings-store.t
 
 export type UiPreferences = Record<string, string>;
 
-const runtime = backendCache(() => ({
+const runtime = backendState(() => ({
   uiListeners: new Set<(ui: UiPreferences) => void>(),
   uiWrites: Semaphore.makeUnsafe(1),
   bindings: Semaphore.makeUnsafe(1),
@@ -77,7 +77,7 @@ export function readUiPreferences(initialize = false): Effect.Effect<UiPreferenc
     const cached = yield* readUi;
     if (
       initialize &&
-      platform().relaySession === "cookie" &&
+      deviceInfo().relaySession === "cookie" &&
       session.user &&
       Object.keys(cached).length === 0
     ) {
@@ -103,15 +103,15 @@ export const uiSnapshot = Effect.fnUntraced(function* (
 });
 
 export function onUiPreferencesChanged(listener: (ui: UiPreferences) => void): () => void {
-  const { uiListeners } = runtime();
+  const { uiListeners } = runtime.current();
   uiListeners.add(listener);
   return () => uiListeners.delete(listener);
 }
 
 function applyUiPreferences(ui: UiPreferences): void {
-  runtime().ui = ui;
+  runtime.current().ui = ui;
   followUiPreferences(ui);
-  for (const listener of runtime().uiListeners) listener(ui);
+  for (const listener of runtime.current().uiListeners) listener(ui);
 }
 
 const publishUiPreferences = Effect.fnUntraced(function* (ui: UiPreferences) {
@@ -124,7 +124,7 @@ export function changeUiPreference(key: string, value: string, missing = false) 
   const session = preferenceSession();
   if (!isUiKey(key)) return Effect.fail(new Error("Invalid UI preference."));
   return Semaphore.withPermit(
-    runtime().uiWrites,
+    runtime.current().uiWrites,
     Effect.gen(function* () {
       yield* evaluate(session.assertActive);
       if (missing && !(yield* canImportPreferences)) return;
@@ -158,7 +158,7 @@ const accountBindings = Effect.map(
 export const readBindings = Effect.suspend(() => {
   const session = preferenceSession();
   return Semaphore.withPermit(
-    runtime().bindings,
+    runtime.current().bindings,
     Effect.gen(function* () {
       yield* evaluate(session.assertActive);
       const saved = session.user && (yield* accountBindings);
@@ -176,7 +176,7 @@ export const changeKeybindings = Effect.fn("Preferences.changeKeybindings")(func
 ) {
   const session = preferenceSession();
   return yield* Semaphore.withPermit(
-    runtime().bindings,
+    (yield* runtime).bindings,
     Effect.gen(function* () {
       yield* evaluate(session.assertActive);
       let result: KeybindingsFile;
@@ -187,7 +187,7 @@ export const changeKeybindings = Effect.fn("Preferences.changeKeybindings")(func
         result = yield* writeKeybindings(rules, session.assertActive);
       }
       yield* evaluate(session.assertActive);
-      runtime().keys = result;
+      (yield* runtime).keys = result;
       broadcast("keybindings:updated");
       return result;
     }).pipe(Effect.uninterruptible),
@@ -196,7 +196,7 @@ export const changeKeybindings = Effect.fn("Preferences.changeKeybindings")(func
 
 export const selectPreferences = Effect.gen(function* () {
   const session = preferenceSession();
-  const state = runtime();
+  const state = yield* runtime;
   const ui = yield* readUi;
   yield* evaluate(session.assertActive);
   if (!state.ui) applyUiPreferences(ui);
@@ -234,7 +234,7 @@ export const followPreferences = Effect.suspend(() => {
     }
     if (session.current()) yield* selectPreferences;
   });
-  return Semaphore.withPermit(runtime().following, follow).pipe(
+  return Semaphore.withPermit(runtime.current().following, follow).pipe(
     Effect.catch((err) =>
       Effect.sync(() => {
         if (session.current())

@@ -1,9 +1,11 @@
+import { HttpBody, HttpClient, type HttpClientResponse } from "effect/http";
+import { httpClient, httpCause } from "@otter/runtime/http";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import type { ComposeAttachment } from "@otter/contracts/mail-model";
 import { fromBase64, sha256Hex, toBase64 } from "@otter/shared/bytes";
 import { UserError } from "@otter/runtime/logger";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 import { DraftChanged, draftFailure } from "../provider.ts";
 import { askGraph, askGraphBytes } from "@otter/runtime/connections/graph";
@@ -16,8 +18,8 @@ const UPLOAD_CHUNK_BYTES = 10 * 320 * 1024;
 export type Uploaded = { id?: string; file: ComposeAttachment };
 
 // The last PUT can return an empty body with an OData attachment URL in Location.
-function uploadId(response: Response) {
-  const location = response.headers.get("Location");
+function uploadId(response: HttpClientResponse.HttpClientResponse) {
+  const location = response.headers.location;
   if (!location) return;
   try {
     const path = decodeURIComponent(new URL(location).pathname);
@@ -81,21 +83,18 @@ const uploadInParts = Effect.fnUntraced(function* (
       },
     },
   );
+  const client = HttpClient.withScope(yield* httpClient);
   let id: string | undefined;
   for (let start = 0; start < bytes.length; start += UPLOAD_CHUNK_BYTES) {
     yield* evaluate(owner.assertActive);
     const chunk = bytes.subarray(start, start + UPLOAD_CHUNK_BYTES);
-    const response = yield* attempt((signal) =>
-      fetch(uploadUrl, {
-        method: "PUT",
-        headers: {
-          "Content-Range": `bytes ${start}-${start + chunk.length - 1}/${bytes.length}`,
-        },
-        body: chunk.slice(),
-        signal,
-      }),
-    );
-    if (!response.ok)
+    const response = yield* client
+      .put(uploadUrl, {
+        headers: { "Content-Range": `bytes ${start}-${start + chunk.length - 1}/${bytes.length}` },
+        body: HttpBody.raw(chunk),
+      })
+      .pipe(Effect.scoped, Effect.mapError(httpCause));
+    if (response.status < 200 || response.status >= 300)
       return yield* Effect.fail(
         new UserError(
           `Couldn't upload ${attachment.name} to Outlook (${response.status}).`,

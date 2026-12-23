@@ -1,3 +1,5 @@
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
@@ -11,7 +13,7 @@ import {
 import type { RelayAccount, RelayEvent } from "@otter/contracts/relay";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { CoreOptions } from "../index.ts";
+import type { TestCoreOptions } from "../testing.ts";
 import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
@@ -140,7 +142,10 @@ async function fakeFetch(input: string | URL | Request, init?: RequestInit): Pro
   if (url.host === GMAIL) {
     const path = url.pathname.replace("/gmail/v1/users/me", "");
     if (path === "/watch") {
-      return json({ historyId: "100", expiration: String(Date.now() + 7 * 24 * 60 * 60_000) });
+      return json({
+        historyId: "100",
+        expiration: String(time.clock.currentTimeMillisUnsafe() + 7 * 24 * 60 * 60_000),
+      });
     }
     if (path === "/history") {
       if (historyGate) await historyGate;
@@ -164,7 +169,8 @@ const relayCalls = (route: string) =>
   calls.filter((c) => c.host === "relay.test" && `${c.method} ${c.path}` === route);
 
 let broadcasts: { channel: string; params?: unknown }[];
-let imapWatch: { accountId: string; onChange: () => void; stopped: boolean } | null;
+let time: Awaited<ReturnType<typeof import("@otter/runtime/testing").testClock>>;
+let imapWatch: { accountId: string; onChange: Effect.Effect<void>; stopped: boolean } | null;
 let imapSyncs: string[];
 
 async function until(check: () => boolean | Promise<boolean>, what: string): Promise<void> {
@@ -180,9 +186,19 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 async function boot({
   kind = "desktop",
   ...options
-}: { kind?: Platform["kind"] } & CoreOptions = {}) {
+}: { kind?: Platform["kind"] } & TestCoreOptions = {}) {
   vi.resetModules();
-  const { setPlatform } = await import("@otter/runtime/platform");
+  const { mockHttp, testClock } = await import("@otter/runtime/testing");
+  time = await testClock();
+  onTestFinished(time.close);
+  await time.run(time.clock.setTime(Date.parse("2026-09-29T12:00:00Z")));
+  const context = Context.make(Clock.Clock, {
+    ...time.clock,
+    sleep: (duration) => Clock.Clock.defaultValue().sleep(duration),
+  });
+  const run = Effect.runPromiseWith(context);
+  mockHttp(fakeFetch);
+  const { setTestHost } = await import("@otter/runtime/test-host");
   const { startCore } = await import("../testing.ts");
   const mailSync = await import("@otter/extension-mail/core/sync/mail-sync");
   const mailStore = await import("@otter/extension-mail/core/storage/mail-store");
@@ -195,10 +211,13 @@ async function boot({
   imapProvider.watch = (accountId, onChange) => {
     imapWatch = { accountId, onChange, stopped: false };
     const watch = imapWatch;
-    return () =>
-      Effect.sync(() => {
-        watch.stopped = true;
-      });
+    return Effect.never.pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          watch.stopped = true;
+        }),
+      ),
+    );
   };
 
   const files = new Map<string, Uint8Array>([
@@ -241,13 +260,13 @@ async function boot({
     },
     userFiles: { open: unused, save: unused, pick: unused },
     google: {
-      load: async () => {},
+      load: () => Effect.void,
       addAccount: unused,
       cancelSignIn: () => {},
       isSignedIn: (accountId) => accountId === gmail.id,
-      getAccessToken: async (accountId) => `gmail:${accountId}`,
+      getAccessToken: (accountId) => Effect.succeed(`gmail:${accountId}`),
       getIdToken: unused,
-      removeTokens: async () => {},
+      removeTokens: () => Effect.void,
     },
     connect: unused,
     relayUrl: RELAY,
@@ -260,7 +279,7 @@ async function boot({
     offlineDownloads: false,
   };
 
-  setPlatform(platform);
+  setTestHost(platform);
   await Effect.runPromise(
     mailStore.setSyncState(gmail.id, { fullSyncDone: true, historyId: "50" }),
   );
@@ -272,9 +291,9 @@ async function boot({
     ),
   );
 
-  const backend = await startCore(platform, [], options);
+  const backend = await startCore(platform, [], { ...options, context });
   onTestFinished(backend.shutdown);
-  return { mailSync, mailStore, backend };
+  return { mailSync, mailStore, backend, run };
 }
 
 async function goLive(): Promise<void> {
@@ -294,16 +313,12 @@ beforeEach(() => {
   relayAccounts = [gmail, signedOut, imap].map(relayAccount);
   storeChanges = [];
   FakeSocket.all = [];
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-09-29T12:00:00Z"));
   vi.stubGlobal("WebSocket", FakeSocket);
-  vi.stubGlobal("fetch", fakeFetch);
 });
 
 afterEach(async () => {
   const { realtime } = await import("@otter/runtime/identity/realtime");
-  realtime().stop();
-  vi.useRealTimers();
+  realtime.current().stop();
   vi.unstubAllGlobals();
 });
 
@@ -347,7 +362,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
     await settle();
     expect(gmailCalls("/watch")).toHaveLength(1);
 
-    vi.setSystemTime(Date.now() + 25 * 60 * 60_000);
+    await time.adjust(25 * 60 * 60_000);
     socket().event({ type: "accounts" });
     await until(() => gmailCalls("/watch").length === 2, "the renewal");
     expect(gmailCalls("/watch").map((c) => c.account)).toEqual([gmail.id, gmail.id]);
@@ -396,18 +411,18 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
   });
 
   it("leaves pushed Gmail accounts to their pushes on timer ticks, with an IMAP watch alongside", async () => {
-    const { mailSync } = await boot();
+    const { mailSync, run } = await boot();
     await goLive();
     await until(() => imapWatch !== null, "the IMAP watch");
     const history = () => gmailCalls("/history", gmail.id).length;
     const before = history();
 
-    imapWatch!.onChange();
+    await run(imapWatch!.onChange);
     await until(() => imapSyncs.length >= 2, "the IMAP push sync");
     await settle();
 
     const imapBefore = imapSyncs.length;
-    void Effect.runPromise(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
+    void run(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
     await settle();
     expect(history()).toBe(before);
     expect(imapSyncs.length).toBe(imapBefore);
@@ -415,22 +430,22 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
     socket().event({ type: "accounts" });
     await until(() => relayCalls("GET /v1/accounts").length >= 2, "the refresh");
     await settle();
-    void Effect.runPromise(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
+    void run(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
     await settle();
     expect(history()).toBe(before);
     expect(imapSyncs.length).toBe(imapBefore);
 
-    vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
-    void Effect.runPromise(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
+    await time.adjust(5 * 60_000 + 1);
+    void run(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
     await until(() => history() === before + 1, "the fallback poll");
     await until(() => imapSyncs.length === imapBefore + 1, "the IMAP fallback poll");
   });
 
   it("polls Gmail on every tick again once the event stream drops", async () => {
-    const { mailSync } = await boot();
+    const { mailSync, run } = await boot();
     await goLive();
     await until(() => imapWatch !== null, "the IMAP watch");
-    imapWatch!.onChange();
+    await run(imapWatch!.onChange);
     await until(() => imapSyncs.length >= 2, "the IMAP push sync");
     await settle();
     const before = gmailCalls("/history", gmail.id).length;
@@ -443,7 +458,7 @@ describe("Gmail realtime", { timeout: 15_000 }, () => {
       .map((b) => (b.params as { realtime: string }).realtime);
     expect(states.at(-1)).toBe("connecting");
 
-    void Effect.runPromise(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
+    void run(mailSync.syncAllAccounts({ force: true, trigger: "timer" }));
     await until(() => gmailCalls("/history", gmail.id).length === before + 1, "the poll");
     await settle();
     expect(imapSyncs.length).toBe(imapBefore);

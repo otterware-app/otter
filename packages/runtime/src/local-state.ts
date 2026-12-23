@@ -2,14 +2,14 @@ import * as Effect from "effect/Effect";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import { evaluate } from "./effects.ts";
 import { readJson, writeJson } from "./json-file.ts";
-import { backendCache, captureBackend } from "./cache.ts";
+import { backendState, captureBackend } from "./scope.ts";
 
 export function localState<A extends object>(
   name: string,
   initial: (stored: A | null) => A,
   publish?: (value: A) => void,
 ) {
-  const state = backendCache(() => {
+  const state = backendState(() => {
     const ref = SynchronizedRef.makeUnsafe<A | undefined>(undefined);
     const current = captureBackend();
     const check = Effect.suspend(() =>
@@ -29,7 +29,7 @@ export function localState<A extends object>(
   });
 
   const read = Effect.gen(function* () {
-    const { ref, load } = state();
+    const { ref, load } = yield* state;
     const cached = yield* SynchronizedRef.get(ref);
     if (cached !== undefined) return cached;
     return yield* SynchronizedRef.modifyEffect(ref, (value) =>
@@ -43,7 +43,7 @@ export function localState<A extends object>(
   ) =>
     Effect.gen(function* () {
       const active = typeof assertActive === "function" ? evaluate(assertActive) : assertActive;
-      const { ref, check } = state();
+      const { ref, check } = yield* state;
       const initial = yield* read;
       return yield* SynchronizedRef.modifyEffect(ref, (cached) =>
         Effect.gen(function* () {

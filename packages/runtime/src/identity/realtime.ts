@@ -1,3 +1,6 @@
+import { backendState, bindCallback, captureBackend, captureContext } from "../scope.ts";
+import type { RelaySocket } from "../platform.ts";
+import { deviceInfo } from "../services.ts";
 import * as S from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -6,11 +9,10 @@ import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import { evaluate } from "../effects.ts";
 import { supervised } from "../background.ts";
-import { backendCache, captureBackend } from "../cache.ts";
 import { createPresence } from "./presence.ts";
 
 import { logger } from "../logger.ts";
-import { platform } from "../platform.ts";
+
 import { getOtterUser, getSessionToken } from "./otter-account.ts";
 
 const eventSchema = S.Union([
@@ -53,33 +55,36 @@ type ReactNativeWebSocket = new (
   options: { headers: Record<string, string> },
 ) => WebSocket;
 
-function openSocket(): WebSocket {
+function openSocket(): RelaySocket {
+  const { openRelaySocket } = deviceInfo();
+  if (openRelaySocket) return openRelaySocket();
   // A browser sends its cookie. The desktop and the phone send their bearer
   // token as a request header, which the DOM typings don't know: Node's
   // WebSocket takes the options in the second argument, React Native's in the
   // third, after the protocols.
-  const url = `${platform().relayUrl.replace(/^http/, "ws")}/v1/events`;
+  const url = `${deviceInfo().relayUrl.replace(/^http/, "ws")}/v1/events`;
   const token = getSessionToken();
   const headers = { Authorization: `Bearer ${token}` };
   return !token
     ? new WebSocket(url)
-    : platform().kind === "mobile"
+    : deviceInfo().kind === "mobile"
       ? new (WebSocket as unknown as ReactNativeWebSocket)(url, undefined, { headers })
       : new WebSocket(url, { headers } as unknown as string[]);
 }
 const readEvent = S.decodeUnknownSync(eventSchema);
 
-export const realtime = backendCache(() => {
+export const realtime = backendState(() => {
   let handlers: RealtimeHandlers | null = null;
   let stopWatchingResume: (() => void) | null = null;
   let stopWatchingPresence: (() => void) | null = null;
-  let socket: WebSocket | null = null;
+  let socket: RelaySocket | null = null;
   let state: RealtimeState = "off";
   let connection: Fiber.Fiber<void, Error> | null = null;
   let owner: string | undefined;
 
   let watch: object | undefined;
   const current = captureBackend();
+  const run = Effect.runForkWith(captureContext());
   const presence = createPresence(() => (socket?.readyState === WebSocket.OPEN ? socket : null));
 
   function setState(next: RealtimeState): void {
@@ -88,7 +93,7 @@ export const realtime = backendCache(() => {
     handlers?.onStateChange(next);
   }
 
-  function release(ws: WebSocket) {
+  function release(ws: RelaySocket) {
     if (socket === ws) socket = null;
     if (ws.readyState <= WebSocket.OPEN) ws.close(1000);
   }
@@ -103,30 +108,39 @@ export const realtime = backendCache(() => {
         const opened = yield* Deferred.make<void>();
         const closed = yield* Deferred.make<number>();
         let pong: Deferred.Deferred<void> | undefined;
-        ws.addEventListener("open", () => {
-          if (!current() || socket !== ws) return;
-          onOpen();
-          setState("live");
-          presence.sayWatching();
-          Deferred.doneUnsafe(opened, Effect.void);
-          handlers?.onConnected();
-        });
-        ws.addEventListener("message", (message) => {
-          if (!current() || socket !== ws) return;
-          const text = String(message.data);
-          if (text === "pong") {
-            if (pong) Deferred.doneUnsafe(pong, Effect.void);
-            return;
-          }
-          try {
-            handlers?.onEvent(readEvent(JSON.parse(text)));
-          } catch (error) {
-            logger.failure("realtime", "Bad event", error);
-          }
-        });
-        ws.addEventListener("close", (event) => {
-          if (socket === ws) Deferred.doneUnsafe(closed, Effect.succeed(event.code));
-        });
+        ws.addEventListener(
+          "open",
+          bindCallback(() => {
+            if (!current() || socket !== ws) return;
+            onOpen();
+            setState("live");
+            presence.sayWatching();
+            Deferred.doneUnsafe(opened, Effect.void);
+            handlers?.onConnected();
+          }),
+        );
+        ws.addEventListener(
+          "message",
+          bindCallback((message) => {
+            if (!current() || socket !== ws) return;
+            const text = String(message.data);
+            if (text === "pong") {
+              if (pong) Deferred.doneUnsafe(pong, Effect.void);
+              return;
+            }
+            try {
+              handlers?.onEvent(readEvent(JSON.parse(text)));
+            } catch (error) {
+              logger.failure("realtime", "Bad event", error);
+            }
+          }),
+        );
+        ws.addEventListener(
+          "close",
+          bindCallback((event) => {
+            if (socket === ws) Deferred.doneUnsafe(closed, Effect.succeed(event.code));
+          }),
+        );
 
         const heartbeat = Effect.gen(function* () {
           const ready = yield* Deferred.await(opened).pipe(
@@ -193,7 +207,7 @@ export const realtime = backendCache(() => {
 
   function reconnectNow() {
     disconnect();
-    if (handlers) connection = Effect.runFork(supervised("Identity.realtime", followSocket));
+    if (handlers) connection = run(supervised("Identity.realtime", followSocket));
   }
 
   function start(next: RealtimeHandlers) {
@@ -204,13 +218,17 @@ export const realtime = backendCache(() => {
     if (!watch) {
       const started = (watch = {});
       const active = () => watch === started && following();
-      stopWatchingResume = platform().onResume(() => {
-        if (active()) reconnectNow();
-      });
+      stopWatchingResume = deviceInfo().onResume(
+        bindCallback(() => {
+          if (active()) reconnectNow();
+        }),
+      );
       stopWatchingPresence =
-        platform().onPresence?.((activeNow) => {
-          if (active()) presence.setSystemPresence(activeNow);
-        }) ?? null;
+        deviceInfo().onPresence?.(
+          bindCallback((activeNow) => {
+            if (active()) presence.setSystemPresence(activeNow);
+          }),
+        ) ?? null;
     }
     reconnectNow();
   }

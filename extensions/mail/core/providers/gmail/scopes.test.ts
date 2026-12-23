@@ -1,12 +1,14 @@
+import { setTestHttpClient, testHttpClient } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
   GMAIL_ACCESS_MISSING_MESSAGE,
   GOOGLE_UNAVAILABLE_MESSAGE,
 } from "@otter/runtime/identity/google";
 import { logger } from "@otter/runtime/logger";
-import { platform, setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { testHost, setTestHost } from "@otter/runtime/testing";
 import { gmailMessage, googleFailure, gmailFailure } from "./errors.ts";
 import { listLabelNames } from "./labels.ts";
 import { getUnsubscribeHeaders } from "./messages.ts";
@@ -27,18 +29,17 @@ let logged: { level: string; message: string }[];
 
 beforeEach(() => {
   logged = [];
-  setPlatform({
-    google: { getAccessToken: async () => "token" },
+  setTestHost({
+    google: { getAccessToken: () => Effect.succeed("token") },
     log: (level: string, _scope: string, message: string) => logged.push({ level, message }),
   } as unknown as Platform);
-  vi.stubGlobal(
-    "fetch",
-    async () => new Response(JSON.stringify(insufficientScopes), { status: 403 }),
+  setTestHttpClient(
+    testHttpClient(async () => new Response(JSON.stringify(insufficientScopes), { status: 403 })),
   );
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
+  setTestHttpClient();
 });
 
 describe("a Gmail grant without access to mail", () => {
@@ -88,9 +89,9 @@ describe("Google's token endpoint failing on its side", () => {
 
 describe("an iPhone token refresh", () => {
   const failRefresh = (message: string) =>
-    setPlatform({
-      ...platform(),
-      google: { getAccessToken: () => Promise.reject(new Error(message)) },
+    setTestHost({
+      ...testHost(),
+      google: { getAccessToken: () => Effect.fail(new Error(message)) },
     } as unknown as Platform);
 
   // What packages/mobile/ios/MailAuth.swift throws when the iPhone wakes offline.
@@ -112,7 +113,7 @@ describe("an iPhone token refresh", () => {
 
 describe("Gmail unsubscribe headers", () => {
   it("returns no headers when Gmail has deleted the message", async () => {
-    vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+    setTestHttpClient(testHttpClient(async () => new Response(null, { status: 404 })));
     await expect(
       Effect.runPromise(getUnsubscribeHeaders("me@example.com", "deleted")),
     ).resolves.toEqual({

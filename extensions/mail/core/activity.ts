@@ -7,14 +7,14 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import { captureMailbox } from "@otter/runtime/connections/account-store";
 import { mailEnabled } from "./visibility.ts";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { SyncCancelled } from "@otter/runtime/connections/requests";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
 
-const work = backendCache(() => new Map<string, MailboxSession>());
+const work = backendState(() => new Map<string, MailboxSession>());
 
 export function mailActivity(accountId: string): MailboxSession {
-  const active = work();
+  const active = work.current();
   const prior = active.get(accountId);
   if (prior?.current()) return prior;
   const connection = mailboxSession(accountId);
@@ -43,13 +43,13 @@ export function captureMailActivity(accountId: string) {
   };
 }
 
-export const activeMailboxes = () => work().keys();
-export const currentActivity = (accountId: string) => work().get(accountId);
+export const activeMailboxes = () => work.current().keys();
+export const currentActivity = (accountId: string) => work.current().get(accountId);
 
 export function stopMailActivity(accountId: string) {
-  const session = work().get(accountId);
+  const session = work.current().get(accountId);
   if (!session) return Effect.void;
-  work().delete(accountId);
+  work.current().delete(accountId);
   return Scope.close(session.scope, Exit.void);
 }
 

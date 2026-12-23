@@ -1,3 +1,4 @@
+import type * as Scope from "effect/Scope";
 import { ProviderSignedOut, SendUncertain, withCause } from "@otter/contracts/failures";
 import { requestFailure } from "@otter/runtime/connections/provider-failure";
 import { isMailProtocolError, protocolFailure } from "@otter/runtime/connections/protocol-errors";
@@ -124,10 +125,10 @@ export interface MailProvider {
   sync(accountId: string, ctx: SyncContext): Effect.Effect<void, MailFailure>;
   needsBackfill?(accountId: string): Effect.Effect<boolean, MailFailure>;
   backfill?(accountId: string, ctx: SyncContext): Effect.Effect<void, MailFailure>;
-  isCoolingDown?(accountId: string): boolean;
+  isCoolingDown?(accountId: string, now: number): boolean;
 
   watchViaRelay?(accountId: string, topic: string): Effect.Effect<boolean, MailFailure>;
-  watch?(accountId: string, onChange: () => void): () => Effect.Effect<void>;
+  watch?(accountId: string, onChange: Effect.Effect<void>): Effect.Effect<void, Error, Scope.Scope>;
 
   listLabels(accountId: string): Effect.Effect<MailLabel[], MailFailure>;
   currentMessageId?(accountId: string, messageId: string): string;

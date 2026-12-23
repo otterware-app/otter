@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { toBase64 } from "@otter/shared/bytes";
 import { UserError } from "@otter/runtime/logger";
-import { gate } from "@otter/runtime/testing";
+import { gate, setTestHttpClient, testHttpClient } from "@otter/runtime/testing";
 import { closeMailbox } from "@otter/runtime/connections/session";
 import { SendUncertain } from "../provider.ts";
 import { graphFailure } from "@otter/runtime/connections/graph";
@@ -141,17 +141,14 @@ describe("Outlook scheduled sends", () => {
 });
 
 describe("an attachment Outlook won't take", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => setTestHttpClient());
 
   it("names the file for the user, and only the status for a report", async () => {
     graph.mockImplementation(async (_account: string, path: string, init?: { method?: string }) => {
       if (path.endsWith("/createUploadSession")) return { uploadUrl: "https://upload.test/s1" };
       return init?.method === "POST" && path === "/me/messages" ? { id: "m1" } : {};
     });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(null, { status: 413 })),
-    );
+    setTestHttpClient(testHttpClient(vi.fn(async () => new Response(null, { status: 413 }))));
     const bytes = new Uint8Array(4 * 1024 * 1024);
     const attachment = {
       name: "Synthetic-Tax-Return-2026.pdf",

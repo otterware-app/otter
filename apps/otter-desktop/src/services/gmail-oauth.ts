@@ -1,3 +1,6 @@
+import { ProviderRefused } from "@otter/contracts/failures";
+import * as Clock from "effect/Clock";
+import { HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as S from "effect/Schema";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
@@ -14,6 +17,8 @@ import {
 import type { DemoGmailMailbox } from "@otter/contracts/demo";
 import {
   captureAuthorization,
+  UserError,
+  httpCause,
   GMAIL_ACCESS_MISSING_MESSAGE,
   GOOGLE_UNAVAILABLE_MESSAGE,
   type MailAccount,
@@ -24,9 +29,10 @@ import {
 import {
   oauthFile,
   storedTokens,
-  tokenResponse,
-  readTokenFailure,
-  readTokenResponse,
+  optionalText,
+  oauthClient,
+  postTokenForm,
+  type TokenResponse,
   SignInExpired,
 } from "./oauth-file.ts";
 import { getCredentials } from "./credentials-store.ts";
@@ -38,11 +44,9 @@ const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
 
 const IDENTITY_SCOPES = ["openid", "email", "profile"];
 
-const optionalText = S.optional(S.String).pipe(
-  S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
-);
 const userProfile = S.Struct({ email: optionalText, name: optionalText, picture: optionalText });
-const readProfile = S.decodeUnknownEffect(userProfile);
+const readProfile = HttpClientResponse.schemaBodyJson(userProfile);
+const isRefused = S.is(ProviderRefused);
 const schema = S.StructWithRest(
   S.Struct({ ...storedTokens.schema.fields, clientId: S.optional(S.String) }),
   storedTokens.records,
@@ -52,7 +56,6 @@ class GoogleUnavailable extends Data.TaggedError("GoogleUnavailable")<{ message:
 }
 const UNAVAILABLE_ERRORS = new Set(["internal_failure", "server_error", "temporarily_unavailable"]);
 type StoredTokens = typeof schema.Type;
-type TokenResponse = typeof tokenResponse.Type;
 
 const tokenRequest = Effect.fnUntraced(function* (
   params: Record<string, string>,
@@ -61,31 +64,18 @@ const tokenRequest = Effect.fnUntraced(function* (
   const { clientId, clientSecret } = yield* attempt(getCredentials);
   const request = Effect.gen(function* () {
     if (assertActive) yield* evaluate(assertActive);
-    const response = yield* attempt((signal) =>
-      fetch(TOKEN_URL, {
-        signal,
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, ...params }),
-      }),
-    );
-    const body: unknown = yield* attempt(() => response.json()).pipe(
-      Effect.orElseSucceed(() => ({})),
-    );
-    const json = yield* readTokenFailure(body);
-    if (response.ok && !json.error) return yield* readTokenResponse(body);
-    const detail = json.error_description || json.error || `HTTP ${response.status}`;
-    if (json.error === "invalid_grant")
-      return yield* Effect.fail(
-        new SignInExpired({
-          message: `Google sign-in expired (${detail}). Sign in to this account again.`,
-        }),
-      );
-    if (response.status < 500 && !UNAVAILABLE_ERRORS.has(json.error ?? "")) {
-      return yield* Effect.fail(new Error(`Google token request failed: ${detail}`));
-    }
-    return yield* Effect.fail(
-      new GoogleUnavailable({ message: `${GOOGLE_UNAVAILABLE_MESSAGE} (${detail})` }),
+    return yield* postTokenForm(
+      TOKEN_URL,
+      { client_id: clientId, client_secret: clientSecret, ...params },
+      ({ status, code, detail }) => {
+        if (code === "invalid_grant")
+          return new SignInExpired({
+            message: `Google sign-in expired (${detail}). Sign in to this account again.`,
+          });
+        if (status < 500 && !UNAVAILABLE_ERRORS.has(code ?? ""))
+          return new UserError(`Google token request failed: ${detail}`);
+        return new GoogleUnavailable({ message: `${GOOGLE_UNAVAILABLE_MESSAGE} (${detail})` });
+      },
     );
   });
   // An authorization code is spent on the first try; only a refresh can be repeated.
@@ -98,23 +88,25 @@ const tokenRequest = Effect.fnUntraced(function* (
   });
 });
 
-function toStored(
+const toStored = Effect.fnUntraced(function* (
   clientId: string,
   response: TokenResponse,
   previousRefreshToken?: string,
-): StoredTokens {
+): Effect.fn.Return<StoredTokens, Error> {
   const refreshToken = response.refresh_token ?? previousRefreshToken;
   if (!refreshToken) {
-    throw new Error("Google did not return a refresh token. Sign in to this account again.");
+    return yield* Effect.fail(
+      new Error("Google did not return a refresh token. Sign in to this account again."),
+    );
   }
   return {
     clientId,
     accessToken: response.access_token,
     refreshToken,
-    expiresAt: Date.now() + (response.expires_in ?? 3600) * 1000,
+    expiresAt: (yield* Clock.currentTimeMillis) + (response.expires_in ?? 3600) * 1000,
     ...(response.scope ? { scope: response.scope } : {}),
   };
-}
+});
 
 const { authorize, cancelSignIn } = loopbackSignIn("Google", AUTHORIZE_URL);
 
@@ -160,7 +152,7 @@ const addAccount = Effect.fnUntraced(function* (
       },
       check,
     );
-    return yield* evaluate(() => toStored(clientId, response));
+    return yield* toStored(clientId, response);
   }).pipe(authorizationFailure("Google OAuth authorization failed: "));
   // The other scopes are optional: the features that need them fall back without them.
   const wantsMail = !services || services.includes("mail");
@@ -190,42 +182,39 @@ const addDemoAccount = Effect.fnUntraced(function* (
     check,
   );
   const { clientId } = yield* attempt(getCredentials);
-  return yield* saveAccount(
-    yield* evaluate(() => toStored(clientId, response, refreshToken)),
-    check,
-  );
+  return yield* saveAccount(yield* toStored(clientId, response, refreshToken), check);
 });
 
 const saveAccount = Effect.fnUntraced(function* (
   tokens: StoredTokens,
   check: (id?: string) => void,
 ): Effect.fn.Return<MailAccount, Error> {
-  // Right after a new grant, Google can answer 500 for a few seconds.
-  const userInfoResponse = yield* Effect.gen(function* () {
+  const userInfo = yield* Effect.gen(function* () {
     yield* evaluate(check);
-    return yield* attempt((signal) =>
-      fetch(USERINFO_URL, {
-        signal,
-        headers: { Authorization: `Bearer ${tokens.accessToken}` },
-      }),
+    const client = yield* oauthClient;
+    const request = HttpClientRequest.get(USERINFO_URL).pipe(
+      HttpClientRequest.bearerToken(tokens.accessToken),
     );
+    const response = yield* client.execute(request).pipe(Effect.mapError(httpCause));
+    const { status } = response;
+    if (status < 200 || status >= 300) {
+      const statusText =
+        Option.getOrUndefined(HttpClientResponse.toWeb(response))?.statusText ?? "";
+      return yield* new ProviderRefused({
+        status,
+        message: `Failed to fetch Google user info: ${status} ${statusText}`,
+      });
+    }
+    return yield* readProfile(response);
   }).pipe(
-    Effect.repeat({
-      while: (response) => response.status >= 500,
+    Effect.scoped,
+    Effect.retry({
+      while: (failure) => isRefused(failure) && (failure.status ?? 0) >= 500,
       schedule: Schedule.recurs(3).pipe(
         Schedule.addDelay(({ attempt }) => Effect.succeed(attempt * 1000)),
       ),
     }),
   );
-  if (!userInfoResponse.ok) {
-    return yield* Effect.fail(
-      new Error(
-        `Failed to fetch Google user info: ${userInfoResponse.status} ${userInfoResponse.statusText}`,
-      ),
-    );
-  }
-  const body: unknown = yield* attempt(() => userInfoResponse.json());
-  const userInfo = yield* readProfile(body);
   if (!userInfo.email) {
     return yield* Effect.fail(new Error("Google user info did not return an email address."));
   }
@@ -261,31 +250,27 @@ const store = oauthFile<StoredTokens>("gmail", {
     ),
   ),
   refresh: (stored, assertActive) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const response = yield* tokenRequest(
-          { grant_type: "refresh_token", refresh_token: stored.refreshToken ?? "" },
-          assertActive,
-        );
-        yield* evaluate(assertActive);
-        const { clientId } = yield* attempt(getCredentials);
-        return {
-          tokens: {
-            ...stored,
-            ...(yield* evaluate(() =>
-              toStored(clientId, response, stored.refreshToken ?? undefined),
-            )),
-          },
-          idToken: response.id_token,
-        };
-      }).pipe(Effect.catchTag("SignInExpired", () => Effect.succeed(null))),
-    ),
+    Effect.gen(function* () {
+      const response = yield* tokenRequest(
+        { grant_type: "refresh_token", refresh_token: stored.refreshToken ?? "" },
+        assertActive,
+      );
+      yield* evaluate(assertActive);
+      const { clientId } = yield* attempt(getCredentials);
+      return {
+        tokens: {
+          ...stored,
+          ...(yield* toStored(clientId, response, stored.refreshToken ?? undefined)),
+        },
+        idToken: response.id_token,
+      };
+    }).pipe(Effect.catchTag("SignInExpired", () => Effect.succeed(null))),
 });
 
 export const googleAuth: GoogleAuth = {
   ...store.auth,
-  addAccount: (hint, services) => Effect.runPromise(addAccount(hint, services)),
-  addDemoAccount: (mailbox) => Effect.runPromise(addDemoAccount(mailbox)),
+  addAccount,
+  addDemoAccount,
   cancelSignIn,
-  signInForIdToken: () => Effect.runPromise(signInForIdToken()),
+  signInForIdToken,
 };

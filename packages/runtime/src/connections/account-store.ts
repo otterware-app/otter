@@ -11,7 +11,7 @@ import {
 import type { AliasPictures } from "@otter/contracts/relay";
 
 import * as Effect from "effect/Effect";
-import { captureBackend, backendCache } from "../cache.ts";
+import { captureBackend, backendState } from "../scope.ts";
 import { AccountChanged, captureAccount } from "../account-copy.ts";
 import { getOtterUser } from "../identity/otter-account.ts";
 import { evaluate } from "../effects.ts";
@@ -22,29 +22,29 @@ import { localState } from "../local-state.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 /** Each account's provider (and IMAP server) as last read or written, for lookups by id that can't wait. */
-const providerKinds = backendCache(() => new Map<string, MailProviderKind>());
-const imapSettings = backendCache(() => new Map<string, ImapSettings>());
-const sharedMailboxes = backendCache(() => new Map<string, MailAccount>());
-export const sharedMailbox = (id: string) => sharedMailboxes().get(id);
+const providerKinds = backendState(() => new Map<string, MailProviderKind>());
+const imapSettings = backendState(() => new Map<string, ImapSettings>());
+const sharedMailboxes = backendState(() => new Map<string, MailAccount>());
+export const sharedMailbox = (id: string) => sharedMailboxes.current().get(id);
 export const sharedWith = (id: string) =>
-  [...sharedMailboxes().values()].filter((a) => a.sharedVia === id);
-const grantedServices = backendCache(() => new Map<string, ResourceKind[]>());
+  [...sharedMailboxes.current().values()].filter((a) => a.sharedVia === id);
+const grantedServices = backendState(() => new Map<string, ResourceKind[]>());
 
 function rememberProviders(accounts: MailAccount[]) {
-  providerKinds().clear();
-  sharedMailboxes().clear();
-  imapSettings().clear();
-  grantedServices().clear();
+  providerKinds.current().clear();
+  sharedMailboxes.current().clear();
+  imapSettings.current().clear();
+  grantedServices.current().clear();
   for (const account of accounts) {
-    if (account.sharedVia) sharedMailboxes().set(account.id, account);
-    providerKinds().set(account.id, account.provider ?? "gmail");
-    if (account.imap) imapSettings().set(account.id, account.imap);
-    if (account.services) grantedServices().set(account.id, account.services);
-    else grantedServices().delete(account.id);
+    if (account.sharedVia) sharedMailboxes.current().set(account.id, account);
+    providerKinds.current().set(account.id, account.provider ?? "gmail");
+    if (account.imap) imapSettings.current().set(account.id, account.imap);
+    if (account.services) grantedServices.current().set(account.id, account.services);
+    else grantedServices.current().delete(account.id);
   }
-  for (const { id, sharedVia } of sharedMailboxes().values()) {
+  for (const { id, sharedVia } of sharedMailboxes.current().values()) {
     if (!accounts.some((a) => a.id === sharedVia && a.sharedMail && hasGrant(a, "mail")))
-      grantedServices().set(id, []);
+      grantedServices.current().set(id, []);
   }
 }
 
@@ -53,7 +53,7 @@ export function grantsService(account: MailAccount | string, service: ResourceKi
   if (typeof account !== "string" && account.sharedVia) return grantsService(account.id, service);
   return hasGrant(
     typeof account === "string"
-      ? { provider: providerKindOf(account), services: grantedServices().get(account) }
+      ? { provider: providerKindOf(account), services: grantedServices.current().get(account) }
       : account,
     service,
   );
@@ -61,19 +61,21 @@ export function grantsService(account: MailAccount | string, service: ResourceKi
 
 /** Accounts whose sign-in has no mail: never synced or asked for mail, as a mailbox turned off. */
 export const maillessAccounts = (): string[] =>
-  [...grantedServices()].filter(([, services]) => !services.includes("mail")).map(([id]) => id);
+  [...grantedServices.current()]
+    .filter(([, services]) => !services.includes("mail"))
+    .map(([id]) => id);
 
 export function providerKindOf(accountId: string): MailProviderKind {
-  return providerKinds().get(accountId) ?? "gmail";
+  return providerKinds.current().get(accountId) ?? "gmail";
 }
 
 /** `mail:mailboxes` lists alias mailboxes' ids too. */
 export function isAccountId(id: string): boolean {
-  return providerKinds().has(id);
+  return providerKinds.current().has(id);
 }
 
 export function imapSettingsOf(accountId: string) {
-  return imapSettings().get(accountId);
+  return imapSettings.current().get(accountId);
 }
 
 export function imapHostOf(accountId: string): string | null {
@@ -117,7 +119,9 @@ export function captureMailbox(accountId?: string) {
 // A provider can return an address other than the hint, or the picker might have had no hint.
 export function captureAuthorization(hint?: string) {
   const owner = captureMailbox(hint?.toLowerCase());
-  const mailboxes = new Map([...providerKinds().keys()].map((id) => [id, mailboxSession(id)]));
+  const mailboxes = new Map(
+    [...providerKinds.current().keys()].map((id) => [id, mailboxSession(id)]),
+  );
   return (id?: string) => {
     owner.assertActive();
     if (!id) return;
@@ -127,11 +131,11 @@ export function captureAuthorization(hint?: string) {
   };
 }
 
-const credentials = backendCache(() => serialBy<string>());
-const changing = backendCache(() => new Set<string>());
+const credentials = backendState(() => serialBy<string>());
+const changing = backendState(() => new Set<string>());
 
 export function isReconfiguringMailbox(id: string) {
-  return changing().has(id);
+  return changing.current().has(id);
 }
 
 export function assertMailboxActive(id: string) {
@@ -141,7 +145,7 @@ export function assertMailboxActive(id: string) {
 export function reconfigureMailbox<T>(id: string, work: Effect.Effect<T, Error>) {
   return Effect.acquireUseRelease(
     evaluate(() => {
-      const active = changing();
+      const active = changing.current();
       assertMailboxActive(id);
       active.add(id);
       return active;
@@ -158,7 +162,7 @@ export function commitAuthorization<T>(
   work: Effect.Effect<T, Error>,
 ) {
   return commit(
-    credentials()(
+    credentials.current()(
       accountId,
       Effect.gen(function* () {
         yield* evaluate(() => assertActive());

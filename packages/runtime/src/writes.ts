@@ -5,30 +5,35 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
-import { backendCache } from "./cache.ts";
+import { backendState, bindCallback } from "./scope.ts";
 import { asError } from "./effects.ts";
 import { broadcast } from "./events.ts";
 
 export const WRITE_BUDGET_MS = 4_000;
-const underway = backendCache(() => new Set<Fiber.Fiber<unknown, Error>>());
+const underway = backendState(() => new Set<Fiber.Fiber<unknown, Error>>());
 
-export const writesUnderway = (): boolean => underway().size > 0;
+export const writesUnderway = (): boolean => underway.current().size > 0;
 export const drainWrites = Effect.gen(function* () {
-  const active = underway();
+  const active = yield* underway;
   while (active.size) yield* Fiber.awaitAll([...active]);
 });
 
-function track<A>(fiber: Fiber.Fiber<A, Error>) {
-  const active = underway();
-  active.add(fiber);
-  fiber.addObserver(() => active.delete(fiber));
-  return fiber;
+function startWrite<A>(work: Effect.Effect<A, Error>) {
+  return Effect.uninterruptible(
+    Effect.gen(function* () {
+      const active = yield* underway;
+      const fiber = yield* Effect.forkDetach(work, { startImmediately: true });
+      active.add(fiber);
+      fiber.addObserver(() => active.delete(fiber));
+      return fiber;
+    }),
+  );
 }
 
-export const commit = Effect.fnUntraced(function* <A>(work: Effect.Effect<A, Error>) {
-  const fiber = yield* Effect.forkDetach(work, { startImmediately: true });
-  return yield* Fiber.join(track(fiber));
-});
+export const commit = <A>(work: Effect.Effect<A, Error>) =>
+  Effect.flatMap(startWrite(work), Fiber.join);
+
+export const commitLater = (work: Effect.Effect<void>) => Effect.asVoid(startWrite(work));
 
 /** An accepted write belongs to the backend. A deadline or a closing window can stop waiting
  * for it, but cancelling delivery at that point risks a duplicate on retry. */
@@ -36,9 +41,9 @@ export const withinBudget = Effect.fn("Writes.withinBudget")(function* <A>(
   write: Effect.Effect<A, Error>,
   onLate: (exit: Exit.Exit<A, Error>) => void,
 ) {
-  const fiber = track(yield* Effect.forkDetach(write, { startImmediately: true }));
+  const fiber = yield* startWrite(write);
   const watch = () => {
-    fiber.addObserver(onLate);
+    fiber.addObserver(bindCallback(onLate));
   };
   const outcome = yield* Fiber.await(fiber).pipe(
     Effect.timeoutOption(WRITE_BUDGET_MS),

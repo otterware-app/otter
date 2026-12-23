@@ -7,6 +7,7 @@ import * as Schedule from "effect/Schedule";
 import { read, readChatHistory, readSessions, type Gateway } from "./gateway.ts";
 
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import type * as Fiber from "effect/Fiber";
 import { logger, type AgentRun } from "@otter/core/extension-kit";
 import { ownsRun, AGENT_RUN, type Turn } from "./run-state.ts";
@@ -57,9 +58,9 @@ interface ReadRows {
 const isQuiet = ({ active, changedAt, since, backlog }: Reading): boolean =>
   active.length === 0 && changedAt <= since && changedAt <= backlog;
 
-const automationTitle = (delivery: AgentRun["delivery"], at?: number): string | undefined =>
+const automationTitle = (delivery: AgentRun["delivery"], at: number): string | undefined =>
   delivery?.kind === "automation" && delivery.name
-    ? `${delivery.name} · ${shortDate(at ?? Date.now())}`
+    ? `${delivery.name} · ${shortDate(at)}`
     : undefined;
 
 const decodeActive = S.decodeUnknownSync(
@@ -273,9 +274,9 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     catchingUp = activity.after(CHANGE_SETTLE_MS, catchUpNow);
   }
 
-  function readingOf(row: Record<string, unknown>, key: string): Reading {
+  function readingOf(row: Record<string, unknown>, key: string, now: number): Reading {
     const watchedSince = watching?.sessions.get(key);
-    const backlog = Date.now() - DELIVERED_BACKLOG_MS;
+    const backlog = now - DELIVERED_BACKLOG_MS;
     const common = {
       key,
       backlog,
@@ -360,7 +361,9 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
       if (connection.version !== version) return;
       const title = isWatched
         ? undefined
-        : (automationTitle(delivery, at) ?? sessionTitle(session) ?? agent);
+        : (automationTitle(delivery, at ?? (yield* Clock.currentTimeMillis)) ??
+          sessionTitle(session) ??
+          agent);
       announce(key, id, { title, deliveredAt: at, delivery });
     }
   });
@@ -374,7 +377,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     let names: Map<string, string> | undefined;
     for (const row of yield* sessionsToCatchUp(g, delivered)) {
       const key = String(row.key);
-      const reading = readingOf(row, key);
+      const reading = readingOf(row, key, yield* Clock.currentTimeMillis);
       if ((!reading.isWatched && !delivered.has(key)) || isUnchanged(reading)) continue;
       const read = yield* readRows(g, reading);
       if (!read) continue;

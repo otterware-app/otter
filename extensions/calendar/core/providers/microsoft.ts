@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { recordKey } from "@otter/contracts/formats";
 import { OperationFailed } from "@otter/contracts/failures";
 import * as Option from "effect/Option";
@@ -525,10 +526,10 @@ export const watchEvents = Effect.fnUntraced(function* (
   const current = yield* readSubscription(accountId);
   if (
     current?.notificationUrl === target.notificationUrl &&
-    current.expiration - Date.now() > RENEW_BEFORE_MS
+    current.expiration - (yield* Clock.currentTimeMillis) > RENEW_BEFORE_MS
   )
     return true;
-  const expiration = Date.now() + LIFETIME_MS;
+  const expiration = (yield* Clock.currentTimeMillis) + LIFETIME_MS;
   const expirationDateTime = new Date(expiration).toISOString();
   let created: string | undefined;
   const saved = yield* Effect.result(

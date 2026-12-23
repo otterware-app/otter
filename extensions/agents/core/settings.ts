@@ -85,12 +85,6 @@ export const getAgentEntry = Effect.fnUntraced(function* (id: AgentId) {
   return record ? yield* onDevice(record, yield* deviceId) : undefined;
 }, undisturbed);
 
-/**
- * The agent as it is now, for a provider that asks between two of its steps, outside an Effect.
- * SQLite answers at once: only a transaction could keep it waiting, and none asks a provider.
- */
-export const agentNow = (id: AgentId) => Effect.runSync(getAgentEntry(id));
-
 export const getProviderSettings = Effect.gen(function* (): Effect.gen.Return<
   ProviderSettings,
   Error
@@ -160,7 +154,7 @@ export const forgetAgentSettings = (
   id: AgentId,
   names: readonly string[],
   remote: boolean,
-  current: () => boolean,
+  current: Effect.Effect<boolean, Error>,
 ) =>
   Effect.suspend(() => {
     const deviceSecrets = new Map(names.map((name) => [secretKey(id, name), null] as const));
@@ -175,7 +169,7 @@ export const saveAgentConnection = Effect.fnUntraced(function* (
   type: AgentType,
   patch: Record<string, unknown>,
   secrets: Record<string, string | null>,
-  current: () => boolean,
+  current: Effect.Effect<boolean, Error>,
 ) {
   const mutations: AgentMutation[] = [];
   const deviceSecrets = new Map<string, string | null>();
@@ -196,7 +190,7 @@ export const saveAgentConnection = Effect.fnUntraced(function* (
 export function agentSecrets(
   id: AgentId,
   deviceSecrets: readonly string[] = [],
-  capture: () => () => boolean = () => () => true,
+  capture: () => Effect.Effect<boolean, Error> = () => Effect.succeed(true),
 ): AgentSecrets {
   const own = (name: string) => deviceSecrets.includes(name);
   function write(name: string, value: string | null) {
@@ -208,9 +202,11 @@ export function agentSecrets(
       else yield* mutate([{ op: "secret.set", agent: id, name, value }], undefined, { current });
     }).pipe(
       undisturbed,
-      Effect.when(Effect.sync(current)),
+      Effect.when(current),
       Effect.asVoid,
-      Effect.catch((error) => (current() ? Effect.fail(error) : Effect.void)),
+      Effect.catch((error) =>
+        Effect.flatMap(current, (live) => (live ? Effect.fail(error) : Effect.void)),
+      ),
     );
   }
   return {
@@ -222,5 +218,3 @@ export function agentSecrets(
 
 export const agentExists = (id: AgentId) =>
   Effect.map(entryRemoved(agentKey(id)), (removed) => !removed);
-
-export const agentExistsNow = (id: AgentId) => Effect.runSync(agentExists(id));

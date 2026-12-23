@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
 import * as Option from "effect/Option";
@@ -10,7 +11,7 @@ import {
   type AgentAccess,
   type ConnectedAgent,
 } from "@otter/contracts/agent-tokens";
-import { backendCache, localState, type ToolCaller } from "@otter/core";
+import { backendState, bindCallback, localState, type ToolCaller } from "@otter/core";
 
 import { deviceFiles } from "./local.ts";
 
@@ -35,7 +36,7 @@ type Caller = ToolCaller & { readonly signal: AbortSignal };
 type Grant = { caller: Caller; access: AgentAccess; controller: AbortController };
 
 const REVOKED = "That agent's token was revoked.";
-const connections = backendCache(() => ({
+const connections = backendState(() => ({
   byHash: new Map<string, StoredAgent>(),
   callers: new Map<string, Grant>(),
   writes: new Set<Fiber.Fiber<void, Error>>(),
@@ -56,7 +57,7 @@ const stored = localState<unknown[]>(
   "connected-agents.json",
   (agents) => readList(agents ?? []),
   (agents) => {
-    const state = connections();
+    const state = connections.current();
     state.byHash = new Map(readAgents(agents).known.map((agent) => [agent.hash, agent]));
     for (const [hash, grant] of state.callers) {
       const current = state.byHash.get(hash);
@@ -74,8 +75,10 @@ const stored = localState<unknown[]>(
   },
 );
 
-const change = Effect.fnUntraced(function* (edit: (agents: StoredAgent[]) => StoredAgent[]) {
-  const { writes } = connections();
+type Edit = (agents: StoredAgent[]) => StoredAgent[];
+
+const writeAgents = Effect.fnUntraced(function* (edit: Edit) {
+  const { writes } = yield* connections;
   const write = yield* Effect.forkDetach(
     stored.modify((records) => {
       const { known, unknown } = readAgents(records);
@@ -86,8 +89,10 @@ const change = Effect.fnUntraced(function* (edit: (agents: StoredAgent[]) => Sto
   );
   writes.add(write);
   write.addObserver(() => writes.delete(write));
-  yield* Fiber.join(write);
+  return write;
 });
+
+const change = (edit: Edit) => Effect.flatMap(writeAgents(edit), Fiber.join);
 
 export const listAgents = Effect.gen(function* () {
   return readAgents(yield* stored.read).known.map(
@@ -102,12 +107,13 @@ export const listAgents = Effect.gen(function* () {
 });
 
 export const addAgent = Effect.fnUntraced(function* (name: string, access: AgentAccess) {
-  const { callers } = connections();
+  const { callers } = yield* connections;
   const { token, hash } = yield* attempt(() => newAgentToken("otter_mac_"));
-  if (connections().callers !== callers)
+  if ((yield* connections).callers !== callers)
     return yield* Effect.fail(new Error("The agent service has closed."));
+  const createdAt = yield* Clock.currentTimeMillis;
   yield* change((agents) => [
-    { id: crypto.randomUUID(), name, access, createdAt: Date.now(), lastUsedAt: null, hash },
+    { id: crypto.randomUUID(), name, access, createdAt, lastUsedAt: null, hash },
     ...agents,
   ]);
   return token;
@@ -127,35 +133,33 @@ export function removeAgent(id: string) {
 }
 
 export const agentCaller = Effect.fnUntraced(function* (token: string) {
-  const { callers } = connections();
+  const { callers } = yield* connections;
   const hash = yield* attempt(() => agentTokenHash(token));
-  if (connections().callers !== callers) return null;
+  if ((yield* connections).callers !== callers) return null;
   yield* stored.read;
-  const state = connections();
+  const state = yield* connections;
   if (state.callers !== callers) return null;
   const agent = state.byHash.get(hash);
   if (!agent) return null;
 
   // Update at most once a minute, without restoring a revoked token or overwriting newer access.
-  const now = Date.now();
-  if (now - (agent.lastUsedAt ?? 0) > 60_000) {
-    yield* Effect.forkDetach(
-      change((agents) => {
-        const current = agents.find((a) => a.hash === hash);
-        if (!current || now - (current.lastUsedAt ?? 0) <= 60_000) return agents;
-        return agents.map((a) => (a === current ? { ...a, lastUsedAt: now } : a));
-      }).pipe(Effect.ignore),
-      { startImmediately: true },
-    );
+  const now = yield* Clock.currentTimeMillis;
+  if (agent.lastUsedAt === null || now - agent.lastUsedAt > 60_000) {
+    yield* writeAgents((agents) => {
+      const current = agents.find((a) => a.hash === hash);
+      if (!current || (current.lastUsedAt !== null && now - current.lastUsedAt <= 60_000))
+        return agents;
+      return agents.map((a) => (a === current ? { ...a, lastUsedAt: now } : a));
+    });
   }
 
   const existing = callers.get(hash);
   if (existing) return existing.caller;
-  const access = () => {
-    if (connections().callers !== callers || grant.controller.signal.aborted)
+  const access = bindCallback(() => {
+    if (connections.current().callers !== callers || grant.controller.signal.aborted)
       throw new Error(REVOKED);
     return grant.access;
-  };
+  });
   const grant: Grant = {
     access: agent.access,
     controller: new AbortController(),
@@ -177,7 +181,7 @@ export const agentCaller = Effect.fnUntraced(function* (token: string) {
 });
 
 export const closeAgentCallers = Effect.gen(function* () {
-  const state = connections();
+  const state = yield* connections;
   const { callers } = state;
   state.callers = new Map();
   for (const grant of callers.values()) grant.controller.abort();

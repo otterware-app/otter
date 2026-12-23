@@ -7,6 +7,7 @@ import {
   type ProviderFailure,
 } from "@otter/runtime/connections/provider-failure";
 import * as S from "effect/Schema";
+import * as Option from "effect/Option";
 import {
   GMAIL_ACCESS_MISSING_MESSAGE,
   GOOGLE_UNAVAILABLE_MESSAGE,
@@ -40,14 +41,13 @@ function isPreconditionFailure(status: number, body: string): boolean {
 const refusal = S.Struct({
   error: S.optional(S.NullOr(S.Struct({ message: S.optional(S.NullOr(S.String)) }))),
 });
-const decodeRefusal = S.decodeUnknownSync(refusal);
+const decodeRefusal = S.decodeUnknownOption(S.fromJsonString(refusal));
 
 export function gmailErrorMessage(body: string): string {
-  try {
-    return decodeRefusal(JSON.parse(body)).error?.message?.trim() ?? "";
-  } catch {
-    return body.trim().slice(0, 200);
-  }
+  const decoded = decodeRefusal(body);
+  return Option.isNone(decoded)
+    ? body.trim().slice(0, 200)
+    : (decoded.value.error?.message?.trim() ?? "");
 }
 
 export function gmailFailure(

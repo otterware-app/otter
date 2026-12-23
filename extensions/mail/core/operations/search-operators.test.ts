@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import { freeText, labelOf, matches, operatorsOf } from "./search-operators.ts";
 
@@ -34,14 +34,9 @@ const message: MessageSummary = {
 };
 
 const found = (query: string, m: Partial<MessageSummary> = {}) =>
-  operatorsOf(query).every((op) => matches(me, { ...message, ...m }, op, labels) !== op.negated);
-
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
-});
-afterEach(() => {
-  vi.useRealTimers();
-});
+  operatorsOf(query).every(
+    (op) => matches(me, { ...message, ...m }, op, labels, NOW) !== op.negated,
+  );
 
 describe("Judging a cached thread by a search's operators", () => {
   it.each([

@@ -52,6 +52,7 @@ type Judge = (
   op: Operator,
   accountId: string,
   labels: MailLabel[],
+  now: number,
 ) => boolean;
 
 const contains = (text: string | undefined, part: string): boolean =>
@@ -91,15 +92,18 @@ const senders = (m: MessageSummary) => [
 ];
 const recipients = (m: MessageSummary) => [m.to, m.cc];
 
-const ageCutoff = (value: string): number => {
+const ageCutoff = (value: string, now: number): number => {
   const age = /^(\d+)([dwmy])$/.exec(value);
-  return age ? Date.now() - Number(age[1]) * AGE_MS[age[2]] : NaN;
+  return age ? now - Number(age[1]) * AGE_MS[age[2]] : NaN;
 };
 const day = (value: string) => new Date(value.replace(/\//g, "-")).getTime();
 const dated =
-  (timeOf: (value: string) => number, compare: (date: number, time: number) => boolean): Judge =>
-  (m, op) => {
-    const time = timeOf(op.value);
+  (
+    timeOf: (value: string, now: number) => number,
+    compare: (date: number, time: number) => boolean,
+  ): Judge =>
+  (m, op, _accountId, _labels, now) => {
+    const time = timeOf(op.value, now);
     return Number.isNaN(time) || compare(m.date, time);
   };
 
@@ -122,9 +126,10 @@ export function matches(
   accountId: string,
   m: MessageSummary,
   op: Operator,
-  labels: MailLabel[] = [],
+  labels: MailLabel[],
+  now: number,
 ): boolean {
-  return JUDGES.get(op.key)?.(m, op, accountId, labels) ?? true;
+  return JUDGES.get(op.key)?.(m, op, accountId, labels, now) ?? true;
 }
 
 export function freeText(q: string): string {

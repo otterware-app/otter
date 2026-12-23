@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { isSyncCancelled } from "@otter/runtime/connections/requests";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as G from "effect/SchemaGetter";
@@ -7,7 +8,7 @@ import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import * as Result from "effect/Result";
 import * as S from "effect/Schema";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 
 import { logger } from "@otter/runtime/logger";
 import { yieldThread } from "@otter/runtime/pool";
@@ -114,18 +115,24 @@ const setFolderDelta = Effect.fnUntraced(function* (
 }, undisturbed);
 
 const REFUSED_RETRY_MS = 60 * 60_000;
-const refused = backendCache(() => new Map<string, number>());
+const refused = backendState(() => new Map<string, number>());
 const refusedKey = (accountId: string, folderId: string) => `${accountId}\n${folderId}`;
-const isRefused = (accountId: string, folderId: string) =>
-  Date.now() < (refused().get(refusedKey(accountId, folderId)) ?? 0);
+const isRefused = (accountId: string, folderId: string, now: number) =>
+  now < (refused.current().get(refusedKey(accountId, folderId)) ?? 0);
 
-function refuse(accountId: string, folder: Folder, mailbox: Mailbox, err: unknown): boolean {
+function refuse(
+  accountId: string,
+  folder: Folder,
+  mailbox: Mailbox,
+  err: unknown,
+  now: number,
+): boolean {
   if (!isAccessDenied(err) || folder.id === mailbox.wellKnown.inbox) return false;
   logger.warn("outlook-sync", `Outlook refused a folder of ${accountId}; skipping it for now`, {
     folder: folder.name,
     error: (err as Error).message,
   });
-  refused().set(refusedKey(accountId, folder.id), Date.now() + REFUSED_RETRY_MS);
+  refused.current().set(refusedKey(accountId, folder.id), now + REFUSED_RETRY_MS);
   return true;
 }
 
@@ -133,13 +140,14 @@ const firstDelta = (folderId: string) =>
   `/me/mailFolders/${encodeURIComponent(folderId)}/messages/delta?$select=${SUMMARY_FIELDS}`;
 
 export function forgetOutlookSync(accountId: string): void {
-  folderRefresh().delete(accountId);
-  for (const key of refused().keys()) if (key.startsWith(`${accountId}\n`)) refused().delete(key);
+  folderRefresh.current().delete(accountId);
+  for (const key of refused.current().keys())
+    if (key.startsWith(`${accountId}\n`)) refused.current().delete(key);
 }
 
 const FOLDERS_MIN_GAP_MS = 30_000;
 const FOLDERS_MAX_AGE_MS = 2 * 60_000;
-const folderRefresh = backendCache(() => new Map<string, { at: number; dirty: boolean }>());
+const folderRefresh = backendState(() => new Map<string, { at: number; dirty: boolean }>());
 
 const refreshFolders = Effect.fnUntraced(function* (
   accountId: string,
@@ -148,10 +156,10 @@ const refreshFolders = Effect.fnUntraced(function* (
   force = false,
 ): Effect.fn.Return<Mailbox, Error> {
   const before = yield* loadMailbox(accountId);
-  let state = folderRefresh().get(accountId);
-  if (!state) folderRefresh().set(accountId, (state = { at: 0, dirty: true }));
+  let state = (yield* folderRefresh).get(accountId);
+  if (!state) (yield* folderRefresh).set(accountId, (state = { at: 0, dirty: true }));
   if (mailChanged) state.dirty = true;
-  const age = Date.now() - state.at;
+  const age = (yield* Clock.currentTimeMillis) - state.at;
   if (!force && before && age < FOLDERS_MAX_AGE_MS && !(state.dirty && age > FOLDERS_MIN_GAP_MS)) {
     return before;
   }
@@ -159,7 +167,7 @@ const refreshFolders = Effect.fnUntraced(function* (
   yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(ctx.assertActive);
-      state.at = Date.now();
+      state.at = yield* Clock.currentTimeMillis;
       state.dirty = false;
       yield* followFolderChanges(accountId, before, mailbox);
       yield* store.upsertLabels(accountId, yield* labelsOf(accountId, mailbox));
@@ -198,7 +206,7 @@ const relabelFolders = Effect.fnUntraced(function* (
 ) {
   for (const folder of mailbox.folders) {
     const state = deltaFor(yield* readDelta(accountId), folder.id);
-    if (!state || isRefused(accountId, folder.id)) continue;
+    if (!state || isRefused(accountId, folder.id, yield* Clock.currentTimeMillis)) continue;
     const had =
       state.label !== undefined
         ? state.label
@@ -215,7 +223,8 @@ const relabelFolders = Effect.fnUntraced(function* (
       );
       if (Result.isFailure(result)) {
         yield* evaluate(ctx.assertActive);
-        if (refuse(accountId, folder, mailbox, result.failure)) continue;
+        if (refuse(accountId, folder, mailbox, result.failure, yield* Clock.currentTimeMillis))
+          continue;
         return yield* Effect.fail(result.failure);
       }
       const ids = result.success;
@@ -257,9 +266,9 @@ export const syncOutlook = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, Error> {
   const known = yield* loadMailbox(accountId);
   yield* evaluate(() => ctx.update({ phase: known ? "incremental" : "labels" }));
-  const lastRead = folderRefresh().get(accountId)?.at;
+  const lastRead = (yield* folderRefresh).get(accountId)?.at;
   const mailbox = yield* refreshFolders(accountId, false, ctx);
-  const readNow = folderRefresh().get(accountId)?.at !== lastRead;
+  const readNow = (yield* folderRefresh).get(accountId)?.at !== lastRead;
   yield* relabelFolders(accountId, mailbox, ctx);
   yield* repairRegularIds(accountId, ctx);
   yield* evaluate(ctx.assertActive);
@@ -287,7 +296,7 @@ export const syncOutlook = Effect.fnUntraced(function* (
       );
       continue;
     }
-    if (!state?.done || isRefused(accountId, folder.id)) continue;
+    if (!state?.done || isRefused(accountId, folder.id, yield* Clock.currentTimeMillis)) continue;
     const result = yield* followDelta(accountId, mailbox, folder, state.link, ctx);
     added.push(...result.added);
     changed ||= result.changed;
@@ -351,7 +360,8 @@ const followDelta = Effect.fnUntraced(function* (
     );
     yield* evaluate(ctx.assertActive);
     if (Result.isFailure(result)) {
-      if (refuse(accountId, folder, mailbox, result.failure)) return { added: [], changed: false };
+      if (refuse(accountId, folder, mailbox, result.failure, yield* Clock.currentTimeMillis))
+        return { added: [], changed: false };
       return yield* Effect.fail(result.failure);
     }
     if (!result.success) {
@@ -442,7 +452,10 @@ export const needsBackfill = Effect.fnUntraced(function* (accountId: string) {
   const mailbox = mailboxOf(accountId);
   if (!mailbox) return false;
   const delta: DeltaState = yield* readDelta(accountId);
-  return mailbox.folders.some((f) => !deltaFor(delta, f.id)?.done && !isRefused(accountId, f.id));
+  const now = yield* Clock.currentTimeMillis;
+  return mailbox.folders.some(
+    (f) => !deltaFor(delta, f.id)?.done && !isRefused(accountId, f.id, now),
+  );
 });
 
 type Listing = {
@@ -514,7 +527,7 @@ const listFolder = Effect.fnUntraced(function* (
   listing: Listing,
 ): Effect.fn.Return<"listed" | "refused", Error> {
   const { accountId, mailbox, folder, ctx } = listing;
-  if (isRefused(accountId, folder.id)) return "refused";
+  if (isRefused(accountId, folder.id, yield* Clock.currentTimeMillis)) return "refused";
   const state = deltaFor(yield* readDelta(accountId), folder.id);
   if (state?.done) return "listed";
   let next: string | undefined = state?.link ?? firstDelta(folder.id);
@@ -526,7 +539,7 @@ const listFolder = Effect.fnUntraced(function* (
     );
     yield* evaluate(ctx.assertActive);
     if (Result.isFailure(result)) {
-      if (!refuse(accountId, folder, mailbox, result.failure))
+      if (!refuse(accountId, folder, mailbox, result.failure, yield* Clock.currentTimeMillis))
         return yield* Effect.fail(result.failure);
       return "refused";
     }

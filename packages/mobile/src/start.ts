@@ -2,7 +2,7 @@ import { setHost } from "@otter/client/host";
 import type { UsageTransport } from "@otter/client/usage";
 import { SQLiteStorage } from "expo-sqlite/kv-store";
 
-import { installBridge } from "./bridge.ts";
+import { installBridge, type MobileBackend } from "./bridge.ts";
 import { phoneHost } from "./client-host.ts";
 import { native } from "./native.ts";
 import { phonePlatform } from "./platform.ts";
@@ -57,8 +57,8 @@ export function createMobileHost(options: MobileHostOptions) {
   });
   return {
     platform,
-    connect(rpc: import("@otter/contracts/rpc/transport").Port) {
-      installBridge({ appVersion: platform.appVersion, storage, rpc });
+    connect(core: MobileBackend) {
+      installBridge({ appVersion: platform.appVersion, storage, core });
       startup.coreReadyAt = Date.now();
     },
   };
