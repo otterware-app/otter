@@ -4,19 +4,13 @@ import * as Sentry from "@sentry/react";
 import type { Integration } from "@sentry/core";
 import type { AnyRouter } from "@tanstack/react-router";
 
-import {
-  ConsentGate,
-  errorReportOptions,
-  reportEnvironment,
-  SENTRY_DSN,
-} from "@otter/shared/error-reports";
+import { errorReportOptions, reportEnvironment, SENTRY_DSN } from "@otter/shared/error-reports";
+import { webConsent } from "../web/error-reports";
 
 const desktop = window.desktopBridge.platform !== "web";
 const dsn = desktop ? SENTRY_DSN.desktop : SENTRY_DSN.web;
 
 export const errorReportsAvailable = Boolean(dsn) && __ERROR_REPORTS__;
-
-const gate = new ConsentGate();
 
 export function startErrorReports(router: AnyRouter): void {
   if (!errorReportsAvailable) return;
@@ -25,7 +19,7 @@ export function startErrorReports(router: AnyRouter): void {
       dsn,
       version: __APP_VERSION__,
       environment: reportEnvironment(__APP_VERSION__, import.meta.env.PROD),
-      allowed: desktop ? undefined : gate.allowed,
+      allowed: desktop ? undefined : webConsent.allowed,
     }),
     // Electron's `<webview>` when its element goes after its page did (browser/store.ts): harmless.
     ignoreErrors: [/Invalid guestInstanceId/],
@@ -41,7 +35,7 @@ export function startErrorReports(router: AnyRouter): void {
   followReportConfig((config) => {
     Sentry.setUser(config.user);
     Sentry.setContext("install", { reportId: config.reportId });
-    gate.set(config.enabled);
+    if (!desktop) webConsent.set(config.enabled);
   });
 }
 

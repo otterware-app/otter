@@ -1,15 +1,15 @@
-import * as Effect from "effect/Effect";
+import * as ErrorReporter from "effect/ErrorReporter";
 import {
   addBreadcrumb,
   captureException,
   captureMessage,
   getClient,
-  startSpan,
-  startInactiveSpan,
+  type EventHint,
   type Breadcrumb,
   type ErrorEvent,
   type Event,
   type Options,
+  type SeverityLevel,
   type TracesSamplerSamplingContext,
   type TransactionEvent,
 } from "@sentry/core";
@@ -36,10 +36,7 @@ export type ReportTags = Record<string, string>;
 /** Who an event came from: the Otter account when signed in, else this install's report id. */
 export type { ReportUser } from "@otter/contracts/support";
 
-/** Every transaction is kept while Otter has few users; lower it when Sentry's quota says so. */
-export const TRACES_SAMPLE_RATE = 1;
-/** Handlers run many times a minute: a tenth of them is enough to see what's slow. */
-const SAMPLE_RATE_BY_OP: Record<string, number> = { "ipc.handler": 0.1 };
+export const TRACES_SAMPLE_RATE = 0.05;
 
 export function reportEnvironment(version: string, release: boolean): string {
   return release ? releaseChannel(version) : "development";
@@ -59,14 +56,14 @@ export function errorReportOptions(opts: {
     release: opts.release ?? `otter-mail@${opts.version}`,
     environment: opts.environment,
     sendClientReports: false,
+    tracePropagationTargets: [],
     maxBreadcrumbs: 100,
     // Whole transactions, not streamed spans: only those pass through beforeSendTransaction.
     traceLifecycle: "static",
     tracesSampler: (context: TracesSamplerSamplingContext) =>
       context.inheritOrSampleWith(
-        SAMPLE_RATE_BY_OP[String(context.attributes?.["sentry.op"])] ??
-          opts.tracesSampleRate ??
-          TRACES_SAMPLE_RATE,
+        opts.tracesSampleRate ??
+          (context.name.startsWith("ipc.handler.") ? 0.01 : TRACES_SAMPLE_RATE),
       ),
     // Requests carry sign-in tokens in their headers, cookies and bodies: those stay out.
     dataCollection: {
@@ -82,8 +79,20 @@ export function errorReportOptions(opts: {
       stackFrameVariables: false,
     },
     beforeBreadcrumb: scrubBreadcrumb,
-    beforeSend: (event: ErrorEvent) => {
-      const scrubbed = scrubEvent(event);
+    beforeSend: (event: ErrorEvent, hint?: EventHint) => {
+      const failure = namedFailure(hint?.originalException);
+      if (failure && !shouldReport(failure.name, failure.error)) return null;
+      const scrubbed = scrubEvent(
+        failure
+          ? {
+              ...event,
+              ...namedReport(failure, event.tags),
+              message: failure.name,
+              exception: undefined,
+              extra: undefined,
+            }
+          : event,
+      );
       return !opts.allowed || opts.allowed(scrubbed) ? scrubbed : null;
     },
     // Traces follow the same choice, and their spans' URLs can hold tokens (an APNs device's).
@@ -121,6 +130,8 @@ export class ConsentGate {
  * reads the event in.
  */
 const SCRUBBED: [RegExp, string][] = [
+  [/(\/3\/device\/)[^/?#\s]+/g, "$1[redacted]"],
+  [/\/[^/?#\s]+(?:@|%40)[a-z0-9.-]+\.[a-z]{2,}(?=[/?#\s]|$)/gi, "/[address]"],
   // A staged chat attachment's file is named after the user's file (core's `safeName`).
   [/(assistant-attachments[\\/])[\w.%\-+@, ()]+/g, "$1[file]"],
   // Node's file errors quote the path(s) they failed on: `ENOENT: …, open '/…/Jane's return.pdf'`.
@@ -166,7 +177,34 @@ export function scrubEvent<E extends Event>(event: E): E {
   if (scrubbed.request) {
     scrubbed.request = scrubbed.request.url ? { url: scrubbed.request.url } : {};
   }
+  const trace = scrubbed.contexts?.trace;
+  if (trace) scrubSpan(trace);
+  if (scrubbed.type === "transaction") {
+    for (const span of scrubbed.spans ?? []) scrubSpan(span);
+  }
   return scrubbed;
+}
+
+const SPAN_FIELDS = new Set([
+  "sentry.origin",
+  "sentry.op",
+  "sentry.sample_rate",
+  "sentry.segment.name.source",
+  "provider",
+  "server",
+  "agent",
+  "kind",
+  "call",
+  "full",
+  "rpc.method",
+  "rpc.system.name",
+  "http.request.method",
+  "http.response.status_code",
+]);
+
+function scrubSpan(span: { origin?: string; data?: Record<string, unknown> }) {
+  if (!span.data || (span.origin !== "manual" && span.origin !== "auto.http.effect")) return;
+  for (const key of Object.keys(span.data)) if (!SPAN_FIELDS.has(key)) delete span.data[key];
 }
 
 function scrubDeep(value: unknown, depth: number): unknown {
@@ -195,60 +233,111 @@ export function scrubBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | null {
   return scrubDeep(breadcrumb, 2) as Breadcrumb;
 }
 
-/**
- * A span in the current trace; without a Sentry client it only runs `work` (a span would still
- * copy the scope and make ids, on every handler call).
- */
-export function measure<T>(
-  name: string,
-  op: string,
-  work: () => T,
-  attributes?: Record<string, string | number | boolean>,
-): T {
-  if (!getClient()) return work();
-  return startSpan({ name, op, attributes: { ...attributes, "sentry.op": op } }, work);
-}
-
-export function measureEffect<A, E, R>(
-  name: string,
-  op: string,
-  work: Effect.Effect<A, E, R>,
-  attributes?: Record<string, string | number | boolean>,
-) {
-  return Effect.suspend(() => {
-    if (!getClient()) return work;
-    return Effect.acquireUseRelease(
-      Effect.sync(() =>
-        startInactiveSpan({ name, op, attributes: { ...attributes, "sentry.op": op } }),
-      ),
-      () => work,
-      (span, exit) =>
-        Effect.sync(() => {
-          if (exit._tag === "Failure") span.setStatus({ code: 2, message: "internal_error" });
-          span.end();
-        }),
-    );
-  }).pipe(Effect.withSpan(name, { attributes }));
-}
-
 const reported = new Map<string, number>();
+const handled = new WeakSet<Error>();
 const REPEAT_MS = 10 * 60_000;
+const ignored = new Set([
+  "AccountChanged",
+  "SignInCancelledError",
+  "SignInTimedOutError",
+  "SyncCancelled",
+  "UserError",
+]);
+const severity = {
+  Fatal: "fatal",
+  Error: "error",
+  Warn: "warning",
+  Info: "info",
+  Debug: "debug",
+  Trace: "debug",
+} as const;
+const reportTags = new Set([
+  "scope",
+  "provider",
+  "server",
+  "agent",
+  "phase",
+  "stage",
+  "reason",
+  "status",
+]);
+
+export function isProviderWarning(name: string) {
+  return (
+    name === "ProviderSignedOut" ||
+    name === "ProviderOffline" ||
+    name === "ProviderTimedOut" ||
+    name === "ProviderRateLimited"
+  );
+}
+
+function shouldReport(key: string, error?: Error): boolean {
+  if (error) {
+    if (handled.has(error) || ErrorReporter.isIgnored(error) || ignored.has(key)) return false;
+    if (key === "OperationFailed" && error.cause instanceof Error) {
+      const cause = namedFailure(error.cause);
+      if (handled.has(error.cause) || (cause && ignored.has(cause.name))) return false;
+    }
+    handled.add(error);
+  }
+  const now = Date.now();
+  if (now < (reported.get(key) ?? 0)) return false;
+  if (reported.size >= 500) {
+    for (const [message, expires] of reported) if (now >= expires) reported.delete(message);
+    if (reported.size >= 500) return false;
+  }
+  reported.set(key, now + REPEAT_MS);
+  return true;
+}
+
+function namedFailure(error: unknown) {
+  if (!(error instanceof Error) || !("_tag" in error)) return;
+  const name =
+    typeof error._tag === "string" && /^[A-Z][A-Za-z0-9]{0,47}$/.test(error._tag)
+      ? error._tag
+      : "EffectFailure";
+  return { name, error };
+}
+
+function namedReport(
+  { name, error }: { name: string; error: Error },
+  tags?: Event["tags"],
+  level: SeverityLevel = "error",
+) {
+  const values = { ...ErrorReporter.getAttributes(error), ...tags };
+  const safe: ReportTags = { failure: name };
+  for (const [key, value] of Object.entries(values)) {
+    if (reportTags.has(key) && typeof value === "string" && /^[a-z0-9_:.-]{1,47}$/i.test(value))
+      safe[key] = value;
+  }
+  if (isProviderWarning(name)) level = "warning";
+  else if (ErrorReporter.severity in error) level = severity[ErrorReporter.getSeverity(error)];
+  return { tags: safe, fingerprint: [name], level };
+}
 
 export function reportLog(level: LogLevel, scope: string, message: string, data?: unknown): void {
   if (level === "debug") return;
+  const candidate =
+    data && !(data instanceof Error) && typeof data === "object" && "error" in data
+      ? data.error
+      : data;
+  const error = candidate instanceof Error ? candidate : undefined;
+  const failure = namedFailure(error);
+  if (failure) {
+    if (!shouldReport(failure.name, failure.error)) return;
+    captureMessage(
+      failure.name,
+      namedReport(failure, { ...tagsIn(data), scope }, level === "warn" ? "warning" : level),
+    );
+    return;
+  }
   const text = scrubText(message);
   if (level !== "error") {
     addBreadcrumb({ category: scope, message: text, level: level === "warn" ? "warning" : "info" });
     return;
   }
-  const key = `${scope}\n${text}`;
-  const now = Date.now();
-  if (now - (reported.get(key) ?? -Infinity) < REPEAT_MS) return;
-  if (reported.size > 500) reported.clear();
-  reported.set(key, now);
-
+  if (!shouldReport(`${scope}\n${text}`, error)) return;
   const tags = { ...tagsIn(data), scope };
-  const error = errorIn(data);
   if (error) {
     captureException(error, { tags, contexts: { log: { message: text } } });
   } else {
@@ -262,38 +351,4 @@ function tagsIn(data: unknown): ReportTags {
   return Object.fromEntries(
     Object.entries(tags).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
   );
-}
-
-function errorIn(data: unknown): Error | null {
-  const candidate =
-    data && typeof data === "object" && "error" in data ? (data as { error: unknown }).error : data;
-  if (candidate instanceof Error) return candidate;
-  if (isSerializedError(candidate)) return deserializeError(candidate);
-  return null;
-}
-
-export type SerializedError = { name: string; message: string; stack?: string };
-
-export function serializeError(error: unknown): SerializedError | undefined {
-  if (error instanceof Error) {
-    return { name: error.name, message: error.message, stack: error.stack };
-  }
-  return undefined;
-}
-
-function isSerializedError(value: unknown): value is SerializedError {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    typeof (value as SerializedError).name === "string" &&
-    typeof (value as SerializedError).message === "string" &&
-    typeof (value as SerializedError).stack === "string"
-  );
-}
-
-function deserializeError(value: SerializedError): Error {
-  const error = new Error(value.message);
-  error.name = value.name;
-  error.stack = value.stack;
-  return error;
 }

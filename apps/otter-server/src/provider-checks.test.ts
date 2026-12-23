@@ -7,10 +7,6 @@ import { NotificationFailure, type Connection } from "./notification-connections
 import { gmailCheck, outlookCheck } from "./notification-providers.ts";
 
 vi.mock("cloudflare:sockets", () => ({ connect: vi.fn() }));
-vi.mock("@sentry/cloudflare", () => ({
-  startSpan: (_: unknown, run: () => unknown) => run(),
-  captureException: vi.fn(),
-}));
 vi.mock("./outlook.ts", () => ({
   notificationUrl: () => "https://relay.test/push/outlook",
   clientState: () => Effect.succeed("state"),

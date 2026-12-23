@@ -61,7 +61,7 @@ export const outlookCheck = Effect.fnUntraced(function* (
       : { provider: "outlook", since: new Date().toISOString(), seen: [] };
   const isLapsing = (cursor.watchedUntil ?? 0) < Date.now() + 86_400_000;
   if (isLapsing || cursor.subscriptionChanges !== OUTLOOK_CHANGES)
-    yield* renewWatch(row, cursor, () => subscribe(graph, env, row, cursor));
+    yield* renewWatch(row, cursor, subscribe(graph, env, row, cursor));
   if (!previous?.since) return { cursor, messages: [] };
 
   const folders = yield* alertFolders(root, token);

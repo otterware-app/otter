@@ -5,6 +5,7 @@ import { validator } from "hono/validator";
 import * as G from "effect/SchemaGetter";
 import { emailAddress, recordKey } from "@otter/contracts/formats";
 import * as Effect from "effect/Effect";
+import { runRelay } from "./error-reports.ts";
 import * as Data from "effect/Data";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
@@ -29,7 +30,7 @@ export function respond<A>(
   c: { var: Pick<App["Variables"], "sql"> },
   work: Effect.Effect<A, Error | Refused, D1Client>,
 ) {
-  return Effect.runPromise(
+  return runRelay(
     work.pipe(
       Effect.provideService(D1Client, c.var.sql),
       Effect.mapError(databaseCause),

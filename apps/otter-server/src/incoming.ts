@@ -1,8 +1,6 @@
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/shared/effects";
-import * as Sentry from "@sentry/cloudflare";
 import type { MailProviderKind } from "@otter/contracts/mail";
-import { NotificationFailure, type Connection } from "./notification-connections.ts";
+import type { Connection, NotificationFailure } from "./notification-connections.ts";
 import { log } from "./log.ts";
 
 export type IncomingMessage = {
@@ -59,16 +57,13 @@ export const cleared = Effect.fnUntraced(function* (
 export const renewWatch = Effect.fnUntraced(function* (
   row: Connection,
   cursor: MailCursor,
-  renew: () => Effect.Effect<void, Error>,
+  renew: Effect.Effect<void, Error | NotificationFailure>,
 ) {
   const fields = { provider: row.provider, userId: row.user_id, email: row.email };
-  const watch: Effect.Effect<void, Error | NotificationFailure> = attempt((signal) =>
-    Sentry.startSpan(
-      { name: "watch.renew", op: "watch.renew", attributes: { provider: row.provider } },
-      () => Effect.runPromise(renew(), { signal }),
-    ),
-  );
-  yield* watch.pipe(
+  yield* renew.pipe(
+    Effect.withSpan("watch.renew", {
+      attributes: { "sentry.op": "watch.renew", provider: row.provider },
+    }),
     Effect.catchTag(
       "NotificationFailure",
       (error) => failed(error, error),
@@ -81,13 +76,6 @@ export const renewWatch = Effect.fnUntraced(function* (
       { ...fields, reason: failure?.reason ?? "unexpected", detail: failure?.detail },
       "warn",
     );
-    // Revoked or missing consent is the user's to fix; the app asks them to reauthorize.
-    if (!failure?.reauthorize)
-      Sentry.captureException(error, {
-        tags: { provider: row.provider, reason: failure?.reason ?? "unexpected" },
-        extra: { detail: failure?.detail },
-        user: { id: row.user_id, email: row.email },
-      });
     return Effect.fail(error);
   }
   log("watch.renewed", { ...fields, until: cursor.watchedUntil });

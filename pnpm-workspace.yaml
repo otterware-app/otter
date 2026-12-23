@@ -48,12 +48,17 @@ catalog:
 patchedDependencies:
   "@better-auth/oauth-provider@1.7.31": patches/@better-auth__oauth-provider@1.7.31.patch
   "@expo/dom-webview@58.0.2": patches/@expo__dom-webview@58.0.2.patch
+  "@sentry/effect@11.29.0": patches/@sentry__effect@11.29.0.patch
   "@shopify/flash-list@2.3.3": patches/@shopify__flash-list@2.3.3.patch
   expo-dev-launcher@58.1.1: patches/expo-dev-launcher@58.1.1.patch
   expo-symbols@58.0.5: patches/expo-symbols@58.0.5.patch
   postal-mime@4.2.2: patches/postal-mime@4.2.2.patch
 
 overrides:
+  "@sentry/electron>@sentry/browser": 11.29.0
+  "@sentry/electron>@sentry/core": 11.29.0
+  "@sentry/electron>@sentry/node": 11.29.0
+  "@sentry/electron>@sentry/server-utils": 11.29.0
   # One copy of the native module: an optional peer of Expo's, which pnpm would otherwise resolve
   # to its newest version where an app's pinned one isn't in reach.
   react-native-worklets: "catalog:"

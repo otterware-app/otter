@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import { deliverToAll } from "./delivery.ts";
 import { Hono, type MiddlewareHandler } from "hono";
 
-import * as Sentry from "@sentry/cloudflare";
+import { runRelay } from "./error-reports.ts";
 import { bearerAuth } from "hono/bearer-auth";
 import * as S from "effect/Schema";
 import { type RelayEvent } from "@otter/contracts/relay";
@@ -31,25 +31,20 @@ const fanOut = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, Error> {
   const fields = { provider, kind: event.type, email: event.email };
   log("push.received", { ...fields, userIds: users });
-  yield* attempt((signal) =>
-    Sentry.startSpan(
-      { name: "push.fanout", op: "push.fanout", attributes: { provider, kind: event.type } },
-      () =>
-        Effect.runPromise(
-          deliverToAll(
-            users,
-            Effect.fnUntraced(function* (userId) {
-              const devices = yield* retryingReset(
-                () => hub(env, userId),
-                (target) => target.publish(event),
-              );
-              log("push.fanout", { ...fields, userId, devices });
-              if (then) yield* then(userId);
-            }),
-          ),
-          { signal },
-        ),
-    ),
+  yield* deliverToAll(
+    users,
+    Effect.fnUntraced(function* (userId) {
+      const devices = yield* retryingReset(
+        () => hub(env, userId),
+        (target) => target.publish(event),
+      );
+      log("push.fanout", { ...fields, userId, devices });
+      if (then) yield* then(userId);
+    }),
+  ).pipe(
+    Effect.withSpan("push.fanout", {
+      attributes: { "sentry.op": "push.fanout", provider, kind: event.type },
+    }),
   );
 });
 
@@ -134,7 +129,7 @@ pushRoutes.post(
   "/push/gmail",
   bearerAuth({
     verifyToken: (token, c) =>
-      Effect.runPromise(
+      runRelay(
         Effect.gen(function* () {
           const env = c.env as Env;
           const claims = yield* verifyGoogleJwt(token, env.PUSH_AUDIENCE, googleKeys(env)).pipe(

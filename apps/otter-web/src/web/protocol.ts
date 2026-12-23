@@ -1,5 +1,5 @@
 import type { Input, Output } from "@otter/contracts/rpc/transport";
-import type { LogLevel, ReportTags, SerializedError } from "@otter/shared/error-reports";
+import type { Event } from "@sentry/core";
 import type { OutlookSignInResult } from "@otter/contracts/relay";
 import type { ResourceKind, SharedMailAccess } from "@otter/contracts";
 import type {
@@ -69,11 +69,4 @@ export type FromWorker =
       params: PageRequests[keyof PageRequests]["params"];
     }
   | ({ type: "effect"; origin?: number } & PageEffect)
-  | {
-      type: "report";
-      level: LogLevel;
-      scope: string;
-      message: string;
-      error?: SerializedError;
-      tags?: ReportTags;
-    };
+  | { type: "report"; event: Event };

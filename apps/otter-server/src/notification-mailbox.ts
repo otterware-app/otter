@@ -3,6 +3,7 @@ import { attempt } from "@otter/shared/effects";
 import { DurableObject } from "cloudflare:workers";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import { runRelay } from "./error-reports.ts";
 import { databaseCause } from "./database.ts";
 import type { Env } from "./env.ts";
 import { checkMailbox, scheduleEarlier } from "./mailbox-job.ts";
@@ -11,13 +12,11 @@ export class NotificationMailbox extends DurableObject<Env> {
   private running?: { stop: Deferred.Deferred<void>; done: Deferred.Deferred<void, Error> };
 
   start(userId: string, email: string) {
-    return Effect.runPromise(
-      this.reset({ userId, email }).pipe(Effect.andThen(() => this.check(false))),
-    );
+    return runRelay(this.reset({ userId, email }).pipe(Effect.andThen(() => this.check(false))));
   }
   changed() {
     const storage = this.ctx.storage;
-    return Effect.runPromise(
+    return runRelay(
       Effect.gen(function* () {
         if (yield* attempt(() => storage.get<number>("failures"))) return;
         yield* scheduleEarlier(storage, 2000);
@@ -25,10 +24,10 @@ export class NotificationMailbox extends DurableObject<Env> {
     );
   }
   stop() {
-    return Effect.runPromise(this.reset());
+    return runRelay(this.reset());
   }
   override alarm() {
-    return Effect.runPromise(this.check(true));
+    return runRelay(this.check(true));
   }
   // A new grant starts at the current cursor. Never announce arrivals from a disconnected grant.
   private reset(identity?: { userId: string; email: string }) {

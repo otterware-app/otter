@@ -1,3 +1,4 @@
+import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import { OperationFailed, ProviderTimedOut, isProviderFailure } from "@otter/contracts/failures";
 import * as S from "effect/Schema";
@@ -15,6 +16,11 @@ import { unlessAborted } from "../pool.ts";
 import { Device } from "../services.ts";
 import { connectionFailure, providerRefusal, retryAt } from "../connections/provider-failure.ts";
 
+export const RelayTraceHeaders = Context.Reference<() => Record<string, string> | undefined>(
+  "otter/RelayTraceHeaders",
+  { defaultValue: () => () => undefined },
+);
+
 const refusal = HttpClientResponse.schemaBodyJson(S.Struct({ error: S.optional(S.String) }));
 const readBody = HttpClientResponse.schemaBodyJson(S.Json);
 
@@ -22,13 +28,21 @@ export const relayClient = Effect.fnUntraced(function* (
   relayUrl: string,
   relaySession: "cookie" | "bearer",
 ) {
+  const traceHeaders = yield* RelayTraceHeaders;
   return (yield* httpClient).pipe(
     HttpClient.mapRequest(HttpClientRequest.prependUrl(relayUrl)),
+    HttpClient.mapRequest((request) => {
+      if (!/^https:\/\/relay(?:\.mail)?\.otterware\.app\//.test(request.url)) return request;
+      const headers = traceHeaders();
+      return headers ? HttpClientRequest.setHeaders(request, headers) : request;
+    }),
     HttpClient.transformResponse(
       Effect.provideService(FetchHttpClient.RequestInit, {
+        redirect: "error",
         credentials: relaySession === "cookie" ? "include" : "omit",
       }),
     ),
+    HttpClient.transformResponse(Effect.withSpan("relay.request")),
     HttpClient.withScope,
   );
 });

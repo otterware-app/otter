@@ -25,12 +25,18 @@ export function operationFailure(error: Error): BackendFailure {
 
 export function reportFailure(channel: string, params: unknown, error: unknown) {
   const failure = error instanceof Error ? operationFailure(error) : undefined;
+  if (failure?._tag === "OperationFailed" && Predicate.isTagged(failure.cause, "UserError"))
+    return logger.failure("handlers", `${channel} failed`, failure.cause, reportTags(params));
+  if (Predicate.isTagged(failure?.cause, "SyncCancelled")) return;
   if (
     failure?._tag === "AccountChanged" ||
     failure?._tag === "SignInTimedOutError" ||
     failure?._tag === "ProviderSignedOut"
   )
-    logger.info("handlers", `${channel}: ${failure.message}`);
+    logger.info("handlers", `${channel}: ${failure._tag}`, {
+      error: failure,
+      tags: reportTags(params),
+    });
   else if (failure?._tag !== "SignInCancelledError" && !Predicate.isTagged(error, "SyncCancelled"))
     logger.failure("handlers", `${channel} failed`, error, reportTags(params));
 }

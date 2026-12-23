@@ -39,7 +39,11 @@ export function serve<R extends Rpc.Any>(group: RpcGroup.RpcGroup<R>) {
           }),
       });
     });
-    yield* RpcServer.make(group, { disableFatalDefects: true }).pipe(
+    yield* RpcServer.make(group, {
+      disableFatalDefects: true,
+      spanPrefix: "ipc.handler",
+      spanAttributes: { "sentry.op": "ipc.handler" },
+    }).pipe(
       Effect.provideService(RpcServer.Protocol, protocol),
       Effect.forkScoped({ startImmediately: true }),
     );
@@ -74,12 +78,12 @@ function makeServer<R extends Rpc.AnyWithProps>(
       const handler = (payload: unknown, { requestId }: { requestId: string | number }) => {
         const action = registry.request(tag, payload, Number(requestId)).pipe(
           Effect.provideService(BackendScope, scope),
+          Effect.mapError(operationFailure),
           Effect.tapCause((cause) =>
             Effect.sync(() => {
               if (!Cause.hasInterruptsOnly(cause)) reportFailure(tag, payload, Cause.squash(cause));
             }),
           ),
-          Effect.mapError(operationFailure),
         );
         if (!streaming) return action;
         const check = registry.streamGuard(tag);

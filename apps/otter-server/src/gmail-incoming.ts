@@ -81,7 +81,7 @@ export const gmailCheck = Effect.fnUntraced(function* (
     previous?.provider === "gmail" ? { ...previous } : { provider: "gmail" };
   cursor.historyId ||= yield* currentHistoryId(gmail);
   if ((cursor.watchedUntil ?? 0) < Date.now() + 86_400_000)
-    yield* renewWatch(row, cursor, () => watch(gmail, env, cursor));
+    yield* renewWatch(row, cursor, watch(gmail, env, cursor));
   if (!previous?.historyId) return { cursor, messages: [] };
 
   const history = yield* addedUnlessHistoryExpired(gmail, cursor.historyId);
