@@ -57,7 +57,7 @@ type TokenResponse = typeof tokenResponse.Type;
 const tokenRequest = Effect.fnUntraced(function* (
   params: Record<string, string>,
   assertActive?: () => void,
-): Effect.fn.Return<TokenResponse, Error | SignInExpired | GoogleUnavailable> {
+) {
   const { clientId, clientSecret } = yield* attempt(getCredentials);
   const request = Effect.gen(function* () {
     if (assertActive) yield* evaluate(assertActive);
@@ -262,10 +262,7 @@ const store = oauthFile<StoredTokens>("gmail", {
   ),
   refresh: (stored, assertActive) =>
     Effect.runPromise(
-      Effect.gen(function* (): Effect.fn.Return<
-        { tokens: StoredTokens; idToken?: string },
-        Error | SignInExpired
-      > {
+      Effect.gen(function* () {
         const response = yield* tokenRequest(
           { grant_type: "refresh_token", refresh_token: stored.refreshToken ?? "" },
           assertActive,

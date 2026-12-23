@@ -1,3 +1,4 @@
+import { isSignedOut } from "@otter/contracts/failures";
 import { readableItems } from "@otter/shared/schema";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
@@ -21,7 +22,7 @@ import { getKv, setKv } from "./state.ts";
 import { undisturbed } from "../sql-client.ts";
 import { entries, entry, mutate } from "../identity/account-sync.ts";
 import { getImapPassword, setAsideImapPassword } from "./imap-passwords.ts";
-import { getOtterUser, relayRequest, RelayError } from "../identity/otter-account.ts";
+import { getOtterUser, relayRequest } from "../identity/otter-account.ts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
 const key = (email: string) => email.toLowerCase();
@@ -225,8 +226,7 @@ export const linkMailboxes = Effect.fn("Identity.linkMailboxes")(function* () {
     if (linked.has(email) || !isSignedIn(account) || (yield* recordOf(email)) === null) continue;
     const result = yield* Effect.result(link(account));
     if (result._tag === "Success") linked.add(email);
-    else if (result.failure instanceof RelayError && result.failure.status === 401)
-      return yield* Effect.fail(result.failure);
+    else if (isSignedOut(result.failure)) return yield* Effect.fail(result.failure);
     else logger.failure("linked-accounts", "Couldn't link mailbox", result.failure);
   }
   for (const email of linked) {

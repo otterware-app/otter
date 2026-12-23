@@ -74,7 +74,12 @@ describe("connection ownership", () => {
         { granted: true, enabled: true },
       ],
     });
-    expect(microsoft).toHaveBeenCalledWith(work.email, undefined, undefined, undefined);
+    expect(microsoft).toHaveBeenCalledExactlyOnceWith(
+      work.email,
+      undefined,
+      expect.any(Number),
+      undefined,
+    );
     await vi.waitFor(() =>
       expect(network.some((path) => path.endsWith("/calendarView/delta"))).toBe(true),
     );
@@ -83,7 +88,11 @@ describe("connection ownership", () => {
       id: personal.id,
       resources: [{ granted: false }, { granted: false }],
     });
-    expect(google).toHaveBeenCalledWith(personal.email, ["calendar"], undefined);
+    expect(google).toHaveBeenCalledExactlyOnceWith(
+      personal.email,
+      ["calendar"],
+      expect.any(Number),
+    );
     expect(Effect.runSync(calendars.getEvent(personal.id, "primary", "event"))).toBeNull();
     await expect(backend.invoke("connections:check", outlook)).resolves.toMatchObject({
       id: work.id,

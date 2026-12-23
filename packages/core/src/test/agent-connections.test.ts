@@ -13,7 +13,7 @@ import { agentOf } from "@otter/extension-agents/core/providers";
 import { getAgentEntry } from "@otter/extension-agents/core/settings";
 import { mutate, syncAccountData } from "@otter/runtime/identity/account-sync";
 import { SESSION_SECRET, signInWithSession } from "@otter/runtime/identity/otter-account";
-import { startCore } from "../core.ts";
+import { startCore } from "../testing.ts";
 import type { Platform } from "@otter/runtime/platform";
 import { gate, answering } from "@otter/runtime/testing";
 

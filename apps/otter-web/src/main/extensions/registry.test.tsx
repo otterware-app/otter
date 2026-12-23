@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 // @vitest-environment jsdom
 import { useState } from "react";
 import { act, cleanup, renderHook, render, screen, fireEvent } from "@testing-library/react";
@@ -117,7 +118,7 @@ function useSnapshot() {
 beforeEach(() => {
   vi.stubGlobal("desktopBridge", {
     platform: "web",
-    invoke: async () => undefined,
+    rpc: testPort(async () => undefined),
     on: () => () => {},
   });
   const storage = new Map<string, string>();

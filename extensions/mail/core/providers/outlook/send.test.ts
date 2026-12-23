@@ -7,7 +7,7 @@ import { UserError } from "@otter/runtime/logger";
 import { gate } from "@otter/runtime/testing";
 import { closeMailbox } from "@otter/runtime/connections/session";
 import { SendUncertain } from "../provider.ts";
-import { GraphError } from "@otter/runtime/connections/graph";
+import { graphFailure } from "@otter/runtime/connections/graph";
 import { cancelScheduledSend, scheduleSend, send } from "./send.ts";
 
 const graph = vi.hoisted(() => vi.fn());
@@ -100,7 +100,7 @@ describe("Outlook scheduled sends", () => {
   });
 
   it("counts a message deleted elsewhere as cancelled", async () => {
-    graph.mockRejectedValueOnce(new GraphError(404, "ErrorItemNotFound", ""));
+    graph.mockRejectedValueOnce(graphFailure(404, "ErrorItemNotFound", ""));
     expect(await Effect.runPromise(cancelScheduledSend(ME, "m1"))).toBe("cancelled");
   });
 

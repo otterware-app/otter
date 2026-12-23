@@ -2,8 +2,10 @@ import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
+import * as G from "effect/SchemaGetter";
 import * as FiberSet from "effect/FiberSet";
 import { subscribe } from "@otter/runtime/background";
+import { chatMetadata } from "@otter/contracts/rpc/agents";
 import type { ChatDevice as Device } from "@otter/contracts/agent-operations";
 import { chatKey, turnKey, type AgentMutation, type ChatRecord } from "@otter/contracts/agent-sync";
 import {
@@ -34,15 +36,34 @@ import { getOtterUser } from "@otter/runtime/identity/otter-account";
 
 export { CHATS_CHANGED } from "@otter/runtime/identity/account-sync";
 
-/**
- * What the account keeps may come from a newer Otter on another device: checked only for what
- * tells it is a chat or a turn, and kept whole, so nothing this version doesn't know is lost.
- */
 const role = S.Literals(["user", "assistant"]);
 const isTurn = S.is(S.Struct({ id: S.String, role, text: S.String }));
-const isChat = S.is(S.Struct({ id: S.String, title: S.String, provider: S.String }));
 export const storedTurn = S.declare((value): value is ChatTurn => isTurn(value));
-export const storedChat = S.declare((value): value is ChatRecord => isChat(value));
+const chatRow = S.StructWithRest(
+  S.Struct({
+    id: S.String,
+    title: S.String,
+    provider: S.String,
+    createdAt: S.optional(S.Finite),
+    updatedAt: S.optional(S.Finite),
+  }),
+  [S.Record(recordKey, S.Unknown)],
+);
+export const storedChat = chatRow.pipe(
+  S.decodeTo(S.StructWithRest(chatMetadata, [S.Record(recordKey, S.Unknown)]), {
+    decode: G.transform(({ createdAt = 0, updatedAt = createdAt, ...chat }) => ({
+      sessionId: null,
+      sessionOwned: false,
+      lastResponseId: null,
+      device: null,
+      tabs: [],
+      createdAt,
+      updatedAt,
+      ...chat,
+    })),
+    encode: G.passthroughSupertype(),
+  }),
+);
 const turnRecord = S.StructWithRest(S.Struct({ turn: storedTurn }), [
   S.Record(recordKey, S.Unknown),
 ]);

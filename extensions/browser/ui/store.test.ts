@@ -408,7 +408,7 @@ describe("pinned browser tabs", () => {
 describe("browser page lifetimes", () => {
   it("honors handback even when tab storage is full", async () => {
     const invoke = vi.fn(async () => {});
-    vi.stubGlobal("desktopBridge", { invoke });
+    vi.stubGlobal("desktopBridge", { shell: invoke });
     const { ensureChatPage, chatPageId, updateTab, giveBack } = await import("./store");
     const id = chatPageId("one", "page");
     ensureChatPage("one", "page", "https://example.test/", "Example");
@@ -428,7 +428,7 @@ describe("browser page lifetimes", () => {
       .fn()
       .mockRejectedValueOnce(new Error("host unavailable"))
       .mockResolvedValue(undefined);
-    vi.stubGlobal("desktopBridge", { invoke });
+    vi.stubGlobal("desktopBridge", { shell: invoke });
     const { ensureChatPage, chatPageId, updateTab } = await import("./store");
     const id = chatPageId("one", "page");
     ensureChatPage("one", "page", "https://example.test/", "Example");

@@ -2,6 +2,7 @@ import { answering } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { NoCalendarAccess } from "../providers/provider.ts";
+import { Superseded } from "../session.ts";
 import { toBase64, utf8Encode } from "@otter/shared/bytes";
 import { operations } from "./operations.ts";
 
@@ -32,7 +33,13 @@ vi.mock("@otter/runtime/connections/resources", () => ({
 
 const source = { accountId: "guest@example.test", messageId: "current" };
 const destination = { accountId: "work@example.test", calendarId: "team" };
-const calendar = { find: vi.fn(), added: vi.fn(), respond: vi.fn(), add: vi.fn() };
+type Calendar = ReturnType<typeof kit.invitations>;
+const calendar = {
+  find: vi.fn<Calendar["find"]>(),
+  added: vi.fn<Calendar["added"]>(),
+  respond: vi.fn<Calendar["respond"]>(),
+  add: vi.fn<Calendar["add"]>(),
+};
 let mailbox = 0;
 let targetMailbox = 0;
 
@@ -89,14 +96,10 @@ beforeEach(() => {
     const initialTarget = targetMailbox;
     return {
       ...calendar,
-      added: (uid: string) => Effect.sync(() => calendar.added(uid)),
-      find: answering(calendar.find),
-      respond: answering(calendar.respond),
-      add: answering(calendar.add),
       available: true,
       assertActive() {
         if (initial !== mailbox || (target && initialTarget !== targetMailbox))
-          throw new Error("session ended");
+          throw new Superseded();
       },
     };
   });
@@ -104,10 +107,10 @@ beforeEach(() => {
   kit.cachedThread.mockReturnValue([]);
   kit.hasCachedAttachment.mockResolvedValue(true);
   kit.getAttachmentData.mockResolvedValue(attachment());
-  calendar.find.mockResolvedValue(undefined);
-  calendar.add.mockResolvedValue(undefined);
-  calendar.respond.mockResolvedValue(undefined);
-  calendar.added.mockReturnValue(null);
+  calendar.find.mockReturnValue(Effect.succeed(undefined));
+  calendar.add.mockReturnValue(Effect.succeed(undefined));
+  calendar.respond.mockReturnValue(Effect.succeed(undefined));
+  calendar.added.mockReturnValue(Effect.succeed(null));
 });
 
 describe("calendar invitation operations", () => {
@@ -158,7 +161,7 @@ describe("calendar invitation operations", () => {
   });
 
   it("keeps local attendee status without calendar access and skips lookups for replies", async () => {
-    calendar.find.mockRejectedValueOnce(new NoCalendarAccess());
+    calendar.find.mockReturnValueOnce(Effect.fail(new NoCalendarAccess({ message: "" })));
     expect(await get()).toMatchObject({
       response: "tentative",
       calendarAccess: false,
@@ -172,7 +175,9 @@ describe("calendar invitation operations", () => {
   });
 
   it("answers the captured event and refreshes its calendar state without rereading the file", async () => {
-    calendar.find.mockResolvedValue({ response: "accepted", htmlLink: "meeting" });
+    calendar.find.mockReturnValue(
+      Effect.succeed({ response: "accepted" as const, htmlLink: "meeting" }),
+    );
     expect(await respond()).toMatchObject({
       response: "accepted",
       htmlLink: "meeting",
@@ -185,7 +190,9 @@ describe("calendar invitation operations", () => {
   });
 
   it("adds the parsed event to the specified calendar and uses its saved link", async () => {
-    calendar.added.mockReturnValue({ ...destination, eventId: "key", htmlLink: "saved" });
+    calendar.added.mockReturnValue(
+      Effect.succeed({ ...destination, eventId: "key", htmlLink: "saved" }),
+    );
     expect(await add()).toMatchObject({ added: true, htmlLink: "saved" });
     expect(kit.invitations).toHaveBeenCalledWith(source.accountId, destination);
     expect(kit.invitations).toHaveBeenCalledTimes(1);
@@ -212,7 +219,7 @@ describe("mailbox replacement during an invitation operation", () => {
         else targetMailbox++;
         return message();
       });
-      await expect(add()).rejects.toThrow("session ended");
+      await expect(add()).rejects.toMatchObject({ _tag: "Superseded" });
       expect(kit.getAttachmentData).not.toHaveBeenCalled();
       expect(calendar.add).not.toHaveBeenCalled();
     },
@@ -223,7 +230,7 @@ describe("mailbox replacement during an invitation operation", () => {
       mailbox++;
       return true;
     });
-    await expect(read(true)).rejects.toThrow("session ended");
+    await expect(read(true)).rejects.toMatchObject({ _tag: "Superseded" });
     expect(kit.getAttachmentData).not.toHaveBeenCalled();
   });
 
@@ -247,7 +254,7 @@ describe("mailbox replacement during an invitation operation", () => {
     kit.getAttachmentData.mockResolvedValue(attachment("new"));
     expect(await get()).toMatchObject({ uid: "new" });
     resume();
-    await expect(first).rejects.toThrow("session ended");
+    await expect(first).rejects.toMatchObject({ _tag: "Superseded" });
     expect(calendar.respond).not.toHaveBeenCalled();
     expect(await read()).toMatchObject({ uid: "new" });
   });
@@ -258,25 +265,26 @@ describe("mailbox replacement during an invitation operation", () => {
       mailbox++;
       throw new Error("missing part");
     });
-    await expect(get()).rejects.toThrow("session ended");
+    await expect(get()).rejects.toMatchObject({ _tag: "Superseded" });
     expect(kit.cachedMessage).toHaveBeenCalledTimes(2);
     expect(calendar.added).not.toHaveBeenCalled();
     expect(calendar.find).not.toHaveBeenCalled();
   });
 
   it("never treats a stale lookup as an optional calendar-access failure", async () => {
-    calendar.find.mockImplementationOnce(async () => {
+    calendar.find.mockImplementationOnce(() => {
       mailbox++;
-      throw new NoCalendarAccess();
+      return Effect.fail(new NoCalendarAccess({ message: "" }));
     });
-    await expect(get()).rejects.toThrow("session ended");
+    await expect(get()).rejects.toMatchObject({ _tag: "Superseded" });
   });
 
   it("does not refresh through a new handle after an in-flight write", async () => {
-    calendar.add.mockImplementationOnce(async () => {
+    calendar.add.mockImplementationOnce(() => {
       targetMailbox++;
+      return Effect.succeed(undefined);
     });
-    await expect(add()).rejects.toThrow("session ended");
+    await expect(add()).rejects.toMatchObject({ _tag: "Superseded" });
     expect(kit.invitations).toHaveBeenCalledTimes(1);
     expect(calendar.find).not.toHaveBeenCalled();
   });

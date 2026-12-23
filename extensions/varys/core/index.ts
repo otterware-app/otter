@@ -3,7 +3,6 @@ import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import {
-  attempt,
   background,
   evaluate,
   extensionAgent,
@@ -22,7 +21,7 @@ import {
 import type { VarysCalls } from "../shared/operations.ts";
 import { pair } from "@generalpursuit/varys";
 import { manifest } from "../manifest.ts";
-import { TOKEN } from "./client.ts";
+import { answered, TOKEN } from "./client.ts";
 import { registerRelay, removeRelay, revokeGrant } from "./relay.ts";
 import { varysAgent } from "./varys.ts";
 
@@ -110,11 +109,9 @@ const operations = {
       const code = yield* evaluate(() => credentials(params));
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
-          const paired = yield* run(() =>
-            attempt(() => pair({ ...code, name: appName(), installation })),
+          const { address, agentId, token } = yield* run(() =>
+            answered(() => pair({ ...code, name: appName(), installation }), code.code),
           );
-          if (paired.isErr()) return yield* Effect.fail(new Error(paired.error.message));
-          const { address, agentId, token } = paired.value;
           yield* connection.save(
             { address, agentId, installation, relayChannel: "" },
             { [TOKEN]: token },

@@ -71,16 +71,27 @@ export const streamResponsesTurn = Effect.fnUntraced(function* (turn: ResponsesT
         return event.type !== "response.completed";
       }),
     ),
-    Effect.catchTag("StreamRefused", ({ status }) =>
+    Effect.catchTag("ProviderSignedOut", () =>
       Effect.sync(() => {
-        failure = status === 401 ? "unauthorized" : `http_${status}`;
+        failure = "unauthorized";
       }),
     ),
-    Effect.catchTag("Silent", () =>
-      Effect.sync(() => {
-        failure = "timeout";
-        logger.info("agent", "hermes turn failed", { requestId, message: failure });
-      }),
+    Effect.catchTag(
+      [
+        "ProviderRefused",
+        "ProviderNotFound",
+        "ProviderTimedOut",
+        "ProviderOffline",
+        "ProviderRateLimited",
+      ],
+      (error) =>
+        Effect.sync(() => {
+          if (error.status !== undefined) failure = `http_${error.status}`;
+          else if (error._tag === "ProviderTimedOut") {
+            failure = "timeout";
+            logger.info("agent", "hermes turn failed", { requestId, message: failure });
+          } else failure = "unreachable";
+        }),
     ),
   );
   if (failure) emit({ requestId, type: "error", message: failure });

@@ -1,39 +1,26 @@
 import * as S from "effect/Schema";
-
-const details = { message: S.String, status: S.optional(S.Int), code: S.optional(S.String) };
-
-export class ProviderSignedOut extends S.TaggedError<ProviderSignedOut>()(
-  "ProviderSignedOut",
-  details,
-) {}
-export class ProviderOffline extends S.TaggedError<ProviderOffline>()("ProviderOffline", details) {}
-export class ProviderTimedOut extends S.TaggedError<ProviderTimedOut>()(
-  "ProviderTimedOut",
-  details,
-) {}
-export class ProviderRateLimited extends S.TaggedError<ProviderRateLimited>()(
-  "ProviderRateLimited",
-  {
-    ...details,
-    /** Unix milliseconds. Null when the provider gave no deadline. */
-    retryAt: S.NullOr(S.Finite),
-  },
-) {}
-export class ProviderRefused extends S.TaggedError<ProviderRefused>()("ProviderRefused", details) {}
-export class ProviderNotFound extends S.TaggedError<ProviderNotFound>()(
-  "ProviderNotFound",
-  details,
-) {}
-
-export const ProviderFailure = S.Union([
-  ProviderSignedOut,
+import {
+  isProviderFailure,
+  withCause,
+  OperationFailed,
+  RequestFailure,
   ProviderOffline,
   ProviderTimedOut,
+  ProviderSignedOut,
   ProviderRateLimited,
-  ProviderRefused,
   ProviderNotFound,
-]);
-export type ProviderFailure = typeof ProviderFailure.Type;
+  ProviderRefused,
+  type ProviderFailure,
+} from "@otter/contracts/failures";
+export {
+  ProviderOffline,
+  ProviderTimedOut,
+  ProviderSignedOut,
+  ProviderRateLimited,
+  ProviderNotFound,
+  ProviderRefused,
+  ProviderFailure,
+} from "@otter/contracts/failures";
 
 export function retryAt(header: string | null): number | null {
   if (!header?.trim()) return null;
@@ -42,8 +29,11 @@ export function retryAt(header: string | null): number | null {
   return Number.isFinite(time) ? time : null;
 }
 
-export function connectionFailure(error: Error): ProviderTimedOut | ProviderOffline {
-  const details = { message: error.message };
+export function connectionFailure(
+  error: Error,
+  message = error.message,
+): ProviderTimedOut | ProviderOffline {
+  const details = { message };
   return error.name === "TimeoutError" ||
     error.name === "AbortError" ||
     /ETIMEDOUT/.test(error.message)
@@ -64,4 +54,37 @@ export function providerRefusal(
   if (status === 408 || status === 504) return new ProviderTimedOut(fields);
   if (status === 502) return new ProviderOffline(fields);
   return new ProviderRefused(fields);
+}
+
+export function providerFailure(error: Error): ProviderFailure | OperationFailed {
+  if (isProviderFailure(error) || S.is(OperationFailed)(error)) return error;
+  if (
+    error.name === "TimeoutError" ||
+    error.name === "AbortError" ||
+    /fetch failed|request has been canceled|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|network/i.test(
+      `${error.message} ${String(error.cause ?? "")}`,
+    )
+  )
+    return connectionFailure(error);
+  return withCause(new OperationFailed({ message: error.message }), error);
+}
+export function requestFailure(error: Error): RequestFailure {
+  return S.is(RequestFailure)(error) ? error : providerFailure(error);
+}
+
+export function syncReason(error: unknown) {
+  if (!isProviderFailure(error)) return null;
+  switch (error._tag) {
+    case "ProviderSignedOut":
+      return "auth";
+    case "ProviderRateLimited":
+      return "rateLimit";
+    case "ProviderOffline":
+    case "ProviderTimedOut":
+      return "network";
+    case "ProviderNotFound":
+      return "notFound";
+    case "ProviderRefused":
+      return null;
+  }
 }

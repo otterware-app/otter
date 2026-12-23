@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   clearedSession,
@@ -88,7 +89,7 @@ describe("a tapped push", () => {
 
   const bridge = (invoke: (...args: unknown[]) => Promise<unknown>) => {
     const spy = vi.fn(invoke);
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke: spy };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(spy) };
     return spy;
   };
 
@@ -233,7 +234,10 @@ describe("a tapped push", () => {
     bridge(async () => {
       throw error;
     });
-    expect(await pushedChat(pointer)).toEqual({ failure: "failed", error });
+    expect(await pushedChat(pointer)).toMatchObject({
+      failure: "failed",
+      error: { _tag: "OperationFailed", message: error.message },
+    });
 
     delete (globalThis as { desktopBridge?: unknown }).desktopBridge;
     expect(await pushedChat(pointer)).toMatchObject({ failure: "failed" });

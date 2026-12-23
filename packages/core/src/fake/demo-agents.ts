@@ -1,6 +1,7 @@
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
+import { connect } from "@otter/contracts/rpc/transport";
+import { OpenClaw, Hermes } from "@otter/contracts/rpc/agents";
 import { demoAgents } from "@otter/contracts/demo";
 
 import type { Core } from "../index.ts";
@@ -16,6 +17,7 @@ export function addDemoAgents(core: Core, json: string): Promise<void> {
       const agents = yield* readAgents(json);
       if (!agents.openclaw && !agents.hermes) return;
       yield* syncAccountData();
+      const client = yield* connect(OpenClaw.merge(Hermes), core.rpc);
       const connections = [
         ["openclaw", "agent:connectOpenClaw", agents.openclaw],
         ["hermes", "agent:connectHermes", agents.hermes],
@@ -31,10 +33,11 @@ export function addDemoAgents(core: Core, json: string): Promise<void> {
         )
           continue;
         const id = added?.id ?? (yield* addAgent(kind)).id;
-        const outcome = yield* attempt(() => core.call(channel, { ...params, agent: id }));
-        if ("error" in outcome) logger.warn("demo", `Couldn't connect ${kind}: ${outcome.error}`);
+        const outcome = yield* Effect.result(client(channel, { ...params, agent: id }));
+        if (outcome._tag === "Failure")
+          logger.warn("demo", `Couldn't connect ${kind}: ${outcome.failure.message}`);
         else logger.info("demo", `Connected ${kind}`);
       }
-    }),
+    }).pipe(Effect.scoped),
   );
 }

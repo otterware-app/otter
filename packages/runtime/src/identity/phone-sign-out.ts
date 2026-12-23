@@ -1,3 +1,4 @@
+import { isProviderFailure } from "@otter/contracts/failures";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { backendCache, captureBackend } from "../cache.ts";
@@ -5,7 +6,7 @@ import { attempt, evaluate } from "../effects.ts";
 import { logger } from "../logger.ts";
 import { platform, type Platform } from "../platform.ts";
 import { commit } from "../writes.ts";
-import { RelayError } from "./errors.ts";
+
 import { request } from "./relay-transport.ts";
 
 const PENDING = "otter-pending-sign-outs";
@@ -34,8 +35,7 @@ function update(host: Platform, change: (tokens: Set<string>) => void) {
 
 // A 401 means the old session has already ended. Only outages need another attempt.
 function retryIfUnreachable(error: Error) {
-  if (!(error instanceof RelayError) || !error.status || error.status >= 500)
-    return Effect.fail(error);
+  if (!isProviderFailure(error) || !error.status || error.status >= 500) return Effect.fail(error);
   return Effect.void;
 }
 

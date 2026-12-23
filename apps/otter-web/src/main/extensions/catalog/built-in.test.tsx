@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
@@ -23,7 +24,7 @@ beforeAll(async () => {
   vi.stubGlobal("desktopBridge", {
     platform: "web",
     features: { browser: false, translation: true },
-    invoke: async () => undefined,
+    rpc: testPort(async () => undefined),
     on: () => () => {},
   });
   setHost({

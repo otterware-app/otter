@@ -1,3 +1,6 @@
+import { mailMessage } from "../providers/errors.ts";
+import { syncReason } from "@otter/runtime/connections/provider-failure";
+import { isSignedOut } from "@otter/contracts/failures";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -12,9 +15,9 @@ import { asError, evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { jobsByKey } from "@otter/runtime/jobs";
 import { logger } from "@otter/runtime/logger";
-import { CurrentLane } from "@otter/runtime/connections/requests";
+import { CurrentLane, isSyncCancelled } from "@otter/runtime/connections/requests";
 import { findProvider, isSignedIn, providerFor, signedOutMessage } from "../providers/index.ts";
-import { SyncCancelled, type ErrorKind, type MailProvider } from "../providers/provider.ts";
+import { mailFailure, type MailProvider } from "../providers/provider.ts";
 import {
   closeMailbox,
   closeMailboxes,
@@ -186,12 +189,7 @@ export function syncAccount(
     session,
     supervised(
       "Mail.sync",
-      runSync(session).pipe(
-        Effect.catchIf(
-          (error) => error instanceof SyncCancelled,
-          () => Effect.void,
-        ),
-      ),
+      runSync(session).pipe(Effect.catchTag("SyncCancelled", () => Effect.void)),
     ),
   );
   Fiber.runIn(job, session.scope);
@@ -289,17 +287,17 @@ export const forgetAccount = Effect.fnUntraced(function* (accountId: string) {
 
 function describeSyncError(accountId: string, err: unknown): string {
   const provider = findProvider(accountId);
-  if (provider) return provider.describeError(err);
+  if (provider) return mailMessage(provider.kind, err);
   const text = String(err);
   return text.length > 240 ? `${text.slice(0, 240)}…` : text;
 }
 
-function syncFailureLevel(provider: MailProvider, err: unknown): "warn" | "error" {
-  return provider.errorKind(err) ? "warn" : "error";
+function syncFailureLevel(err: unknown): "warn" | "error" {
+  return syncReason(err) ? "warn" : "error";
 }
 
-function needsSignIn(accountId: string, provider: MailProvider, err: unknown): boolean {
-  return !isSignedIn(accountId) || provider.errorKind(err) === "auth";
+function needsSignIn(accountId: string, err: unknown): boolean {
+  return !isSignedIn(accountId) || isSignedOut(err);
 }
 
 function laneStatus(
@@ -337,7 +335,7 @@ const runSync = Effect.fnUntraced(function* (session: MailboxSession) {
   const provider = yield* evaluate(() => providerFor(session.accountId));
   const { lastSyncAt, fullSyncDone } = yield* store.getSyncState(session.accountId);
   yield* measured(provider, "sync", !fullSyncDone, runSyncNow(session, provider, lastSyncAt));
-});
+}, Effect.mapError(mailFailure));
 
 const runSyncNow = Effect.fnUntraced(function* (
   session: MailboxSession,
@@ -384,10 +382,10 @@ const runSyncNow = Effect.fnUntraced(function* (
   );
   if (Exit.isFailure(result)) {
     const err = Cause.squash(result.cause);
-    if (!session.current() || err instanceof SyncCancelled) return;
+    if (!session.current() || isSyncCancelled(err)) return;
     state.syncFailure = backoff(state.syncFailure);
-    syncFailed("mail", accountId, err, provider.errorKind(err));
-    logger[syncFailureLevel(provider, err)](
+    syncFailed("mail", accountId, err, syncReason(err));
+    logger[syncFailureLevel(err)](
       "mail-sync",
       `${provider.kind} sync failed for ${accountId}: ${describeSyncError(accountId, err)}`,
       { error: err, tags: syncTags(accountId) },
@@ -395,7 +393,7 @@ const runSyncNow = Effect.fnUntraced(function* (
     update(session, {
       ...laneStatus(session, false),
       error: describeSyncError(accountId, err),
-      signInNeeded: needsSignIn(accountId, provider, err),
+      signInNeeded: needsSignIn(accountId, err),
     });
     if (!isSignedIn(accountId)) Effect.runFork(stopWatch(session));
   }
@@ -445,10 +443,10 @@ function startBackfill(session: MailboxSession, provider: MailProvider): void {
       return;
     }
     const error = Cause.squash(exit.cause);
-    if (error instanceof SyncCancelled) return;
+    if (isSyncCancelled(error)) return;
     state.backfillFailure = backoff(state.backfillFailure);
     const reason = describeSyncError(accountId, error);
-    logger[syncFailureLevel(provider, error)](
+    logger[syncFailureLevel(error)](
       "mail-sync",
       `${provider.kind} backfill failed for ${accountId}: ${reason}`,
       { error, tags: syncTags(accountId) },
@@ -456,7 +454,7 @@ function startBackfill(session: MailboxSession, provider: MailProvider): void {
     update(session, {
       ...laneStatus(session),
       error: reason,
-      signInNeeded: needsSignIn(accountId, provider, error),
+      signInNeeded: needsSignIn(accountId, error),
     });
   });
   update(session, { ...laneStatus(session), synced: 0, total: null });
@@ -495,7 +493,7 @@ const prefetchDraftAttachments = Effect.fnUntraced(function* (
     yield* assertActive;
     yield* prefetch(id).pipe(
       Effect.catch((error) => {
-        if (error instanceof SyncCancelled) return Effect.fail(error);
+        if (isSyncCancelled(error)) return Effect.fail(error);
         const reason = describeSyncError(accountId, error);
         logger.info("mail-sync", `draft attachment prefetch skipped ${id}: ${reason}`);
         return Effect.void;
@@ -518,7 +516,7 @@ function startDownloads(session: MailboxSession, provider: MailProvider): void {
     Effect.withSpan("Mail.prefetch"),
     Effect.catch((error) =>
       Effect.sync(() => {
-        if (session.current() && !(error instanceof SyncCancelled))
+        if (session.current() && !isSyncCancelled(error))
           logger.info(
             "mail-sync",
             `offline download paused for ${accountId}: ${describeSyncError(accountId, error)}`,
@@ -542,7 +540,7 @@ type Downloading = {
   singly: Set<string>;
 };
 
-const PUSHED_BACK = new Set<ErrorKind | null>(["rateLimit", "network", "auth"]);
+const PUSHED_BACK = new Set<ReturnType<typeof syncReason>>(["rateLimit", "network", "auth"]);
 
 const downloadOne = Effect.fnUntraced(function* (
   { session, provider, attempted, singly }: Downloading,
@@ -560,8 +558,8 @@ const downloadOne = Effect.fnUntraced(function* (
 
   const error = result.failure;
   yield* evaluate(session.assertActive);
-  if (error instanceof SyncCancelled) return yield* Effect.fail(error);
-  const kind = provider.errorKind(error);
+  if (isSyncCancelled(error)) return yield* Effect.fail(error);
+  const kind = syncReason(error);
   if (PUSHED_BACK.has(kind) || !isSignedIn(accountId)) {
     for (const each of ids) attempted.delete(each);
     return "pushedBack";

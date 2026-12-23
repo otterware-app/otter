@@ -11,7 +11,7 @@ import type { AgentSettings, AgentType } from "@otter/contracts/agent-provider";
 import { registerConnectionProvider, type ConnectionProvider } from "./connections/registry.ts";
 import { backendCache } from "./cache.ts";
 import { evaluate } from "./effects.ts";
-import type { OperationTable, Router } from "./ipc.ts";
+import type { OperationTable, OperationRegistry } from "./operations.ts";
 import { logger } from "./logger.ts";
 import { isUserExtensionEnabled, onExtensionChange } from "./modules.ts";
 import { observers, toolChanges } from "./observers.ts";
@@ -103,7 +103,7 @@ type Activity = Effect.Success<ReturnType<typeof watchExtension>>;
 type Install = (activity: Activity) => () => void;
 
 const install = Effect.fn("Extensions.install")(function* (
-  router: Router,
+  registry: OperationRegistry,
   { manifest, operations, accountOperations, activate, start }: CoreExtension,
 ) {
   const close = (scope: Scope.Closeable, exit: Exit.Exit<unknown, unknown>) =>
@@ -169,9 +169,9 @@ const install = Effect.fn("Extensions.install")(function* (
   };
   const prepare = Effect.gen(function* () {
     for (const [channel, run] of Object.entries(operations ?? {}))
-      collect(({ current }) => router.contribute(channel, run, false, current));
+      collect(({ current }) => registry.contribute(channel, run, false, current));
     for (const [channel, run] of Object.entries(accountOperations ?? {}))
-      collect(({ current }) => router.contribute(channel, run, true, current));
+      collect(({ current }) => registry.contribute(channel, run, true, current));
     const setup = yield* evaluate(() => activate?.(context));
     if (setup) yield* setup;
     open = false;
@@ -200,5 +200,7 @@ const install = Effect.fn("Extensions.install")(function* (
 });
 
 /** Manifest order decides collisions, including when activation is asynchronous. */
-export const activateExtensions = (router: Router, extensions: readonly CoreExtension[]) =>
-  Effect.forEach(extensions, (extension) => install(router, extension), { discard: true });
+export const activateExtensions = (
+  registry: OperationRegistry,
+  extensions: readonly CoreExtension[],
+) => Effect.forEach(extensions, (extension) => install(registry, extension), { discard: true });

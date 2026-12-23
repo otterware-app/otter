@@ -1,3 +1,5 @@
+import { DEFAULT_SETTINGS } from "@otter/contracts/settings";
+import { testPort } from "@otter/client/testing";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const storage = new Map<string, string>();
@@ -6,8 +8,8 @@ const send = vi.fn();
 
 beforeEach(async () => {
   vi.resetModules();
-  vi.stubGlobal("desktopBridge", { invoke, on: () => () => {} });
-  invoke.mockResolvedValue({ usageAnalytics: true });
+  vi.stubGlobal("desktopBridge", { rpc: testPort(invoke), on: () => () => {} });
+  invoke.mockResolvedValue({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   storage.clear();
   send.mockReset();
   const { setHost } = await import("@otter/client/host");
@@ -32,18 +34,27 @@ beforeEach(async () => {
 });
 it("says why adding a mailbox didn't finish, never the error's text", async () => {
   const { mailApi } = await import("./api.ts");
+  const { ProviderSignedOut, SignInCancelledError } = await import("@otter/contracts/failures");
   invoke.mockImplementation((channel: string, params?: { email?: string }) =>
     channel === "gmail:addAccount" && !params?.email
       ? Promise.resolve(null)
       : channel === "gmail:addImapAccount"
-        ? Promise.reject(new Error("you@example.com: AUTHENTICATIONFAILED Invalid credentials"))
+        ? Promise.reject(new ProviderSignedOut({ message: "you@example.com" }))
         : channel === "gmail:addOutlookAccount"
           ? Promise.reject(new Error("Something odd at imap.example.com"))
-          : Promise.reject(new Error("Google sign-in failed: access_denied")),
+          : Promise.reject(new SignInCancelledError()),
   );
   await mailApi.addAccount();
   await expect(
-    mailApi.addImapAccount({ email: "you@example.com", password: "x", imap: {} as never }),
+    mailApi.addImapAccount({
+      email: "you@example.com",
+      password: "x",
+      imap: {
+        username: "you",
+        imap: { host: "imap.example.com", port: 993, security: "tls" },
+        smtp: { host: "smtp.example.com", port: 465, security: "tls" },
+      },
+    }),
   ).rejects.toThrow();
   await expect(mailApi.addOutlookAccount()).rejects.toThrow();
   await expect(mailApi.addAccount("you@example.com")).rejects.toThrow();

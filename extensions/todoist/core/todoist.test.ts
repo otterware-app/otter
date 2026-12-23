@@ -254,7 +254,7 @@ describe("Todoist projects and tasks", () => {
     );
     const handler = operations["todoist:tasks"];
     broadcast.mockClear();
-    const page = Effect.runPromise(handler({ projectId: "work" }));
+    const page = Effect.runPromise(handler({ projectId: "work", owner: null }));
     finish(Response.json({ results: [], next_cursor: null }));
     await expect(page).resolves.toEqual({ results: [], next_cursor: null });
     expect(broadcast).not.toHaveBeenCalled();

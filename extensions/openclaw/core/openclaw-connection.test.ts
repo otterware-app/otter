@@ -484,6 +484,21 @@ describe("an OpenClaw turn whose connection drops", () => {
     expect(events.at(-1)).toMatchObject({ type: "done" });
   });
 
+  it.each(["AUTH_TOKEN_MISMATCH", "RATE_LIMITED", "NOT_FOUND"])(
+    "never retries a message the gateway rejected with %s",
+    async (code) => {
+      gateway((method) => {
+        if (method === "chat.send")
+          throw new GatewayProtocolRequestError({ message: "Rejected", code });
+      });
+      const { events, ended } = send();
+      await flush();
+      await ended;
+      expect(calls("chat.send")).toHaveLength(1);
+      expect(events.at(-1)).toMatchObject({ type: "error", message: "agent_error: Rejected" });
+    },
+  );
+
   it("fails when the gateway refuses the message", async () => {
     gateway((method) => {
       if (method === "chat.send") throw new GatewayProtocolRequestError({ message: "too busy" });

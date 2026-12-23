@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { errorKind, forgetGraph, tellGraph } from "@otter/runtime/connections/graph";
+import { forgetGraph, tellGraph } from "@otter/runtime/connections/graph";
 import { getMessage } from "./messages.ts";
 
 vi.mock("../../storage/mail-store.ts", () => ({
@@ -55,7 +55,7 @@ describe("Outlook getMessage parallel fetch cancellation", () => {
       }),
     ).catch((err: unknown) => err);
 
-    expect(errorKind(failed)).toBe("notFound");
+    expect(failed).toMatchObject({ _tag: "ProviderNotFound" });
     expect(tokenCalls).toBe(2);
 
     setPlatform({

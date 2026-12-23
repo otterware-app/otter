@@ -11,7 +11,7 @@ import type {
 } from "../../../protocols/index.ts";
 import * as pending from "../../../storage/pending-label-writes.ts";
 import * as store from "../../../storage/mail-store.ts";
-import type { SyncContext } from "../../provider.ts";
+import { SyncCancelled, type SyncContext } from "../../provider.ts";
 import { Folders } from "../folders.ts";
 import { syncImap } from "../sync.ts";
 import { useNodePlatform } from "./node-platform.ts";
@@ -339,7 +339,7 @@ it("reports retirement before saving the cursor as a failure", async () => {
   server = new Server("none");
   server.deliver();
   let active = true;
-  const retired = new Error("retired");
+  const retired = new SyncCancelled(account);
   const result = await Effect.runPromise(
     Effect.result(
       syncImap(account, {

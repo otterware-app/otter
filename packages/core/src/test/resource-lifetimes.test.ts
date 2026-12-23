@@ -18,9 +18,9 @@ import {
   scheduleSend,
 } from "@otter/extension-mail/core/sync/mail-schedule";
 import { mailboxSession } from "@otter/runtime/connections/session";
-import { answering, gate } from "@otter/runtime/testing";
+import { gate } from "@otter/runtime/testing";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { startCore } from "../core.ts";
+import { startCore } from "../testing.ts";
 import { boot, personal } from "./connection-host.ts";
 
 const account: MailAccount = { ...personal, services: ["mail", "calendar"] };
@@ -151,8 +151,8 @@ it("retires an attachment read if the mailbox is switched off and back on", asyn
   );
   const started = gate();
   const release = gate();
-  vi.spyOn(gmailProvider, "fetchAttachment").mockImplementation(
-    answering(async () => {
+  vi.spyOn(gmailProvider, "fetchAttachment").mockImplementation(() =>
+    Effect.promise(async () => {
       started.resolve();
       await release.promise;
       return Uint8Array.of(1, 2, 3);
@@ -327,8 +327,8 @@ it("drops a Calendar result from before a resource switch while Mail remains act
   const old = Effect.runSync(getEvent(accountId, "primary", "event"))!;
   const started = gate(),
     release = gate();
-  vi.spyOn(calendarProvider(accountId)!, "getEvent").mockImplementation(
-    answering(async () => {
+  vi.spyOn(calendarProvider(accountId)!, "getEvent").mockImplementation(() =>
+    Effect.promise(async () => {
       started.resolve();
       await release.promise;
       return old;
@@ -348,11 +348,11 @@ it("does not cache labels returned by a previously disabled mailbox", async () =
   const { backend, mailbox } = await open();
   const started = gate(),
     release = gate();
-  vi.spyOn(gmailProvider, "listLabels").mockImplementation(
-    answering(async () => {
+  vi.spyOn(gmailProvider, "listLabels").mockImplementation(() =>
+    Effect.promise(async () => {
       started.resolve();
       await release.promise;
-      return [{ id: "old", name: "Previous", type: "user" }];
+      return [{ id: "old", name: "Previous", type: "user" as const }];
     }),
   );
   const result = backend.invoke("gmail:listLabels", { accountId });
@@ -487,8 +487,8 @@ it.each(["manual", "resume"])(
     await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce());
     const started = gate(),
       release = gate();
-    send.mockImplementationOnce(
-      answering(async () => {
+    send.mockImplementationOnce(() =>
+      Effect.promise(async () => {
         started.resolve();
         await release.promise;
         return {};
@@ -518,8 +518,8 @@ it("reports confirmed delivery after Mail was disabled and re-enabled", async ()
   const { backend, send, packages } = await open();
   const started = gate(),
     release = gate();
-  send.mockImplementationOnce(
-    answering(async () => {
+  send.mockImplementationOnce(() =>
+    Effect.promise(async () => {
       started.resolve();
       await release.promise;
       return {};

@@ -1,17 +1,17 @@
+import { isSignedOut, uncertainDeliveryMessage } from "@otter/contracts/failures";
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { listen } from "@otter/client/bridge";
 import { host } from "@otter/client/host";
 import { invalidateMailCaches } from "./query-keys.ts";
 
-export const MAY_HAVE_BEEN_SENT = "May have been sent. Check Sent before sending again.";
+export const MAY_HAVE_BEEN_SENT = uncertainDeliveryMessage;
 
 export function describeWriteError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
-  const message = raw.replace(/^Error invoking remote method '[^']*':\s*/, "");
-  if (/unauthorized|oauth|signed out of google/i.test(message)) {
+  if (isSignedOut(err)) {
     return "Google sign-in expired for this account. Sign in again in Settings → Accounts.";
   }
+  const message = err instanceof Error ? err.message : String(err);
   const reason = message.match(/Gmail API error: \d+[^:]*:\s*(.+)$/s)?.[1];
   return `Couldn't save the change: ${reason ?? message}`;
 }
@@ -22,8 +22,8 @@ export function describeWriteError(err: unknown): string {
 export function useWriteFailureToasts(): void {
   const qc = useQueryClient();
   useEffect(() => {
-    const offWrite = listen("gmail:write-failed", ({ message }) => {
-      host().notice({ tone: "error", title: describeWriteError(new Error(message)) });
+    const offWrite = listen("gmail:write-failed", ({ failure }) => {
+      host().notice({ tone: "error", title: describeWriteError(failure) });
       invalidateMailCaches(qc);
     });
     const offSend = listen("gmail:delivery", (outcome) => {

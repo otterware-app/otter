@@ -1,14 +1,14 @@
-import { evaluate } from "@otter/core/extension-kit";
-import * as Deferred from "effect/Deferred";
-import * as Effect from "effect/Effect";
-import { setPlatform, type Platform } from "@otter/core/testing";
 import {
+  evaluate,
   UserError,
   TurnRefused,
   type AgentRun,
   type ChatAttachment,
   type ChatEvent,
 } from "@otter/core/extension-kit";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import { setPlatform, type Platform } from "@otter/core/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { HermesSettings } from "./settings.ts";
 
@@ -421,6 +421,22 @@ it.each([
     { requestId, ...expected },
   ]);
   expect(replies(events)).toEqual(["Whole."]);
+});
+
+it("keeps the retry time when Hermes limits requests", async () => {
+  const retryAt = Date.parse("2038-01-19T03:14:00Z");
+  serve({
+    "GET /api/sessions": () =>
+      Response.json(
+        { error: "Please wait." },
+        { status: 429, headers: { "retry-after": new Date(retryAt).toUTCString() } },
+      ),
+  });
+  await expect(Effect.runPromise(hermes.listSessions(settings, 1, true))).rejects.toMatchObject({
+    _tag: "ProviderRateLimited",
+    retryAt,
+    message: "Please wait.",
+  });
 });
 
 it("reports a rejected Hermes key as signed out", async () => {

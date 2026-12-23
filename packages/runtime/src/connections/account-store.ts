@@ -1,3 +1,4 @@
+import { MailboxRejected } from "@otter/contracts/failures";
 import {
   ACCOUNT_SERVICES,
   parseServices,
@@ -199,7 +200,10 @@ export const saveGoogleProfile = Effect.fnUntraced(function* (
     const index = accounts.findIndex((account) => account.id === profile.email);
     const existing = accounts[index];
     if (existing?.provider && existing.provider !== "gmail") {
-      throw new Error(`${profile.email} is already added.`);
+      throw new MailboxRejected({
+        message: `${profile.email} is already added.`,
+        reason: "duplicate",
+      });
     }
     const account = { ...existing, ...profile, id: profile.email };
     if (index >= 0) accounts[index] = account;
@@ -215,7 +219,10 @@ export const addAccount = Effect.fnUntraced(function* (
   yield* change((accounts) => {
     const exists = accounts.findIndex((a) => a.id === account.id);
     if (exists >= 0 && (account.sharedVia || accounts[exists].sharedVia))
-      throw new Error(`${account.email} is already added.`);
+      throw new MailboxRejected({
+        message: `${account.email} is already added.`,
+        reason: "duplicate",
+      });
     if (exists >= 0) {
       accounts[exists] = account;
     } else {

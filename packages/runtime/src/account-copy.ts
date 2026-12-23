@@ -18,8 +18,4 @@ export function captureAccount() {
   return () => copy === context().copy;
 }
 
-export class AccountChanged extends Error {
-  constructor() {
-    super("The Otter account changed.");
-  }
-}
+export { AccountChanged } from "@otter/contracts/failures";

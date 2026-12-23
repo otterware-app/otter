@@ -8,7 +8,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
   vi.stubGlobal("desktopBridge", {
-    invoke: vi.fn(async () => {}),
+    shell: vi.fn(async () => {}),
     on: (name: string, handler: (params: unknown) => void) => {
       listeners.set(name, handler);
       return () => listeners.delete(name);

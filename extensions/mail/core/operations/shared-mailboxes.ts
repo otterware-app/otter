@@ -1,3 +1,4 @@
+import { isProviderFailure, type ProviderFailure } from "@otter/contracts/failures";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import type { MailAccount } from "@otter/contracts/mail-model";
@@ -18,7 +19,6 @@ import { capabilitiesOf } from "@otter/runtime/connections/account-view";
 import {
   askGraph,
   graphBatch,
-  GraphError,
   ok,
   pageOf,
   tellGraph,
@@ -71,9 +71,9 @@ const discoverFolders = (id: string) =>
 const unanswered = (answer: BatchResponse | undefined) =>
   !answer || answer.status === 401 || answer.status === 429 || answer.status >= 500;
 
-const refused = (email: string, via: string) => (error: GraphError) =>
+const refused = (email: string, via: string) => (error: ProviderFailure) =>
   Effect.fail(
-    [400, 403, 404].includes(error.status)
+    [400, 403, 404].includes(error.status ?? 0)
       ? new UserError(
           `Microsoft couldn’t open ${email}. Check the address and ask your administrator to grant ${via} Full Access.`,
         )
@@ -190,7 +190,7 @@ export const sharedMailboxes = {
             tellGraph(id, folders, { assertActive }),
           );
         }),
-        Effect.catchTag("GraphError", refused(email, id)),
+        Effect.catchIf(isProviderFailure, refused(email, id)),
       );
       const { name, graphUserId } = yield* open;
       const mailbox: MailAccount = {

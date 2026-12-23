@@ -1,3 +1,4 @@
+import { SendUncertain } from "@otter/contracts/failures";
 import * as S from "effect/Schema";
 import { unlessAborted } from "../pool.ts";
 import * as Effect from "effect/Effect";
@@ -5,14 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { gate } from "../testing.ts";
 import { closeMailbox } from "./session.ts";
-class Uncertain extends Error {}
+
 import { setPlatform, platform, type Platform } from "../platform.ts";
 import {
-  errorKind,
   forgetGraph,
   askGraph,
   graphBatch,
-  GraphError,
+  graphFailure,
   isUnresolvedNotificationUrl,
   type GraphInit,
 } from "./graph.ts";
@@ -105,7 +105,7 @@ describe("Graph's requests in flight", () => {
     );
     await settle();
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
-    expect(errorKind(await message)).toBe("network");
+    expect(await message).toMatchObject({ name: "TimeoutError" });
   });
 
   it("removes an aborted opened waiter from the queue immediately without waiting for busy slots", async () => {
@@ -250,11 +250,11 @@ describe("Graph's requests in flight", () => {
   });
 });
 
-describe("errorKind", () => {
+describe("Graph failures", () => {
   it("retries a gateway's failure later, as it does a throttle", () => {
-    expect(errorKind(new GraphError(504, "UnknownError", ""))).toBe("network");
-    expect(errorKind(new GraphError(502, "", ""))).toBe("network");
-    expect(errorKind(new GraphError(503, "", ""))).toBe("rateLimit");
+    expect(graphFailure(504, "UnknownError", "")).toMatchObject({ _tag: "ProviderTimedOut" });
+    expect(graphFailure(502, "", "")).toMatchObject({ _tag: "ProviderOffline" });
+    expect(graphFailure(503, "", "")).toMatchObject({ _tag: "ProviderRateLimited" });
   });
 
   it("waits for the connection when Expo's fetch drops an answer it was still reading", async () => {
@@ -263,7 +263,7 @@ describe("errorKind", () => {
       text: () => Promise.reject(new Error("Fetch request has been canceled")),
     }));
     const failed = await graph(ME, "/me/messages").catch((error: unknown) => error);
-    expect(errorKind(failed)).toBe("network");
+    expect(failed).toMatchObject({ _tag: "ProviderOffline" });
   });
 
   it("waits for the connection when the iPhone can't reach Microsoft to refresh the sign-in", async () => {
@@ -278,24 +278,26 @@ describe("errorKind", () => {
       },
     } as unknown as Platform);
     const failed = await graph(ME, "/me/messages").catch((error: unknown) => error);
-    expect(errorKind(failed)).toBe("network");
+    expect(failed).toMatchObject({ _tag: "ProviderOffline" });
   });
 
   it("leaves Outlook's own errors to be reported", () => {
-    expect(errorKind(new GraphError(500, "ErrorInternalServerError", ""))).toBeNull();
-    expect(errorKind(new GraphError(400, "ErrorInvalidRequest", ""))).toBeNull();
+    expect(graphFailure(500, "ErrorInternalServerError", "")).toMatchObject({
+      _tag: "ProviderRefused",
+    });
+    expect(graphFailure(400, "ErrorInvalidRequest", "")).toMatchObject({ _tag: "ProviderRefused" });
   });
 });
 
 it("tells Microsoft failing to resolve a notification address from other refusals", () => {
   const resolve = "Failed to resolve domain relay.otterware.app: No such host is known";
-  expect(isUnresolvedNotificationUrl(new GraphError(400, "InvalidRequest", resolve))).toBe(true);
+  expect(isUnresolvedNotificationUrl(graphFailure(400, "InvalidRequest", resolve))).toBe(true);
   expect(
     isUnresolvedNotificationUrl(
-      new GraphError(400, "InvalidRequest", "Subscription validation request failed."),
+      graphFailure(400, "InvalidRequest", "Subscription validation request failed."),
     ),
   ).toBe(false);
-  expect(isUnresolvedNotificationUrl(new GraphError(403, "Forbidden", resolve))).toBe(false);
+  expect(isUnresolvedNotificationUrl(graphFailure(403, "Forbidden", resolve))).toBe(false);
   expect(isUnresolvedNotificationUrl(new Error(resolve))).toBe(false);
 });
 
@@ -311,11 +313,11 @@ it.each(["gateway", "network", "stalled body"])(
     vi.stubGlobal("fetch", post);
     const result = graph(ME, "/me/messages/message/send", {
       method: "POST",
-      onUncertain: (cause) => new Uncertain("Unknown outcome", { cause }),
+      onUncertain: (cause) => new SendUncertain({ cause }),
       lane: "sync",
     }).catch((error: unknown) => error);
     await vi.runAllTimersAsync();
-    expect(await result).toBeInstanceOf(Uncertain);
+    expect(await result).toBeInstanceOf(SendUncertain);
     expect(post).toHaveBeenCalledOnce();
   },
 );
@@ -337,7 +339,7 @@ it("checks mailbox ownership before sending with a delayed access token", async 
   } as unknown as Platform);
   const result = graph(ME, "/me/messages/message/send", {
     method: "POST",
-    onUncertain: (cause) => new Uncertain("Unknown outcome", { cause }),
+    onUncertain: (cause) => new SendUncertain({ cause }),
   });
   await started.promise;
   await Effect.runPromise(closeMailbox(ME));

@@ -1,12 +1,13 @@
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
-import * as Data from "effect/Data";
+import { ProviderSignedOut, OperationFailed } from "@otter/contracts/failures";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
 import type { ResourceKind, SharedMailAccess } from "@otter/contracts";
 import type { DemoGmailMailbox, DemoOutlookMailbox } from "@otter/contracts/demo";
 import type { OutlookSignInResult } from "@otter/contracts/relay";
 import {
+  requestFailure,
   captureAuthorization,
   backendCache,
   oauthTokens,
@@ -19,7 +20,6 @@ import {
 import type { Page } from "./platform";
 import { SIGN_IN_CANCELLED, type GoogleSignInResult } from "./protocol";
 
-class GrantExpired extends Data.TaggedError("GrantExpired") {}
 const cancelled = S.is(S.Struct({ message: S.Literal(SIGN_IN_CANCELLED) }));
 
 const storedToken = S.StructWithRest(
@@ -55,9 +55,7 @@ type MailOAuthHost = { relayUrl: string; page: Page; files: Platform["files"] };
 function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: MailOAuthHost) {
   const issuer = provider === "gmail" ? "Google" : "Microsoft";
   const file = issuer.toLowerCase() + "-tokens.json";
-  const refresh = Effect.fnUntraced(function* (
-    stored: Stored,
-  ): Effect.fn.Return<{ tokens: Stored; idToken?: string | null }, Error | GrantExpired> {
+  const refresh = Effect.fnUntraced(function* (stored: Stored) {
     const response = yield* attempt((signal) =>
       fetch(`${relayUrl}/v1/${provider}/token`, {
         signal,
@@ -66,16 +64,25 @@ function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sealed: stored.sealed }),
       }),
-    );
-    if (response.status === 410) return yield* Effect.fail(new GrantExpired());
+    ).pipe(Effect.mapError(requestFailure));
+    if (response.status === 410)
+      return yield* new ProviderSignedOut({ message: `${issuer} sign-in expired.`, status: 410 });
     if (!response.ok)
       return yield* Effect.fail(
-        new Error(`Couldn't refresh the ${issuer} sign-in (${response.status}).`),
+        new OperationFailed({
+          message: `Couldn't refresh the ${issuer} sign-in (${response.status}).`,
+        }),
       );
-    const body = yield* readRefresh(yield* attempt(() => response.json()));
+    const body = yield* attempt(() => response.json()).pipe(
+      Effect.flatMap(readRefresh),
+      Effect.mapError(requestFailure),
+    );
     // Microsoft rotates the refresh token. Google keeps the original seal.
     const sealed = provider === "gmail" ? stored.sealed : body.sealed;
-    if (!sealed) return yield* Effect.fail(new Error("Microsoft did not return a refresh token."));
+    if (!sealed)
+      return yield* Effect.fail(
+        new OperationFailed({ message: "Microsoft did not return a refresh token." }),
+      );
     return {
       tokens: {
         ...stored,
@@ -106,7 +113,7 @@ function webMailOAuth(provider: "gmail" | "outlook", { relayUrl, page, files }: 
     },
     refresh: (stored) =>
       Effect.runPromise(
-        refresh(stored).pipe(Effect.catchTag("GrantExpired", () => Effect.succeed(null))),
+        refresh(stored).pipe(Effect.catchTag("ProviderSignedOut", () => Effect.succeed(null))),
       ),
   });
 

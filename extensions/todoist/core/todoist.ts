@@ -1,3 +1,4 @@
+import { OperationFailed, ProviderSignedOut } from "@otter/contracts/failures";
 import type { Scope } from "effect/Scope";
 import {
   attempt,
@@ -5,6 +6,7 @@ import {
   broadcast,
   selectedMessageLink,
   providerRefusal,
+  providerFailure,
   retryAt,
   ProviderOffline,
   ProviderTimedOut,
@@ -136,19 +138,25 @@ const refusals: Record<number, string> = {
   404: "This Todoist task or project no longer exists. Refresh and try again.",
   400: "Todoist could not accept this task. Check the task fields or filter expression.",
 };
-const unreadable = () => new Error("Todoist returned an unreadable response. Try again shortly.");
+const unreadable = () =>
+  new OperationFailed({ message: "Todoist returned an unreadable response. Try again shortly." });
 const request = Effect.fnUntraced(function* <T>(
   decode: (value: unknown) => Effect.Effect<T, S.SchemaError>,
   path: string,
   options: { token?: string; form?: URLSearchParams } = {},
   owner = connection(),
-): Effect.fn.Return<T, Error | ProviderFailure> {
-  const token = options.token ?? (yield* todoistAccessToken(undefined, owner));
-  yield* assertConnection(owner);
-  if (!token) return yield* Effect.fail(new Error("Connect Todoist in Settings → Accounts first."));
+): Effect.fn.Return<T, OperationFailed | ProviderFailure> {
+  const token =
+    options.token ??
+    (yield* todoistAccessToken(undefined, owner).pipe(Effect.mapError(providerFailure)));
+  yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
+  if (!token)
+    return yield* Effect.fail(
+      new ProviderSignedOut({ message: "Connect Todoist in Settings → Accounts first." }),
+    );
   let readingBody = false;
   const ask = Effect.fnUntraced(
-    function* (token: string): Effect.fn.Return<T, Error | ProviderFailure, Scope> {
+    function* (token: string): Effect.fn.Return<T, OperationFailed | ProviderFailure, Scope> {
       const signal = yield* Effect.abortSignal;
       const response = yield* attempt(() =>
         fetch(`${API}${path}`, {
@@ -165,7 +173,7 @@ const request = Effect.fnUntraced(function* <T>(
           credentials: "omit",
         }),
       ).pipe(Effect.mapError(() => new ProviderOffline({ message: unavailable })));
-      yield* assertConnection(owner);
+      yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
       if (!response.ok) {
         const { status } = response;
         return yield* Effect.fail(
@@ -181,7 +189,7 @@ const request = Effect.fnUntraced(function* <T>(
         response.status === 204
           ? ""
           : yield* attempt(() => response.text()).pipe(Effect.mapError(unreadable));
-      yield* assertConnection(owner);
+      yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
       const value = yield* evaluate((): unknown => (body ? JSON.parse(body) : undefined)).pipe(
         Effect.flatMap(decode),
         Effect.mapError(unreadable),
@@ -199,8 +207,10 @@ const request = Effect.fnUntraced(function* <T>(
     Effect.catchTag("ProviderSignedOut", (failure) =>
       Effect.gen(function* () {
         if (options.token) return yield* Effect.fail(failure);
-        const refreshed = yield* todoistAccessToken(token, owner);
-        yield* assertConnection(owner);
+        const refreshed = yield* todoistAccessToken(token, owner).pipe(
+          Effect.mapError(providerFailure),
+        );
+        yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
         if (!refreshed) return yield* Effect.fail(failure);
         return yield* ask(refreshed);
       }),
@@ -261,7 +271,7 @@ const command = Effect.fnUntraced(function* (
     },
     owner,
   );
-  yield* assertConnection(owner);
+  yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
   if (result?.sync_status?.[requestId] !== "ok")
     return yield* Effect.fail(
       new Error(
@@ -277,7 +287,7 @@ export const createTodoistTask = Effect.fnUntraced(function* (input: unknown) {
   const email = p.email;
   if (email) {
     const link = yield* selectedMessageLink(email);
-    yield* assertConnection(owner);
+    yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
     description = `${description}${description ? "\n\n" : ""}[Open conversation in Otter](${link})`;
   }
   yield* command(owner, "item_add", p.requestId, {
@@ -290,14 +300,14 @@ export const createTodoistTask = Effect.fnUntraced(function* (input: unknown) {
     responsible_uid: p.assigneeId,
     labels: p.labels,
   });
-  yield* assertConnection(owner);
+  yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
   broadcast("todoist:tasksChanged");
 }, Effect.uninterruptible);
 
 export const completeTodoistTask = Effect.fnUntraced(function* (id: string, requestId: string) {
   const owner = connection();
   yield* command(owner, "item_close", requestId, { id });
-  yield* assertConnection(owner);
+  yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
   broadcast("todoist:tasksChanged", { completedId: id });
 }, Effect.uninterruptible);
 
@@ -321,7 +331,7 @@ const allPages = Effect.fnUntraced(function* <T>(
       {},
       owner,
     );
-    yield* assertConnection(owner);
+    yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
     results.push(...page.results);
     cursor = page.next_cursor;
     if (cursor && seen.has(cursor))
@@ -353,7 +363,7 @@ export const updateTodoistTask = Effect.fnUntraced(function* (input: unknown) {
       id: p.id,
       ...(p.sectionId ? { section_id: p.sectionId } : { project_id: p.projectId }),
     });
-    yield* assertConnection(owner);
+    yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
     broadcast("todoist:tasksChanged");
   }
   yield* command(owner, "item_update", p.requestId, {
@@ -365,7 +375,7 @@ export const updateTodoistTask = Effect.fnUntraced(function* (input: unknown) {
     responsible_uid: p.assigneeId,
     due: p.due === undefined ? undefined : p.due ? { string: p.due } : null,
   });
-  yield* assertConnection(owner);
+  yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
   broadcast("todoist:tasksChanged");
 }, Effect.uninterruptible);
 export const addTodoistReminder = Effect.fnUntraced(function* (input: unknown) {

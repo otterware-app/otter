@@ -1,5 +1,5 @@
 import * as Deferred from "effect/Deferred";
-import * as Predicate from "effect/Predicate";
+import { ProviderOffline } from "@otter/contracts/failures";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import {
@@ -15,8 +15,7 @@ import { OpenClawText } from "./openclaw-stream.ts";
 import {
   type Gateway,
   connectError,
-  GatewayRefused,
-  NotConfigured,
+  type ConnectionFailure,
   startingAgent,
   sendAsOwner,
 } from "./gateway.ts";
@@ -59,8 +58,8 @@ export function turnMethods(
 
   const asks = createAsks(turns, activity);
 
-  const transient = (error: Error) =>
-    !Predicate.isTagged(error, "GatewayRefused") && !Predicate.isTagged(error, "NotConfigured");
+  const transient = (error: ConnectionFailure) =>
+    error._tag === "ProviderOffline" || error._tag === "ProviderTimedOut";
 
   const follow = Effect.fnUntraced(function* (
     turn: Turn,
@@ -135,7 +134,7 @@ export function turnMethods(
       else activity.run(check());
     }
 
-    const pickUp = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error | NotConfigured> {
+    const pickUp = Effect.fnUntraced(function* (): Effect.fn.Return<void, ConnectionFailure> {
       if (!active()) return;
       turn.gateway = yield* gateway(settings);
       if (!active()) return;
@@ -155,7 +154,7 @@ export function turnMethods(
       catchUp(turn, state);
       yield* asks.watchSession(turn);
       if (lastLostClient === turn.gateway.client)
-        return yield* Effect.fail(new Error("connection lost"));
+        return yield* Effect.fail(new ProviderOffline({ message: "connection lost" }));
       checkOnceQuiet();
       return;
     });
@@ -231,11 +230,11 @@ export function turnMethods(
     message: Parameters<typeof sendAsOwner>[1],
     settings: OpenClawSettings,
     going: () => boolean,
-  ): Effect.fn.Return<{ runId?: string } | "gave up", Error> {
+  ): Effect.fn.Return<{ runId?: string } | "gave up", ConnectionFailure> {
     let retrying = false;
     const send = Effect.gen(function* (): Effect.fn.Return<
       { runId?: string } | "gave up",
-      Error | GatewayRefused | NotConfigured
+      ConnectionFailure
     > {
       if (!going()) return "gave up";
       if (retrying) {
@@ -404,8 +403,10 @@ export function turnMethods(
             }),
           ),
           Effect.tapError(() => Effect.sync(stopped)),
-          Effect.catchTag("GatewayRefused", () => Effect.void),
-          Effect.catch(() => abortOnceBack(turn, waitingOnYield, url, version)),
+          Effect.catchTag(["ProviderOffline", "ProviderTimedOut"], () =>
+            abortOnceBack(turn, waitingOnYield, url, version),
+          ),
+          Effect.ignore,
           Effect.asVoid,
         ),
       );

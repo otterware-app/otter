@@ -1,4 +1,3 @@
-import * as S from "effect/Schema";
 /**
  * Measures the built desktop app (`pnpm build` first) on the made-up mailboxes, grown to a few
  * thousand messages: launch to mail on screen, the first sync, opening a message, switching
@@ -9,6 +8,9 @@ import * as S from "effect/Schema";
  * --loaded measures it with everything open, as a day's use leaves it: the browser split with
  * three tabs (real sites require network access) and the agent panel.
  */
+
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -70,8 +72,8 @@ const demoMessage = S.StructWithRest(
     labelIds: S.mutable(S.Array(S.String)),
     internalDate: S.Finite,
     headers: S.Array(S.Struct({ name: S.String, value: S.String })),
-    html: S.String,
-    text: S.String,
+    html: S.NullOr(S.String),
+    text: S.NullOr(S.String),
   }),
   [S.Record(S.String, S.Unknown)],
 );
@@ -162,7 +164,7 @@ function growMailbox(userData: string, count: number): void {
     log: () => {},
   } as never);
   try {
-    upsertMessageDetails(MAILBOX, details);
+    Effect.runSync(upsertMessageDetails(MAILBOX, details));
   } finally {
     release();
     database.close();

@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { QueryClient } from "@tanstack/react-query";
 import type { ChatListing } from "@otter/contracts/chats";
@@ -36,10 +37,17 @@ const account = (id: string | null, accountDataId?: string) => ({
 /** Core as the bridge shows it: what each channel answers, and what it broadcasts. */
 function fakeBridge() {
   const listeners = new Map<string, Set<(params: unknown) => void>>();
+  const providers = () => ({ providers: [agent], kinds: [], others: [], selected: agent.id });
   const answers: Record<string, (params: any) => unknown> = {
     "otter:getState": () => account("a", "copy-a"),
     "chats:list": () => ({ chats: [] as ChatListing[], device: { id: "mac", name: "Mac" } }),
     "chats:get": () => null,
+    "agent:providers": providers,
+    "agent:channels": () => ({ channels: [], relayUrl: "" }),
+    "agent:scheduled": () => [],
+    "agent:updateSettings": providers,
+    "agent:allowOpenClawOwner": providers,
+    "mcp:removeAgent": () => undefined,
     "agent:steer": () => ({ accepted: true }),
     "agent:resume": () => ({ resumed: true }),
   };
@@ -61,7 +69,7 @@ function fakeBridge() {
     bridge: {
       platform: "test",
       features: {},
-      invoke,
+      rpc: testPort(invoke),
       on: (channel: string, listener: (params: unknown) => void) => {
         const set = listeners.get(channel) ?? new Set();
         set.add(listener);
@@ -252,18 +260,20 @@ describe("the chat store", () => {
   it("adds the initiating copy to agent object requests without changing the caller's payload", async () => {
     const { agentApi } = await import("./api.ts");
     const { agentClientFor } = await import("./agent-client.ts");
-    const extension = agentClientFor<{ "agent:configure"(params: { agent: string }): void }>();
+    const extension = agentClientFor<{
+      "agent:allowOpenClawOwner"(params: { agent: string }): void;
+    }>();
     const settings = { selected: agent.id };
     const params = { agent: agent.id };
     await agentApi.updateSettings(settings);
-    await extension("agent:configure", params);
+    await extension("agent:allowOpenClawOwner", params);
     expect(core.calls("agent:updateSettings")).toEqual([{ ...settings, owner: "copy-a" }]);
-    expect(core.calls("agent:configure")).toEqual([{ ...params, owner: "copy-a" }]);
+    expect(core.calls("agent:allowOpenClawOwner")).toEqual([{ ...params, owner: "copy-a" }]);
     expect(settings).not.toHaveProperty("owner");
     expect(params).not.toHaveProperty("owner");
     core.emit("otter:state", account("b", "copy-b"));
-    await extension("agent:configure", params);
-    expect(core.calls("agent:configure")[1]).toEqual({ ...params, owner: "copy-b" });
+    await extension("agent:allowOpenClawOwner", params);
+    expect(core.calls("agent:allowOpenClawOwner")[1]).toEqual({ ...params, owner: "copy-b" });
     await agentApi.providers();
     await agentApi.refreshProviders();
     await agentApi.channels();
@@ -286,7 +296,7 @@ describe("the chat store", () => {
     const off = followProviderChanges(qc);
     const offOther = followProviderChanges(qc);
     expect(core.listenerCount("agent:providersChanged")).toBe(1);
-    const snapshot = { providers: [agent], others: [], selected: agent.id };
+    const snapshot = { kinds: [], providers: [agent], others: [], selected: agent.id };
     core.emit("agent:providersChanged", snapshot);
     expect(qc.getQueryData(providersKey())).toMatchObject(snapshot);
     off();
@@ -296,6 +306,7 @@ describe("the chat store", () => {
     expect(qc.getQueryData(providersKey())).toBeUndefined();
     core.emit("agent:providersChanged", {
       providers: [],
+      kinds: [],
       others: [],
       selected: null,
       owner: "copy-b",
@@ -311,7 +322,7 @@ describe("the chat store", () => {
     const read = saveGate();
     core.answers["agent:providers"] = async () => {
       await read.promise;
-      return { providers: [agent] };
+      return { providers: [agent], others: [], kinds: [], selected: agent.id };
     };
     const removing = agentApi.remove(agent.id);
     core.emit("otter:state", account("b", "copy-b"));
@@ -606,7 +617,7 @@ describe("the chat store", () => {
       if (owner === "copy-a") await delayedList.promise;
       return {
         chats: [{ ...listing, title: owner === "copy-a" ? "Only A" : "Only B" }],
-        device: null,
+        device: { id: "mac", name: "Mac" },
       };
     };
     core.answers["chats:get"] = async ({ owner }) => {
@@ -851,7 +862,7 @@ describe("the chat store", () => {
     expect(questions.map((q) => q.requestId)).toEqual([first.request, second.request]);
     const gate = saveGate();
     core.answers["agent:respondApproval"] = core.answers["agent:answerQuestion"] = () =>
-      gate.promise;
+      gate.promise.then(() => ({ ok: true }));
     const replying = Promise.all([
       store.respondApproval(approvals[1], "once"),
       store.answerQuestion(questions[1], { q: ["B"] }),
@@ -1687,7 +1698,9 @@ describe("the chat store, as the phone uses it", () => {
       const before = chat(id);
       expect(store.canReconnect(s(), before, [gateway])).toBe(true);
       vi.advanceTimersByTime(1000);
-      await store.reconnectChat(id, gateway);
+      const reconnect = store.reconnectChat(id, gateway);
+      await settle();
+      await reconnect;
       expect(core.calls("agent:sessionMessages")).toEqual([
         { owner: "copy-a", provider: "gw", sessionId: "agent:research:otter-mail:existing" },
       ]);

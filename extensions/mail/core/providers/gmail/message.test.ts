@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { detailOf, mapMessageSummary } from "./decode.ts";
-import { errorKind } from "./errors.ts";
+
 import { getMessage } from "./messages.ts";
 
 let reply: { status: number; body: unknown };
@@ -39,12 +39,12 @@ describe("Gmail getMessage", () => {
         error: { code: 404, message: "Requested entity was not found.", status: "NOT_FOUND" },
       },
     };
-    expect(errorKind(await failure())).toBe("notFound");
+    expect(await failure()).toMatchObject({ _tag: "ProviderNotFound" });
   });
 
   it("other refusals are not", async () => {
     reply = { status: 400, body: { error: { code: 400, message: "Invalid id value" } } };
-    expect(errorKind(await failure())).toBeNull();
+    expect(await failure()).toMatchObject({ _tag: "ProviderRefused" });
   });
 
   it("stops reading an opened message at its deadline", async () => {
@@ -60,7 +60,7 @@ describe("Gmail getMessage", () => {
     const opening = open(deadline, (step) => steps.push(step)).catch((err: unknown) => err);
     await new Promise((resolve) => setTimeout(resolve, 0));
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
-    expect(errorKind(await opening)).toBe("network");
+    expect(await opening).toMatchObject({ name: "TimeoutError" });
     expect(steps).toEqual(["queued", "signedIn"]);
   });
 

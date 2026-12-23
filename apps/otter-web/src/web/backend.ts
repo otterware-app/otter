@@ -1,10 +1,13 @@
-import type { OtterAccountState } from "@otter/contracts";
+import * as Effect from "effect/Effect";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import { Account } from "@otter/contracts/rpc/account";
+import { openClient, defect, type Input, type Respond } from "@otter/contracts/rpc/transport";
 import type { PageEffect, PageRequests } from "./protocol";
 import {
   ALL_TABS,
   disconnected,
   hostWorker,
-  needsCurrentPeer,
   reload,
   type ToHost,
   type ToPage,
@@ -31,11 +34,10 @@ export type StartedAction = {
 }[keyof PageRequests];
 
 type Pending = {
-  channel: string;
-  params: unknown;
+  request: Extract<Input, { _tag: "Request" }>;
+  respond: Respond;
   started?: StartedAction;
   sent: boolean;
-  resolve(value: unknown): void;
   reject(error: Error): void;
 };
 
@@ -46,10 +48,13 @@ export function connectBackend(page: PageHandlers) {
   const { signal } = lifetime;
   const frame = window;
   let connection = connectTab(page);
+  const scope = Scope.makeUnsafe();
+  const client = openClient(Account, (message, respond) => connection.rpc(message, respond), scope);
 
   function close() {
     lifetime.abort();
     connection.close();
+    Effect.runFork(Scope.close(scope, Exit.void));
   }
 
   function restore() {
@@ -57,7 +62,7 @@ export function connectBackend(page: PageHandlers) {
     connection = restored;
     restored.resume();
     // A sign-out while this page was frozen stops the account's resume listener.
-    void restored.invoke<OtterAccountState>("otter:getState").then(
+    void Effect.runPromise(client("otter:getState", undefined)).then(
       (state) => {
         if (signal.aborted || connection !== restored) return;
         page.onEvent("otter:state", state);
@@ -80,9 +85,8 @@ export function connectBackend(page: PageHandlers) {
     { signal },
   );
   return {
-    invoke<T>(name: string, params?: unknown, started?: StartedAction) {
-      return connection.invoke<T>(name, params, started);
-    },
+    rpc: (message: Input, respond: Respond, started?: StartedAction) =>
+      connection.rpc(message, respond, started),
     resume: () => connection.resume(),
     close,
   };
@@ -93,10 +97,9 @@ function connectTab(page: PageHandlers) {
   const tab = crypto.randomUUID();
   const channel = new BroadcastChannel(NAME);
   const pending = new Map<number, Pending>();
-  let nextId = 1;
   let hosting: ReturnType<typeof hostWorker> | null = null;
   let host: string | null = null;
-  let routed = false;
+  let supportsRpc = false;
   let failure: Error | undefined;
   const lifetime = new AbortController();
   const { signal } = lifetime;
@@ -119,15 +122,14 @@ function connectTab(page: PageHandlers) {
 
   function dispatch(id: number, call: Pending) {
     if (host === null) return;
-    // Older hosts cannot bind a popup or file selection to a specific invocation.
-    if (!routed && (call.started || needsCurrentPeer(call.channel))) {
+    if (!supportsRpc) {
       pending.delete(id);
       call.reject(new Error(reload));
       return;
     }
     try {
       call.sent = true;
-      send({ type: "invoke", host, tab, id, channel: call.channel, params: call.params });
+      send({ type: "rpc", host, tab, message: call.request });
     } catch (error) {
       pending.delete(id);
       call.reject(error instanceof Error ? error : new Error(String(error)));
@@ -136,14 +138,12 @@ function connectTab(page: PageHandlers) {
 
   async function answer(message: Extract<ToPage, { type: "request" }>) {
     const { id, callId, kind } = message;
-    const owner = message.host ?? (routed ? null : host);
+    const owner = message.host;
     if (owner === null || owner !== (hosting?.host ?? host)) return;
     const reply = (response: { result?: unknown; error?: string }) => {
       if (signal.aborted || owner !== (hosting?.host ?? host)) return;
       send({ type: "reply", tab, host: owner, id, ...response });
     };
-    if (message.host === undefined && kind !== "translate" && kind !== "detectLanguage")
-      return reply({ error: reload });
     const call = callId === undefined ? undefined : pending.get(callId);
     if (callId !== undefined && !call) return reply({ error: disconnected });
     try {
@@ -163,12 +163,12 @@ function connectTab(page: PageHandlers) {
 
   function receive(message: ToPage | ToHost) {
     switch (message.type) {
-      case "result": {
-        if (message.tab !== tab) return;
-        const call = pending.get(message.id);
-        pending.delete(message.id);
-        if (message.error !== undefined) call?.reject(new Error(message.error));
-        else call?.resolve(message.result);
+      case "response": {
+        if (message.tab !== tab || message.host !== host) return;
+        const id = Number(message.response.requestId);
+        const call = pending.get(id);
+        if (message.response._tag === "Exit") pending.delete(id);
+        call?.respond(message.response);
         break;
       }
       case "event":
@@ -196,7 +196,7 @@ function connectTab(page: PageHandlers) {
       case "host":
         if (message.host === host) return;
         host = message.host;
-        routed = !!message.routed;
+        supportsRpc = !!message.rpc;
         failure = undefined;
         if (!hosting) void acquire();
         for (const [id, call] of pending) {
@@ -288,23 +288,20 @@ function connectTab(page: PageHandlers) {
   post({ type: "hello" });
 
   return {
-    invoke<T>(channelName: string, params?: unknown, started?: StartedAction): Promise<T> {
-      // A user action can finish before the worker requests its result.
+    rpc(message: Input, respond: Respond, started?: StartedAction) {
+      if (message._tag !== "Request") {
+        const id = Number(message.requestId);
+        if (host && pending.get(id)?.sent) send({ type: "rpc", host, tab, message });
+        if (message._tag === "Interrupt") pending.delete(id);
+        return;
+      }
       if (started && typeof started.result !== "function") void started.result.catch(() => {});
-      if (failure) return Promise.reject(failure);
-      const id = nextId++;
-      return new Promise<T>((resolve, reject) => {
-        const call = {
-          channel: channelName,
-          params,
-          started,
-          sent: false,
-          resolve: resolve as (value: unknown) => void,
-          reject,
-        };
-        pending.set(id, call);
-        dispatch(id, call);
-      });
+      const reject = (error: Error) => respond(defect(message.id, error));
+      if (failure) return reject(failure);
+      const id = Number(message.id);
+      const call = { request: message, respond, started, sent: false, reject };
+      pending.set(id, call);
+      dispatch(id, call);
     },
     resume() {
       if (!signal.aborted) send({ type: "resume" });

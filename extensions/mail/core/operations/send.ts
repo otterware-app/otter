@@ -1,3 +1,7 @@
+import * as Data from "effect/Data";
+import * as Predicate from "effect/Predicate";
+import * as S from "effect/Schema";
+import { isNotFound } from "@otter/contracts/failures";
 import { undisturbed } from "@otter/runtime/sql-client";
 import type { MailOperations, SendMessageParams } from "@otter/contracts/mail-operations";
 import * as Cause from "effect/Cause";
@@ -21,12 +25,7 @@ import {
 } from "../providers/provider.ts";
 import { claimDelivery, type Delivery, type DeliveryClaim } from "../storage/delivery-receipts.ts";
 import * as store from "../storage/mail-store.ts";
-import {
-  futureTime,
-  holdForReview,
-  scheduleSend,
-  ScheduledOnServer,
-} from "../sync/mail-schedule.ts";
+import { futureTime, holdForReview, scheduleSend } from "../sync/mail-schedule.ts";
 import { deleteComposerDraft, finalDraft, replyHeaders } from "./composer-draft.ts";
 import {
   draftFingerprint,
@@ -120,13 +119,10 @@ const schedule = Effect.fn("Mail.schedule")(function* (
   );
   if (Result.isFailure(scheduled)) {
     const error = scheduled.failure;
-    if (error instanceof SendUncertain) {
-      const serverId =
-        error instanceof ScheduledOnServer
-          ? error.serverId
-          : message.provider.cancelScheduledSend
-            ? (error.draftId ?? draft)
-            : undefined;
+    if (error._tag === "ScheduledOnServer")
+      return yield* review(message, error.serverId, error.serverId);
+    if (error._tag === "SendUncertain") {
+      const serverId = message.provider.cancelScheduledSend ? (error.draftId ?? draft) : undefined;
       return yield* review(
         message,
         error.draftId ?? serverId ?? draft ?? session.draftId,
@@ -140,14 +136,13 @@ const schedule = Effect.fn("Mail.schedule")(function* (
   return { status: "scheduled" } as const;
 });
 
-class DeliveryFailed extends Error {
-  constructor(
-    cause: Error,
-    readonly savedToDrafts: boolean,
-  ) {
-    super(cause.message, { cause });
-  }
-}
+class DeliveryFailed extends Data.TaggedError("DeliveryFailed")<{
+  cause: Error;
+  savedToDrafts: boolean;
+}> {}
+
+const isDeliveryFailed = (error: Error): error is DeliveryFailed =>
+  Predicate.isTagged(error, "DeliveryFailed");
 
 const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?: string) {
   const { accountId, provider, mail, session } = message;
@@ -180,13 +175,7 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
         return sent.success;
       }
       const error = sent.failure;
-      if (
-        !owner.current() ||
-        message.context ||
-        message.expectRevision ||
-        error instanceof SendUncertain ||
-        provider.errorKind(error) !== "notFound"
-      )
+      if (!owner.current() || message.context || message.expectRevision || !isNotFound(error))
         return yield* Effect.fail(error);
       // A refused send and a confirmed missing draft are both required before sending directly.
       const version = yield* provider
@@ -205,9 +194,11 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
   if (Result.isFailure(result)) {
     const error = result.failure;
     const existing = gone ? undefined : (draft ?? session.draftId);
-    if (error instanceof SendUncertain) return yield* review(message, error.draftId ?? existing);
-    if (!owner.current() || (draft && error instanceof UserError)) return yield* Effect.fail(error);
-    if (draft && !gone) return yield* Effect.fail(new DeliveryFailed(error, true));
+    if (S.is(SendUncertain)(error)) return yield* review(message, error.draftId ?? existing);
+    if (!owner.current() || (draft && Predicate.isTagged(error, "UserError")))
+      return yield* Effect.fail(error);
+    if (draft && !gone)
+      return yield* Effect.fail(new DeliveryFailed({ cause: error, savedToDrafts: true }));
     const saved = yield* Effect.result(
       provider.saveDraft(accountId, { ...mail, draftId: existing }),
     );
@@ -216,7 +207,9 @@ const deliver = Effect.fn("Mail.deliver")(function* (message: Submission, draft?
       session.remember(draft.draftId, message.fingerprint, draft.messageId, draft.revision);
       yield* mirrorDraft(owner, draft, mail);
     }
-    return yield* Effect.fail(new DeliveryFailed(error, Result.isSuccess(saved)));
+    return yield* Effect.fail(
+      new DeliveryFailed({ cause: error, savedToDrafts: Result.isSuccess(saved) }),
+    );
   }
 
   const { messageId } = result.success;
@@ -236,8 +229,8 @@ function lateDelivery({ accountId, mail, session }: Envelope, exit: Exit.Exit<De
     accountId,
     subject,
     status: "failed",
-    reason: error.message,
-    savedToDrafts: error instanceof DeliveryFailed && error.savedToDrafts,
+    reason: isDeliveryFailed(error) ? error.cause.message : error.message,
+    savedToDrafts: isDeliveryFailed(error) && error.savedToDrafts,
   });
 }
 
@@ -342,7 +335,9 @@ const sendMessage = Effect.fn("Mail.sendMessage")(function* (params: SendMessage
     submit(message, asString(params.replyToMessageId), params.scheduledAt),
   );
   if (params.scheduledAt !== undefined) return yield* Effect.uninterruptible(work);
-  const outcome = yield* withinBudget(work, (exit) => lateDelivery(message, exit));
+  const outcome = yield* withinBudget(work, (exit) => lateDelivery(message, exit)).pipe(
+    Effect.mapError((error) => (isDeliveryFailed(error) ? error.cause : error)),
+  );
   return Option.getOrElse(outcome, () => ({ status: "pending" }) as const);
 });
 

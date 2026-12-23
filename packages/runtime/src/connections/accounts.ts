@@ -1,3 +1,4 @@
+import { MailboxRejected } from "@otter/contracts/failures";
 import * as Effect from "effect/Effect";
 import {
   ACCOUNT_SERVICES,
@@ -8,7 +9,7 @@ import {
   type ResourceKind,
 } from "@otter/contracts";
 import type { MailAccount } from "@otter/contracts/mail-model";
-import type { SignInCancelledError } from "../identity/google.ts";
+import { requestFailure } from "./provider-failure.ts";
 import { background } from "../background.ts";
 import { attempt, evaluate, RequestOrigin } from "../effects.ts";
 import { broadcast } from "../events.ts";
@@ -67,7 +68,12 @@ export const saveOutlookAccount = Effect.fn("Connections.saveMicrosoft")(functio
       yield* evaluate(() => assertActive());
       if (existing && (existing.provider !== "outlook" || existing.sharedVia)) {
         yield* attempt(() => platform().microsoft?.removeTokens(signIn.email) ?? Promise.resolve());
-        return yield* Effect.fail(new Error(`${signIn.email} is already added.`));
+        return yield* Effect.fail(
+          new MailboxRejected({
+            message: `${signIn.email} is already added.`,
+            reason: "duplicate",
+          }),
+        );
       }
       const account = store.grantedAccount(
         {
@@ -90,10 +96,7 @@ export const saveOutlookAccount = Effect.fn("Connections.saveMicrosoft")(functio
 });
 
 export const signIn = Effect.fn("Connections.signIn")(
-  function* (
-    provider: "google" | "microsoft",
-    options?: ConnectionOptions,
-  ): Effect.fn.Return<MailAccount, Error | SignInCancelledError> {
+  function* (provider: "google" | "microsoft", options?: ConnectionOptions) {
     const email = typeof options?.email === "string" ? options.email : undefined;
     const check = store.captureAuthorization(email);
     const origin = yield* RequestOrigin;
@@ -144,6 +147,7 @@ export const signIn = Effect.fn("Connections.signIn")(
       assertActive,
     );
   },
+  Effect.mapError(requestFailure),
   Effect.catchTag("SignInCancelledError", () => Effect.succeed(null)),
 );
 

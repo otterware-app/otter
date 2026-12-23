@@ -1,5 +1,5 @@
-import { answering } from "@otter/runtime/testing";
-import { gate as makeGate } from "@otter/runtime/testing";
+import { ProviderOffline } from "@otter/contracts/failures";
+import { answering, gate as makeGate } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -48,25 +48,15 @@ function exchange({ client, since, mutations }: AgentSyncRequest): AgentSyncResp
   };
 }
 
-class RelayError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 let beforeListing: (() => Promise<void>) | undefined;
 const account = { user: { id: "u1" } as { id: string } | null };
 
 vi.mock("@otter/runtime/identity/otter-account", () => ({
-  RelayError,
   OTTER_SIGNED_OUT_MESSAGE: "Signed out",
   getOtterUser: () => account.user,
   onOtterAccountChange: () => {},
   relayRequest: answering(async (method: string, route: string, body: unknown) => {
-    if (relay.down) throw new RelayError(0, "offline");
+    if (relay.down) throw new ProviderOffline({ status: 0, message: "offline" });
     if (route === "/v1/agent-sync") return exchange(structuredClone(body as AgentSyncRequest));
     const email = decodeURIComponent(route.split("/")[3]?.split("?")[0] ?? "");
     if (method === "PUT") relay.linked.add(email);

@@ -1,4 +1,3 @@
-import * as S from "effect/Schema";
 /**
  * `window.desktopBridge` in a browser: the same API the desktop's preload
  * gives the renderer, backed by the mail backend (backend.ts: a Web Worker
@@ -10,6 +9,11 @@ import * as S from "effect/Schema";
  * pickers, Google's and Microsoft's sign-in popups). Those start right when the renderer
  * invokes the channel, and the backend's request picks up what they return.
  */
+
+import { signInRedirect } from "@otter/contracts/rpc/account";
+import { ipc } from "@otter/client/bridge";
+import type { Port } from "@otter/contracts/rpc/transport";
+import * as S from "effect/Schema";
 
 import type { DesktopBridge, NativeThemeInfo, ThemeSource } from "@otter/contracts";
 
@@ -136,10 +140,9 @@ const pageChannels: Record<string, (params: unknown) => unknown> = {
   "edit:nativeRedo": () => document.execCommand("redo"),
 };
 
-async function invoke<T>(channel: string, params?: unknown): Promise<T> {
-  const local = pageChannels[channel];
-  if (local) return (await local(params)) as T;
-
+const rpc: Port = (request, respond) => {
+  if (request._tag !== "Request") return backend.rpc(request, respond);
+  const { tag: channel, payload: params } = request;
   const preparation = __DEMO__ ? undefined : prepareSignIn(channel, params);
   let started = preparation?.action;
   if (
@@ -158,34 +161,43 @@ async function invoke<T>(channel: string, params?: unknown): Promise<T> {
     if (params.owner === null || typeof params.owner === "string") cancelSignIn(params.owner);
   }
 
-  if (channel === "otter:signIn") {
-    const result = await backend.invoke<{ redirectTo?: string } | null>(channel, {
-      ...(params as object),
-      callbackURL: location.href,
-    });
-    if (result?.redirectTo) {
-      sessionStorage.setItem(ADD_OWN_MAILBOX, "1");
-      location.assign(result.redirectTo);
-    }
-    return result as T;
-  }
   if (channel === "otter:signOut" && !__DEMO__) {
     const form = document.createElement("form");
     form.method = "post";
     form.action = `${RELAY_URL}/v1/auth/browser-sign-out/start`;
     document.body.appendChild(form);
     form.submit();
-    return undefined as T;
+    respond({
+      _tag: "Exit",
+      requestId: request.id,
+      exit: { _tag: "Success", value: { user: null, realtime: "off" } },
+    });
+    return;
   }
-  let result: T;
-  try {
-    result = await backend.invoke<T>(channel, params, started);
-  } finally {
-    preparation?.close();
-  }
-  if (channel === "otter:signOut" || channel === "otter:deleteAccount") location.assign("/");
-  return result;
-}
+  const message =
+    channel === "otter:signIn" ? { ...request, payload: { callbackURL: location.href } } : request;
+  backend.rpc(
+    message,
+    (response) => {
+      if (response._tag === "Exit") {
+        preparation?.close();
+        if (response.exit._tag === "Success") {
+          if (channel === "otter:signIn") {
+            const result = response.exit.value;
+            if (S.is(signInRedirect)(result)) {
+              sessionStorage.setItem(ADD_OWN_MAILBOX, "1");
+              location.assign(result.redirectTo);
+            }
+          }
+          if (channel === "otter:signOut" || channel === "otter:deleteAccount")
+            location.assign("/");
+        }
+      }
+      respond(response);
+    },
+    started,
+  );
+};
 
 // ── Theme (a browser can't change prefers-color-scheme; store the choice) ──
 
@@ -225,7 +237,8 @@ export const webBridge: DesktopBridge = {
     menuBar: false,
     windowGlass: false,
   },
-  invoke,
+  rpc,
+  shell: async (name, params) => pageChannels[name]?.(params),
   on(channel, listener) {
     let set = listeners.get(channel);
     if (!set) listeners.set(channel, (set = new Set()));
@@ -266,7 +279,7 @@ if ("Notification" in window && Notification.permission === "default") {
 }
 
 async function addOwnMailbox(email: string, owner: string | null): Promise<void> {
-  const accounts = await invoke<{ email: string; signedOut?: boolean }[]>("connections:accounts");
+  const accounts = await ipc("connections:accounts");
   if (accounts.some((a) => a.email.toLowerCase() === email && !a.signedOut)) return;
   const me = await fetch(`${RELAY_URL}/v1/me`, { credentials: "include" })
     .then((r) => (r.ok ? r.json().then(readMethods) : null))
@@ -274,9 +287,9 @@ async function addOwnMailbox(email: string, owner: string | null): Promise<void>
   // Before Otter Accounts named sign-in methods, every account was a Google one.
   const methods = me?.user.signInMethods ?? ["google"];
   if (methods.includes("google"))
-    void invoke("connections:connect", { provider: "google", owner, email });
+    void ipc("connections:connect", { provider: "google", owner, email });
   else if (methods.includes("microsoft") && me?.outlook) {
-    void invoke("connections:connect", { provider: "microsoft", owner, email });
+    void ipc("connections:connect", { provider: "microsoft", owner, email });
   }
 }
 
@@ -286,14 +299,12 @@ async function addOwnMailbox(email: string, owner: string | null): Promise<void>
  */
 export async function requireOtterAccount(): Promise<void> {
   if (__DEMO__) return;
-  const state = await invoke<{ user: { email: string } | null; accountDataId?: string }>(
-    "otter:getState",
-  );
-  if (!state.user) await invoke("otter:signIn");
+  const state = await ipc("otter:getState");
+  if (!state.user) await ipc("otter:signIn");
   const owner = state.accountDataId ?? null;
   const redirected = redirectedConnection(owner);
   if (redirected && state.user) {
-    void invoke("connections:connect", redirected);
+    void ipc("connections:connect", redirected);
   } else if (state.user && sessionStorage.getItem(ADD_OWN_MAILBOX)) {
     sessionStorage.removeItem(ADD_OWN_MAILBOX);
     void addOwnMailbox(state.user.email.toLowerCase(), owner);

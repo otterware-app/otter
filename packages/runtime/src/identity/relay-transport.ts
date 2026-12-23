@@ -4,7 +4,13 @@ import * as Effect from "effect/Effect";
 import { attempt } from "../effects.ts";
 import { requestTimeout } from "../pool.ts";
 import { platform } from "../platform.ts";
-import { RelayError } from "./errors.ts";
+import {
+  connectionFailure,
+  providerRefusal,
+  retryAt,
+  type ProviderFailure,
+} from "../connections/provider-failure.ts";
+import { OperationFailed } from "@otter/contracts/failures";
 
 const refusal = S.Struct({ error: S.optional(S.String) });
 const readRefusalOption = S.decodeUnknownOption(refusal);
@@ -14,7 +20,7 @@ export const request = Effect.fnUntraced(function* <T = unknown>(
   route: string,
   opts: { body?: unknown; token?: string | null; signal?: AbortSignal } = {},
   host = platform(),
-): Effect.fn.Return<T, Error | RelayError> {
+): Effect.fn.Return<T, OperationFailed | ProviderFailure> {
   return yield* Effect.acquireUseRelease(
     Effect.sync(() => requestTimeout(20_000, opts.signal)),
     ({ signal }) =>
@@ -31,8 +37,8 @@ export const request = Effect.fnUntraced(function* <T = unknown>(
             signal,
           }),
         ).pipe(
-          Effect.mapError(
-            (err) => new RelayError(0, `Can't reach Otter's servers (${String(err)}).`),
+          Effect.mapError((err) =>
+            connectionFailure(err, `Can't reach Otter's servers (${String(err)}).`),
           ),
         );
         if (!response.ok) {
@@ -41,10 +47,18 @@ export const request = Effect.fnUntraced(function* <T = unknown>(
           );
           const error = Option.getOrUndefined(readRefusalOption(raw))?.error;
           return yield* Effect.fail(
-            new RelayError(response.status, error || `The relay answered ${response.status}.`),
+            providerRefusal(
+              response.status,
+              error || `The relay answered ${response.status}.`,
+              retryAt(response.headers.get("Retry-After")),
+            ),
           );
         }
-        return response.status === 204 ? null : yield* attempt(() => response.json());
+        return response.status === 204
+          ? null
+          : yield* attempt(() => response.json()).pipe(
+              Effect.mapError((error) => new OperationFailed({ message: error.message })),
+            );
       }),
     (deadline, exit) =>
       Effect.sync(() => (exit._tag === "Failure" ? deadline.abort() : deadline.done())),

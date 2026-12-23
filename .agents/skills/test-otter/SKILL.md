@@ -58,7 +58,7 @@ headless browser from the shell uses the same size).
 Navigate to the dev server URL with `preview_navigate`, then use
 `preview_snapshot` and T3's interaction tools. `preview_evaluate` can call the
 backend directly, e.g.
-`window.desktopBridge.invoke("gmail:listAccounts")`. Keep using the same tab.
+`window.desktopBridge.rpc({ _tag: "Request", id: Date.now(), tag: "gmail:listAccounts", headers: [], payload: undefined }, console.log)`. Keep using the same tab.
 
 ## Reset
 

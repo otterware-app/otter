@@ -11,15 +11,15 @@ const notice = vi.fn();
 const storage = new Map<string, string>();
 vi.mock("@otter/client/host", () => ({ host: () => ({ notice, storage }) }));
 
-const events = new Map<string, () => void>();
+const events = new Map<string, (value: null) => void>();
 
 beforeEach(() => {
   notice.mockClear();
   storage.clear();
   events.clear();
   vi.stubGlobal("desktopBridge", {
-    invoke: () => new Promise(() => {}),
-    on: (name: string, listener: () => void) => {
+    rpc: () => {},
+    on: (name: string, listener: (value: null) => void) => {
       events.set(name, listener);
       return () => events.delete(name);
     },
@@ -44,7 +44,7 @@ it("runs a change from the first render, before the session began, until the acc
   expect(await startChange()(write)).toEqual({ value: "created" });
 
   const confirm = startChange();
-  events.get("otterDrive:account")!();
+  events.get("otterDrive:account")!(null);
   expect(await confirm(write)).toBeNull();
   expect(write).toHaveBeenCalledOnce();
 });

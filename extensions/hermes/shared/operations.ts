@@ -1,5 +1,4 @@
-import type { ProvidersState } from "@otter/contracts/agent-model";
+import type { Calls } from "@otter/contracts/rpc/schema";
+import type { Hermes } from "@otter/contracts/rpc/agents";
 
-export interface HermesCalls {
-  "agent:connectHermes"(params: { agent: string; baseUrl: string; apiKey: string }): ProvidersState;
-}
+export type HermesCalls = Calls<typeof Hermes>;

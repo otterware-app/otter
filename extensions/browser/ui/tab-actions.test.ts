@@ -25,7 +25,7 @@ vi.mock("./host", () => ({ uiHost: () => ({ closeChatPage: closeChatTab }) }));
 const invoke = vi.fn(async () => {});
 beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
-  vi.stubGlobal("desktopBridge", { invoke });
+  vi.stubGlobal("desktopBridge", { shell: invoke });
   useBrowser.setState({ tabs: [], activeId: null, revealed: 0 });
 });
 

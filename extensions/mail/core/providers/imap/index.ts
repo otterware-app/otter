@@ -1,59 +1,23 @@
-import { protocolFailure } from "../../protocols/common.ts";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { IMAP_CAPABILITIES } from "@otter/contracts";
 
 import { mailboxSession } from "@otter/runtime/connections/session";
-import { ImapError, MailProtocolError } from "../../protocols/index.ts";
+
 import { hasImapPassword } from "@otter/runtime/connections/imap-passwords";
-import type { ErrorKind, MailProvider } from "../provider.ts";
-import { closeImap, FolderChanged, failedServer } from "./connection.ts";
+import {
+  mailRequest,
+  type MailProvider,
+  deliveryFailure,
+  type SubmissionContext,
+} from "../provider.ts";
+import { closeImap } from "./connection.ts";
 import { forgetFolders } from "./folders.ts";
 import * as reads from "./reads.ts";
 import * as send from "./send.ts";
 import { backfillDeliveredTo, needsDeliveredTo, readLabels, syncImap } from "./sync.ts";
 import { watchInbox } from "./watch.ts";
 import * as writes from "./writes.ts";
-
-const reasonOf = (error: MailProtocolError) =>
-  error instanceof ImapError ? error.reason : protocolFailure(error);
-function errorKind(err: unknown): ErrorKind | null {
-  if (err instanceof reads.MessageGone) return "notFound";
-  if (!(err instanceof MailProtocolError)) return null;
-  switch (reasonOf(err)._tag) {
-    case "ProviderSignedOut":
-      return "auth";
-    case "ProviderRateLimited":
-      return "rateLimit";
-    case "ProviderOffline":
-    case "ProviderTimedOut":
-      return "network";
-    default:
-      return null;
-  }
-}
-
-function describeError(err: unknown): string {
-  if (err instanceof FolderChanged) return err.message;
-  if (err instanceof MailProtocolError) {
-    const where = failedServer.get(err);
-    const host = where?.host ?? "the mail server";
-    const reason = reasonOf(err);
-    if (reason._tag === "ProviderSignedOut")
-      return `Wrong password for ${where?.user ?? "this mailbox"}`;
-    if (/certificate|self[- ]signed|CERT_|unable to verify/i.test(err.message)) {
-      return `${host}'s certificate isn't trusted. Check the server name`;
-    }
-    if (err.kind === "network" && reason._tag === "ProviderRateLimited")
-      return "Too many connections, retrying shortly";
-    if (reason._tag === "ProviderOffline") return `Can't reach ${host}. Retrying`;
-    if (reason._tag === "ProviderTimedOut") return `${host} isn't answering. Retrying`;
-    const text = (err as { serverText?: string }).serverText || err.message;
-    return `${host}: ${text.slice(0, 200)}`;
-  }
-  const text = String(err);
-  return text.length > 240 ? `${text.slice(0, 240)}…` : text;
-}
 
 export const resetImapConnection = Effect.fnUntraced(function* (accountId: string) {
   const owner = mailboxSession(accountId);
@@ -69,44 +33,43 @@ export const imapProvider = {
 
   isSignedIn: hasImapPassword,
   signedOutMessage: "Enter this mailbox's password to sync it.",
-  removeAccount: resetImapConnection,
+  removeAccount: mailRequest(resetImapConnection),
 
-  sync: syncImap,
-  needsBackfill: needsDeliveredTo,
-  backfill: backfillDeliveredTo,
-  errorKind,
-  describeError,
+  sync: mailRequest(syncImap),
+  needsBackfill: mailRequest(needsDeliveredTo),
+  backfill: mailRequest(backfillDeliveredTo),
 
   watch: watchInbox,
 
-  listLabels: readLabels,
+  listLabels: mailRequest(readLabels),
   currentMessageId: reads.currentId,
-  getSummaries: reads.getSummaries,
-  getMessage: reads.getMessage,
-  fetchAttachment: reads.fetchAttachment,
-  getReplyHeaders: reads.getReplyHeaders,
-  getUnsubscribeHeaders: reads.getUnsubscribeHeaders,
+  getSummaries: mailRequest(reads.getSummaries),
+  getMessage: mailRequest(reads.getMessage),
+  fetchAttachment: mailRequest(reads.fetchAttachment),
+  getReplyHeaders: mailRequest(reads.getReplyHeaders),
+  getUnsubscribeHeaders: mailRequest(reads.getUnsubscribeHeaders),
 
-  modifyMessage: writes.modifyMessage,
-  modifyThread: writes.modifyThread,
-  trashMessage: writes.trashMessage,
-  trashThread: writes.trashThread,
-  untrashMessage: writes.untrashMessage,
-  untrashThread: writes.untrashThread,
-  markRead: writes.markRead,
-  deleteForever: writes.deleteForever,
-  emptyFolder: writes.emptyFolder,
+  modifyMessage: mailRequest(writes.modifyMessage),
+  modifyThread: mailRequest(writes.modifyThread),
+  trashMessage: mailRequest(writes.trashMessage),
+  trashThread: mailRequest(writes.trashThread),
+  untrashMessage: mailRequest(writes.untrashMessage),
+  untrashThread: mailRequest(writes.untrashThread),
+  markRead: mailRequest(writes.markRead),
+  deleteForever: mailRequest(writes.deleteForever),
+  emptyFolder: mailRequest(writes.emptyFolder),
 
-  createLabel: writes.createLabel,
-  updateLabel: writes.updateLabel,
-  deleteLabel: writes.deleteLabel,
+  createLabel: mailRequest(writes.createLabel),
+  updateLabel: mailRequest(writes.updateLabel),
+  deleteLabel: mailRequest(writes.deleteLabel),
 
-  send: send.send,
-  sendDraft: send.sendDraft,
-  sendRaw: (accountId, raw) => send.sendRaw(accountId, raw),
+  send: (accountId, mail) => send.send(accountId, mail).pipe(Effect.mapError(deliveryFailure)),
+  sendDraft: (accountId, draftId, mail, context?: SubmissionContext) =>
+    send.sendDraft(accountId, draftId, mail, context).pipe(Effect.mapError(deliveryFailure)),
+  sendRaw: (accountId, raw) => send.sendRaw(accountId, raw).pipe(Effect.mapError(deliveryFailure)),
 
   saveDraft: send.saveDraft,
   deleteDraft: send.deleteDraft,
-  getDraftVersion: send.getDraftVersion,
-  findDraftId: send.findDraftId,
+  getDraftVersion: mailRequest(send.getDraftVersion),
+  findDraftId: mailRequest(send.findDraftId),
 } satisfies MailProvider;

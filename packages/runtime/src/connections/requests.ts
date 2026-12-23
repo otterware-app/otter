@@ -1,3 +1,5 @@
+import * as Predicate from "effect/Predicate";
+import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
@@ -14,13 +16,14 @@ export type Opened = {
   mark(step: "queued" | "signedIn" | "answered" | "read"): void;
 };
 
-export class SyncCancelled extends Error {
+export const isSyncCancelled = (error: unknown): error is SyncCancelled =>
+  Predicate.isTagged(error, "SyncCancelled");
+
+export class SyncCancelled extends Data.TaggedError("SyncCancelled")<{ message: string }> {
   constructor(accountId: string) {
-    super(`sync cancelled: ${accountId} was removed`);
+    super({ message: `sync cancelled: ${accountId} was removed` });
   }
 }
-
-export type ErrorKind = "rateLimit" | "network" | "notFound" | "auth";
 
 const rank = { opened: 0, user: 1, sync: 2, backfill: 3, prefetch: 4 };
 

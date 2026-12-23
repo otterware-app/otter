@@ -6,7 +6,7 @@ const page = vi.hoisted(() => ({ onEffect: (_effect: unknown) => {} }));
 vi.mock("./backend", () => ({
   connectBackend: (options: typeof page) => {
     page.onEffect = options.onEffect;
-    return { invoke: vi.fn(), resume: vi.fn() };
+    return { rpc: vi.fn(), resume: vi.fn() };
   },
 }));
 vi.mock("./connection-sign-in", () => ({}));
@@ -93,8 +93,8 @@ it("opens what the notification is about", async () => {
     ["mail:open", undefined],
   ]);
   expect(window.focus).toHaveBeenCalledTimes(4);
-  expect(await webBridge.invoke("window:takePendingOpenMessage")).toEqual(open);
-  expect(await webBridge.invoke("window:takePendingOpenMessage")).toBeNull();
+  expect(await webBridge.shell!("window:takePendingOpenMessage")).toEqual(open);
+  expect(await webBridge.shell!("window:takePendingOpenMessage")).toBeNull();
 });
 
 it("dismisses by owner, ID or chat, and never one already closed", async () => {

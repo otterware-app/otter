@@ -14,7 +14,7 @@ import {
   type ApprovalDecision,
   type ChatEvent,
   type Emit,
-  type TurnRefused,
+  type TurnFailure,
   type ResumeTurnInput,
   type SendTurnInput,
 } from "@otter/contracts/agent-provider";
@@ -96,7 +96,7 @@ export const makeTurns = Effect.gen(function* () {
   function runTurn(
     kind: string,
     requestId: string,
-    run: (emit: Emit) => Effect.Effect<void, Error | TurnRefused>,
+    run: (emit: Emit) => Effect.Effect<void, TurnFailure>,
     crashed: string,
     endsWhenSettled = false,
   ): void {

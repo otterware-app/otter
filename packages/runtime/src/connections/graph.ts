@@ -12,17 +12,28 @@
  * work waits out a 429; the user's own requests retry a few times, then fail.
  */
 
-import { recordKey } from "@otter/contracts/formats";
-import * as Option from "effect/Option";
-import * as S from "effect/Schema";
-import * as Effect from "effect/Effect";
-import * as Result from "effect/Result";
 import {
+  isProviderFailure,
+  isNotFound,
+  ProviderSignedOut,
+  OperationFailed,
+  SendUncertain,
+  CalendarWriteUncertain,
+} from "@otter/contracts/failures";
+import { isSyncCancelled, CurrentLane, requestSlots, type Lane, type Opened } from "./requests.ts";
+import {
+  providerFailure,
   ProviderRateLimited,
   providerRefusal,
   retryAt,
   type ProviderFailure,
 } from "./provider-failure.ts";
+
+import { recordKey } from "@otter/contracts/formats";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
 import { backendCache } from "../cache.ts";
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "../identity/microsoft.ts";
 import { attempt, evaluate } from "../effects.ts";
@@ -30,7 +41,8 @@ import { platform } from "../platform.ts";
 import { nextTurn } from "../pool.ts";
 import { sharedMailbox } from "./account-store.ts";
 import { mailboxSession } from "./session.ts";
-import { CurrentLane, requestSlots, type ErrorKind, type Lane, type Opened } from "./requests.ts";
+
+export { isNotFound };
 
 export const GRAPH = "https://graph.microsoft.com/v1.0";
 export const GRAPH_BETA = "https://graph.microsoft.com/beta";
@@ -42,29 +54,17 @@ const BACKGROUND_MAX_RETRIES = 6;
 const BACKGROUND_TRANSIENT_RETRIES = 3;
 const COOLDOWN_MS = 30_000;
 
-export class GraphError extends Error {
-  readonly _tag = "GraphError";
-  readonly reason: ProviderFailure;
-
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    detail: string,
-    retryAt: number | null = null,
-  ) {
-    super(
-      `Microsoft Graph error: ${status}${code ? ` ${code}` : ""}${detail ? `: ${detail}` : ""}`,
-    );
-    this.name = "GraphError";
-    this.reason =
-      status === 503
-        ? new ProviderRateLimited({ status, code, message: this.message, retryAt })
-        : providerRefusal(status, this.message, retryAt, code);
-  }
-
-  get throttled(): boolean {
-    return this.status === 429;
-  }
+export function graphFailure(
+  status: number,
+  code: string,
+  detail: string,
+  retryAt: number | null = null,
+): ProviderFailure {
+  const message = `Microsoft Graph error: ${status}${code ? ` ${code}` : ""}${detail ? `: ${detail}` : ""}`;
+  if (status === 503) return new ProviderRateLimited({ status, code, message, retryAt });
+  if (status === 403 && /claims|token|authenticat|consent/i.test(message))
+    return new ProviderSignedOut({ status, code, message });
+  return providerRefusal(status, message, retryAt, code);
 }
 
 function parseError(body: string): { code: string; message: string } {
@@ -76,63 +76,34 @@ function parseError(body: string): { code: string; message: string } {
   }
 }
 
-export function isNetworkError(err: unknown): boolean {
-  if (!(err instanceof Error) || err instanceof GraphError) return false;
-  return (
-    err.name === "TimeoutError" ||
-    err.name === "AbortError" ||
-    // Expo's fetch on iOS: a body still being read when the timeout aborts it (the app slept through it).
-    /fetch failed|request has been canceled|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|network/i.test(
-      `${err.message} ${String(err.cause ?? "")}`,
-    )
-  );
+export function graphRequestFailure(error: Error) {
+  if (
+    S.is(SendUncertain)(error) ||
+    S.is(CalendarWriteUncertain)(error) ||
+    S.is(OperationFailed)(error) ||
+    isSyncCancelled(error)
+  )
+    return error;
+  if (error.message.includes(OUTLOOK_SIGNED_OUT_MESSAGE))
+    return new ProviderSignedOut({ message: error.message });
+  return providerFailure(error);
 }
-
-export const isNotFound = (err: unknown): boolean =>
-  err instanceof GraphError && (err.status === 404 || err.code === "ErrorItemNotFound");
 
 /**
  * Graph couldn't look up a subscription's notification address to validate it: DNS on
  * Microsoft's side. The device polls and subscribes again on its next sync.
  */
 export const isUnresolvedNotificationUrl = (err: unknown): boolean =>
-  err instanceof GraphError && err.status === 400 && /failed to resolve domain/i.test(err.message);
+  isProviderFailure(err) && err.status === 400 && /failed to resolve domain/i.test(err.message);
 
 /**
  * Outlook refusing this sign-in one thing (a folder it may not read), not
  * refusing the sign-in: a 403 that isn't a challenge to sign in again.
  */
 export const isAccessDenied = (err: unknown): boolean =>
-  err instanceof GraphError &&
+  isProviderFailure(err) &&
   err.status === 403 &&
   !/claims|token|authenticat|consent/i.test(err.message);
-
-export function errorKind(err: unknown): ErrorKind | null {
-  if (err instanceof GraphError && err.reason._tag === "ProviderRateLimited") return "rateLimit";
-  // A gateway between us and the mailbox timed out or failed (Outlook's own retries spent).
-  if (err instanceof GraphError && (err.status === 502 || err.status === 504)) return "network";
-  if (isNetworkError(err)) return "network";
-  if (isNotFound(err)) return "notFound";
-  if (err instanceof GraphError && (err.status === 401 || err.status === 403)) return "auth";
-  if (String(err).includes(OUTLOOK_SIGNED_OUT_MESSAGE)) return "auth";
-  return null;
-}
-
-export function describeError(err: unknown): string {
-  if (err instanceof GraphError) {
-    if (err.throttled) return "Outlook is limiting requests right now. Retrying shortly";
-    if (err.status === 401) return OUTLOOK_SIGNED_OUT_MESSAGE;
-    if (err.status === 403) {
-      return "Outlook refused access to this mailbox. Sign in to it again to allow Otter";
-    }
-    if (err.status >= 500) return "Outlook is having trouble right now. Retrying shortly";
-    return err.message.replace(/^Microsoft Graph error: /, "Outlook error ").slice(0, 240);
-  }
-  if (isNetworkError(err)) return "Can't reach Outlook. Retrying when the connection is back";
-  const text = String(err);
-  if (text.includes(OUTLOOK_SIGNED_OUT_MESSAGE)) return OUTLOOK_SIGNED_OUT_MESSAGE;
-  return text.length > 240 ? `${text.slice(0, 240)}…` : text;
-}
 
 const slots = backendCache(() => new Map<string, ReturnType<typeof requestSlots>>());
 const cooldownUntil = backendCache(() => new Map<string, number>());
@@ -153,7 +124,7 @@ export type GraphInit = {
   prefer?: string[];
   headers?: Record<string, string>;
   /** Never repeated: a request that may have taken effect (a send). */
-  onUncertain?: (cause: unknown) => Error;
+  onUncertain?: (cause: unknown) => SendUncertain | CalendarWriteUncertain;
   retryOn429?: boolean;
   /** Check before authorization, submission and retries when the caller can be superseded. */
   assertActive?: () => void;
@@ -184,14 +155,16 @@ type Call = {
   assertMailboxOpen: Effect.Effect<void, Error>;
 };
 
-type Refusal = { kind: "refused"; error: GraphError; retryAfterMs: number };
+type Refusal = { kind: "refused"; error: ProviderFailure; retryAfterMs: number };
 type Attempt<T> = { kind: "answered"; value: T } | { kind: "unsent"; error: Error } | Refusal;
 type Retries = { tokenRefreshed: boolean; throttled: number; transient: number };
 type ReadBody<T> = (response: Response) => Promise<T>;
 
 /** What may have taken effect (`onUncertain`) is seen through, never interrupted. */
 const request = <T>(accountId: string, path: string, init: GraphInit, readBody: ReadBody<T>) => {
-  const asking = askUntilAnswered(accountId, path, init, readBody);
+  const asking = askUntilAnswered(accountId, path, init, readBody).pipe(
+    Effect.mapError(graphRequestFailure),
+  );
   return init.onUncertain ? Effect.uninterruptible(asking) : asking;
 };
 
@@ -218,7 +191,8 @@ const askUntilAnswered = Effect.fnUntraced(function* <T>(
     const readyToRetry =
       tried.kind === "refused"
         ? yield* recoverFromRefusal(call, tried, retries)
-        : isNetworkError(tried.error) && (yield* waitOutTransient(call, 2000, retries));
+        : ["ProviderTimedOut", "ProviderOffline"].includes(graphRequestFailure(tried.error)._tag) &&
+          (yield* waitOutTransient(call, 2000, retries));
     if (!readyToRetry) return yield* Effect.fail(tried.error);
   }
 });
@@ -291,7 +265,7 @@ const exchange = Effect.fnUntraced(function* <T>(
   }
   const answer = sent.success;
   if (answer.kind === "refused") {
-    const { status } = answer.error;
+    const { status = 0 } = answer.error;
     if (onUncertain && (status === 408 || status >= 500))
       return yield* Effect.fail(onUncertain(answer.error));
     return answer;
@@ -340,7 +314,7 @@ function send(call: Call, token: string, body: string | undefined, signal: Abort
 function readRefusal(response: Response, text: string): Refusal {
   const { status, headers } = response;
   const { code, message } = parseError(text);
-  const error = new GraphError(status, code, message, retryAt(headers.get("Retry-After")));
+  const error = graphFailure(status, code, message, retryAt(headers.get("Retry-After")));
   const retryAfterMs = (parseInt(headers.get("Retry-After") ?? "", 10) || 0) * 1000;
   return { kind: "refused", error, retryAfterMs };
 }
@@ -361,14 +335,14 @@ const recoverFromRefusal = Effect.fnUntraced(function* (
   refusal: Refusal,
   retries: Retries,
 ) {
-  const { status, reason } = refusal.error;
-  if (reason._tag === "ProviderSignedOut" && !retries.tokenRefreshed) {
+  const { status = 0, _tag } = refusal.error;
+  if (_tag === "ProviderSignedOut" && status === 401 && !retries.tokenRefreshed) {
     const { auth, login } = yield* evaluate(() => microsoftLogin(call.accountId));
     yield* attempt(() => auth.getAccessToken(login, { forceRefresh: true }));
     retries.tokenRefreshed = true;
     return true;
   }
-  if (reason._tag === "ProviderRateLimited" && (yield* waitOutThrottle(call, refusal, retries)))
+  if (_tag === "ProviderRateLimited" && (yield* waitOutThrottle(call, refusal, retries)))
     return true;
   return status >= 500 && (yield* waitOutTransient(call, 1000, retries));
 });
@@ -378,10 +352,10 @@ const waitOutThrottle = Effect.fnUntraced(function* (
   { error, retryAfterMs }: Refusal,
   retries: Retries,
 ) {
-  if (call.init.onUncertain && !(error.throttled && call.init.retryOn429)) return false;
+  if (call.init.onUncertain && !(error.status === 429 && call.init.retryOn429)) return false;
   const backoffMs =
     retryAfterMs > 0 ? retryAfterMs : Math.min(1000 * 2 ** retries.throttled, 32_000);
-  if (error.throttled)
+  if (error.status === 429)
     cooldownUntil().set(call.accountId, Date.now() + Math.max(backoffMs, COOLDOWN_MS));
   const maxRetries = call.lane ? BACKGROUND_MAX_RETRIES : FOREGROUND_RETRY_DELAYS_MS.length;
   if (retries.throttled >= maxRetries) return false;
@@ -404,30 +378,23 @@ export const askGraph = <A>(
   accountId: string,
   path: string,
   init: GraphInit = {},
-): Effect.Effect<A, Error | GraphError> =>
+) =>
   request(accountId, path, init, readJson).pipe(
     Effect.flatMap((value) =>
       S.decodeUnknownEffect(answer)(value).pipe(
         Effect.mapError(
-          (cause) => new Error("Outlook answered in a way Otter doesn't understand.", { cause }),
+          () =>
+            new OperationFailed({ message: "Outlook answered in a way Otter doesn't understand." }),
         ),
       ),
     ),
   );
 
 /** A request whose answer says nothing the caller needs. */
-export const tellGraph = (
-  accountId: string,
-  path: string,
-  init: GraphInit = {},
-): Effect.Effect<void, Error | GraphError> =>
+export const tellGraph = (accountId: string, path: string, init: GraphInit = {}) =>
   Effect.asVoid(request(accountId, path, init, readJson));
 
-export const askGraphBytes = (
-  accountId: string,
-  path: string,
-  init: GraphInit = {},
-): Effect.Effect<Uint8Array, Error | GraphError> =>
+export const askGraphBytes = (accountId: string, path: string, init: GraphInit = {}) =>
   request(accountId, path, init, async (response) => new Uint8Array(await response.arrayBuffer()));
 
 export type Page<T> = {
@@ -551,9 +518,9 @@ const readBatchRefusal = S.decodeUnknownOption(refusal);
 
 const readRefusalBody = S.decodeUnknownSync(refusal);
 
-export function batchError(response: BatchResponse): GraphError {
+export function batchError(response: BatchResponse): ProviderFailure {
   const error = Option.getOrUndefined(readBatchRefusal(response.body))?.error;
-  return new GraphError(response.status, error?.code ?? "", error?.message ?? "");
+  return graphFailure(response.status, error?.code ?? "", error?.message ?? "");
 }
 
 export const ok = (response: BatchResponse | undefined): boolean =>

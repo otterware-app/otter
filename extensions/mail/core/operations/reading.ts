@@ -1,3 +1,4 @@
+import { isNotFound } from "@otter/contracts/failures";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -52,11 +53,11 @@ const fetchThread = Effect.fn("Mail.fetchThread")(function* (
   thread: OpenThread,
   fetch: NonNullable<MailProvider["getThread"]>,
 ) {
-  const { accountId, threadId, alias, provider, session, counted } = thread;
+  const { accountId, threadId, alias, session, counted } = thread;
   const response = yield* Effect.result(fetch(accountId, threadId));
   if (!session.current()) return [];
   if (Result.isFailure(response)) {
-    if (provider.errorKind(response.failure) === "notFound") return [];
+    if (isNotFound(response.failure)) return [];
     return yield* keepCached(thread, response.failure);
   }
   const details = response.success;
@@ -80,7 +81,7 @@ const fetchMessageOfThread = Effect.fn("Mail.fetchMessageOfThread")(function* (
   const { accountId, threadId, alias, provider, session, counted } = thread;
   const response = yield* Effect.result(provider.getMessage(accountId, messageId));
   if (!session.current()) return [];
-  if (Result.isFailure(response) && provider.errorKind(response.failure) !== "notFound")
+  if (Result.isFailure(response) && !isNotFound(response.failure))
     return yield* keepCached(thread, response.failure);
   const detail = Result.isSuccess(response) ? response.success : null;
   if (!detail) {

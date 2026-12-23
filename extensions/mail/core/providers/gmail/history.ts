@@ -1,5 +1,4 @@
 import * as S from "effect/Schema";
-import { GmailApiError } from "./errors.ts";
 import { askGmail } from "./request.ts";
 
 const profile = S.Struct({
@@ -38,8 +37,4 @@ export function listHistory(accountId: string, startHistoryId: string, pageToken
   query.set("maxResults", "500");
   if (pageToken) query.set("pageToken", pageToken);
   return askGmail(readHistory, accountId, `/history?${query}`);
-}
-
-export function isHistoryExpiredError(err: unknown): boolean {
-  return err instanceof GmailApiError && err.reason._tag === "ProviderNotFound";
 }

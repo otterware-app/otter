@@ -65,7 +65,7 @@ type TokenResponse = typeof tokenResponse.Type;
 const tokenRequest = Effect.fnUntraced(function* (
   params: Record<string, string>,
   scope = OUTLOOK_SCOPES.join(" "),
-): Effect.fn.Return<TokenResponse, Error | SignInExpired> {
+) {
   const response = yield* attempt((signal) =>
     fetch(TOKEN_URL, {
       signal,
@@ -192,10 +192,7 @@ const store = oauthFile<StoredTokens>("outlook", {
   schema,
   refresh: (stored) =>
     Effect.runPromise(
-      Effect.gen(function* (): Effect.fn.Return<
-        { tokens: StoredTokens; idToken?: string },
-        Error | SignInExpired
-      > {
+      Effect.gen(function* () {
         const response = yield* tokenRequest(
           { grant_type: "refresh_token", refresh_token: stored.refreshToken ?? "" },
           stored.scope ?? undefined,

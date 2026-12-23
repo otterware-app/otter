@@ -1,3 +1,5 @@
+import type { Operations } from "./rpc/schema.ts";
+import type { Calendar } from "./rpc/calendar.ts";
 import type { MeetingService } from "./meetings.ts";
 export type RsvpResponse = "accepted" | "declined" | "tentative";
 
@@ -80,17 +82,4 @@ export type TeammateSchedule = {
   error?: "noAccess" | "failed";
 };
 
-type CalendarRef = { accountId: string; calendarId: string };
-type EventRef = CalendarRef & { eventId: string };
-type TimeRange = { from: string; to: string };
-
-export interface CalendarOperations {
-  schedule(params: TimeRange & { accountIds: string[]; emails: string[] }): TeammateSchedule[];
-  listCalendars(params: { accountIds: string[] }): AccountCalendars[];
-  listEvents(params: TimeRange & { calendars: CalendarRef[] }): CalendarRange[];
-  sync(): void;
-  createEvent(params: CalendarRef & { input: EventInput; notify?: boolean }): CalendarEvent;
-  updateEvent(params: EventRef & { patch: EventInput; notify?: boolean }): CalendarEvent;
-  deleteEvent(params: EventRef & { notify?: boolean }): void;
-  respondToEvent(params: EventRef & RespondOptions & { response: RsvpResponse }): CalendarEvent;
-}
+export type CalendarOperations = Operations<typeof Calendar>;

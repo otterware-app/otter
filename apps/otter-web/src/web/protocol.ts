@@ -1,3 +1,4 @@
+import type { Input, Output } from "@otter/contracts/rpc/transport";
 import type { LogLevel, ReportTags, SerializedError } from "@otter/shared/error-reports";
 import type { OutlookSignInResult } from "@otter/contracts/relay";
 import type { ResourceKind, SharedMailAccess } from "@otter/contracts";
@@ -51,14 +52,14 @@ export type PageEffect =
   | { kind: "open"; name: string; bytes: Uint8Array };
 
 export type ToWorker =
-  | { type: "invoke"; id: number; channel: string; params: unknown }
+  | { type: "rpc"; message: Input }
   | { type: "reply"; id: number; result?: unknown; error?: string }
   | { type: "resume" };
 
 export type FromWorker =
   | { type: "ready" }
   | { type: "failed"; error: string }
-  | { type: "result"; id: number; result?: unknown; error?: string }
+  | { type: "rpc"; response: Output }
   | { type: "event"; channel: string; params: unknown }
   | {
       type: "request";

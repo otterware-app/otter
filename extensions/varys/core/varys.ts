@@ -15,7 +15,7 @@ import {
   getOtterUser,
   logger,
   readAttachment,
-  type TurnRefused,
+  providerFailure,
   type AgentContext,
   type AgentType,
   type ChatAttachment,
@@ -24,7 +24,7 @@ import {
   type SendTurnInput,
 } from "@otter/core/extension-kit";
 
-import { TOKEN, answered, failed, varysConnection } from "./client.ts";
+import { TOKEN, answered, failed, varysConnection, type VarysConnection } from "./client.ts";
 import {
   AGENT_RUN,
   DELIVERED,
@@ -53,11 +53,11 @@ const upload = Effect.fnUntraced(function* (
   threadId: string,
   draft: boolean,
   attachments: readonly ChatAttachment[],
-): Effect.fn.Return<string[], Error | TurnRefused> {
+) {
   const ids: string[] = [];
   for (const attachment of attachments) {
     const bytes = yield* readAttachment(attachment);
-    const file = yield* evaluate(() => new Blob([bytes.slice()], { type: attachment.mime }));
+    const file = new Blob([bytes.slice()], { type: attachment.mime });
     const uploaded = yield* answered(() =>
       varys.threads.upload(threadId, file, { name: attachment.name, draft }),
     );
@@ -94,13 +94,15 @@ const emitTitle = Effect.fnUntraced(function* (
   requestId: string,
   emit: Emit,
 ) {
-  const view = yield* attempt(() => varys.threads.read(threadId));
+  const view = yield* attempt(() => varys.threads.read(threadId)).pipe(
+    Effect.mapError(providerFailure),
+  );
   if (view.isOk()) emit({ requestId, type: "title", title: view.value.title });
 });
 
 export type VarysProvider = ChatProvider<VarysSettings> & {
   /** The client for this device's grant; null while it isn't paired. */
-  client(settings: VarysSettings): Effect.Effect<Varys | null, Error>;
+  client: VarysConnection["client"];
   reset(settings: VarysSettings): void;
 };
 
@@ -169,25 +171,27 @@ export function createVarys(agent: AgentContext): VarysProvider {
             auth: { status: "unknown" },
             message: "Pair with an app code from varys to connect.",
           };
-        const me = yield* attempt(() => varys.me());
-        if (me.isErr())
+        const me = yield* Effect.result(answered(() => varys.me()));
+        if (me._tag === "Failure")
           return {
             ...base,
             installed: true,
             status: "error",
-            auth: { status: me.error.code === "signed_out" ? "unauthenticated" : "unknown" },
-            message: me.error.message,
+            auth: {
+              status: me.failure._tag === "ProviderSignedOut" ? "unauthenticated" : "unknown",
+            },
+            message: me.failure.message,
           };
         const host = yield* evaluate(() => new URL(settings.address).host);
         const missing = SCOPES.filter(
-          (scope) => !me.value.scopes.some((granted) => granted === scope),
+          (scope) => !me.success.scopes.some((granted) => granted === scope),
         );
-        if (me.value.actsAs !== "client" || missing.length > 0)
+        if (me.success.actsAs !== "client" || missing.length > 0)
           return {
             ...base,
             installed: true,
             status: "warning",
-            auth: { status: "authenticated", label: me.value.name },
+            auth: { status: "authenticated", label: me.success.name },
             message: `${host}: this app code doesn't work as you with chats and approvals. Make one with the Chat client preset, and pair again.`,
           };
         const listed = yield* catalog.list(varys);
@@ -196,7 +200,7 @@ export function createVarys(agent: AgentContext): VarysProvider {
           ...base,
           installed: true,
           status: "ready",
-          auth: { status: "authenticated", label: me.value.name },
+          auth: { status: "authenticated", label: me.success.name },
           models,
           message:
             "refused" in listed && listed.refused === "FORBIDDEN"
@@ -213,15 +217,11 @@ export function createVarys(agent: AgentContext): VarysProvider {
         if (!varys) return emit({ requestId, type: "error", message: "not_configured" });
         const first = !turn.sessionId;
         const threadId = turn.sessionId ?? crypto.randomUUID();
-        type Receipt = Awaited<ReturnType<Varys["threads"]["start" | "send"]>>;
-        const sent = yield* Effect.gen(function* (): Effect.fn.Return<
-          Receipt,
-          Error | TurnRefused
-        > {
+        const sent = yield* Effect.gen(function* () {
           const [attachments, choice] = yield* Effect.all(
             [
               upload(varys, threadId, first, turn.attachments ?? []),
-              catalog.choiceOf(varys, settings),
+              catalog.choiceOf(varys, settings).pipe(Effect.mapError(providerFailure)),
             ],
             { concurrency: 2 },
           );
@@ -235,15 +235,23 @@ export function createVarys(agent: AgentContext): VarysProvider {
             if (!sameChoice(model, choice))
               yield* answered(() => varys.threads.setModel(threadId, choice));
           }
-          return first
-            ? yield* attempt(() =>
+          const submit = first
+            ? answered(() =>
                 varys.threads.start({
                   id: threadId,
                   ...message,
                   ...(choice && { model: choice }),
                 }),
               )
-            : yield* attempt(() => varys.threads.send(threadId, message));
+            : answered(() => varys.threads.send(threadId, message));
+          return yield* submit.pipe(
+            Effect.tapError(({ code }) =>
+              Effect.sync(() =>
+                logger.info("agent", "varys message not taken", { requestId, code }),
+              ),
+            ),
+            Effect.as(true),
+          );
         }).pipe(
           Effect.catchTag(
             "TurnRefused",
@@ -256,10 +264,6 @@ export function createVarys(agent: AgentContext): VarysProvider {
           ),
         );
         if (!sent) return;
-        if (sent.isErr()) {
-          logger.info("agent", "varys message not taken", { requestId, code: sent.error.code });
-          return emit({ requestId, type: "error", message: failed(sent.error) });
-        }
         if (first) emit({ requestId, type: "session", sessionId: threadId });
         yield* followTurn(newTurn(turns, requestId, threadId, varys, emit));
         if (first) yield* emitTitle(varys, threadId, requestId, emit);
@@ -305,7 +309,7 @@ export function createVarys(agent: AgentContext): VarysProvider {
         }
         const missing = yield* answered(() => varys.receipt(requestId)).pipe(
           Effect.as(undefined),
-          Effect.catchTag("VarysRefused", ({ code }) =>
+          Effect.catchTag("ProviderNotFound", ({ code }) =>
             Effect.succeed(code === "RECEIPT_NOT_FOUND" ? "not_received" : DETACHED),
           ),
           Effect.orElseSucceed(() => DETACHED),
@@ -372,7 +376,7 @@ export function createVarys(agent: AgentContext): VarysProvider {
             ...(decision === "session" && { inThread: true }),
           }),
         ).pipe(
-          Effect.catchTag("VarysRefused", (error) =>
+          Effect.catchTag("ProviderRefused", (error) =>
             error.code === "INBOX_ITEM_CLOSED" ? Effect.void : Effect.fail(error),
           ),
         );
@@ -389,7 +393,7 @@ export function createVarys(agent: AgentContext): VarysProvider {
         const text = answers?.[questionId]?.join(", ").trim();
         if (text) {
           yield* answered(() => turn.varys.inbox.answer(questionId, text)).pipe(
-            Effect.catchTag("VarysRefused", (error) =>
+            Effect.catchTag("ProviderRefused", (error) =>
               error.code === "INBOX_ITEM_CLOSED" ? Effect.void : Effect.fail(error),
             ),
           );

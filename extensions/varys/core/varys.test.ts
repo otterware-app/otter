@@ -1,4 +1,10 @@
-import { evaluate } from "@otter/core/extension-kit";
+import {
+  evaluate,
+  type AgentContext,
+  type AgentRun,
+  type ChatEvent,
+  type SendTurnInput,
+} from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
 import type {
@@ -14,7 +20,6 @@ import type {
   TranscriptItem,
   TurnEvent,
 } from "@generalpursuit/varys";
-import type { AgentContext, AgentRun, ChatEvent, SendTurnInput } from "@otter/core/extension-kit";
 import { errAsync, ok, okAsync, err, type ResultAsync } from "neverthrow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -101,7 +106,7 @@ function fakeVarys() {
       upload: vi.fn((_id: string, _file: Blob, _details: { name: string; draft: boolean }) =>
         okAsync({ attachmentId: "file-1" }),
       ),
-      read: vi.fn((id: string) =>
+      read: vi.fn((id: string): ResultAsync<ThreadView, { code: string; message: string }> =>
         views.has(id)
           ? okAsync(views.get(id)!)
           : errAsync({ code: "view_refused", message: "There's no such thread." }),
@@ -572,6 +577,19 @@ describe("varys turns", () => {
     await sending;
     expect(replies(events)).toEqual(["Still here."]);
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "done", responseId: null });
+  });
+
+  it.each([
+    ["signed_out", "ProviderSignedOut"],
+    ["unreachable", "ProviderOffline"],
+    ["THREAD_NOT_FOUND", "ProviderNotFound"],
+    ["RATE_LIMITED", "ProviderRateLimited"],
+    ["FORBIDDEN", "ProviderRefused"],
+  ])("names a refusal from varys by its code %s", async (code, tag) => {
+    fake.varys.threads.read.mockReturnValueOnce(errAsync({ code, message: "Unavailable" }));
+    await expect(
+      Effect.runPromise(varysProvider.readSession!(settings, "thread")),
+    ).rejects.toMatchObject({ _tag: tag, code, message: "Unavailable" });
   });
 
   it("lists varys's threads, a routine's labeled as Scheduled", async () => {

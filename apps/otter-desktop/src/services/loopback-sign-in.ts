@@ -4,24 +4,20 @@ import type * as http from "node:http";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
-import { SignInCancelledError, SignInTimedOutError } from "@otter/core";
+import { requestFailure, SignInCancelledError, SignInTimedOutError } from "@otter/core";
 import { asError } from "@otter/shared/effects";
 import { signInPage } from "@otter/shared/sign-in-page";
 
 import { requestMain } from "../main-link.ts";
 import { close, listen } from "./loopback-server.ts";
 
-class LoopbackTimeout extends SignInTimedOutError {
-  readonly _tag = "LoopbackTimeout";
-}
-type AuthorizationFailure = SignInCancelledError | LoopbackTimeout | Error;
 export function authorizationFailure(prefix: string) {
-  return <A>(authorization: Effect.Effect<A, AuthorizationFailure>) =>
+  return <A>(authorization: Effect.Effect<A, Error>) =>
     Effect.catchTag(
-      authorization,
-      ["SignInCancelledError", "LoopbackTimeout"],
+      Effect.mapError(authorization, requestFailure),
+      ["SignInCancelledError", "SignInTimedOutError"],
       (error) => Effect.fail(error),
-      (error) => Effect.fail(new Error(prefix + String(error), { cause: error })),
+      (error) => Effect.fail(new Error(prefix + String(error.cause ?? error), { cause: error })),
     );
 }
 type Provider = "Google" | "Microsoft";
@@ -118,12 +114,7 @@ export function loopbackSignIn(provider: Provider, endpoint: string) {
     if (current) Deferred.doneUnsafe(current, Effect.fail(new SignInCancelledError()));
   };
 
-  const authorize = Effect.fnUntraced(function* (
-    parameters: AuthorizationParameters,
-  ): Effect.fn.Return<
-    { code: string; redirectUri: string; verifier: string },
-    AuthorizationFailure
-  > {
+  const authorize = Effect.fnUntraced(function* (parameters: AuthorizationParameters) {
     cancelSignIn();
     const cancelled = Deferred.makeUnsafe<never, SignInCancelledError>();
     current = cancelled;
@@ -139,9 +130,9 @@ export function loopbackSignIn(provider: Provider, endpoint: string) {
         duration: "5 minutes",
         orElse: () =>
           Effect.fail(
-            new LoopbackTimeout(
-              `${provider} sign-in timed out. Try adding the ${provider === "Google" ? "account" : "mailbox"} again.`,
-            ),
+            new SignInTimedOutError({
+              message: `${provider} sign-in timed out. Try adding the ${provider === "Google" ? "account" : "mailbox"} again.`,
+            }),
           ),
       }),
     );
@@ -155,7 +146,7 @@ export function loopbackSignIn(provider: Provider, endpoint: string) {
         }),
       ),
     );
-  });
+  }, Effect.mapError(requestFailure));
 
   return { authorize, cancelSignIn };
 }

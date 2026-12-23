@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import {
   attachmentSignature,
@@ -23,7 +24,7 @@ it("reads attachments with bounded concurrency while retaining source order and 
     active--;
     return { base64: attachmentId, size: 2 };
   });
-  vi.stubGlobal("desktopBridge", { invoke });
+  vi.stubGlobal("desktopBridge", { rpc: testPort(invoke) });
   const result = await loadMessageAttachments("account", "message", attachments);
   expect(peak).toBe(3);
   expect(result.map(({ key, base64 }) => [key, base64])).toEqual(
@@ -40,7 +41,7 @@ it("never adopts a partial draft if a read fails", async () => {
   const invoke = vi.fn(async () => {
     throw new Error("Offline");
   });
-  vi.stubGlobal("desktopBridge", { invoke });
+  vi.stubGlobal("desktopBridge", { rpc: testPort(invoke) });
   await expect(loadMessageAttachments("a", "m", attachments)).rejects.toThrow("Offline");
   expect(invoke.mock.calls.length).toBeLessThanOrEqual(3);
 });
@@ -51,7 +52,7 @@ it("stops scheduling reads after a conversation closes", async () => {
     abort.abort();
     return { base64: "", size: 0 };
   });
-  vi.stubGlobal("desktopBridge", { invoke });
+  vi.stubGlobal("desktopBridge", { rpc: testPort(invoke) });
   await expect(loadMessageAttachments("a", "m", attachments, abort.signal)).rejects.toThrow();
   expect(invoke.mock.calls.length).toBeLessThanOrEqual(3);
 });

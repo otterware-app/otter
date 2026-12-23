@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import { defect } from "@otter/contracts/rpc/transport";
 import * as S from "effect/Schema";
 import { parseDemoMailboxes } from "@otter/contracts/demo";
 import { addDemoAgents, addDemoMailboxes, type Core, startCore, type Platform } from "@otter/core";
@@ -62,15 +63,6 @@ self.addEventListener("messageerror", () =>
   post({ type: "failed", error: "Otter couldn't read a background request." }),
 );
 
-async function invoke(core: Core, id: number, channel: string, params: unknown): Promise<void> {
-  try {
-    post({ type: "result", id, ...(await core.call(channel, params, id)) });
-  } catch (error) {
-    // Even a result that cannot be cloned must settle the page's invocation.
-    post({ type: "result", id, error: error instanceof Error ? error.message : String(error) });
-  }
-}
-
 const readMe = S.decodeUnknownSync(S.Struct({ user: S.Struct({ email: S.String }) }));
 
 /**
@@ -126,9 +118,16 @@ const ready = webPlatform(page).then(
 
 self.addEventListener("message", (event: MessageEvent<ToWorker>) => {
   const message = event.data;
-  if (message.type === "invoke") {
+  if (message.type === "rpc") {
     void ready.then(
-      (core) => invoke(core, message.id, message.channel, message.params),
+      (core) =>
+        core.rpc(message.message, (response) => {
+          try {
+            post({ type: "rpc", response });
+          } catch (cause) {
+            post({ type: "rpc", response: defect(response.requestId, cause) });
+          }
+        }),
       () => {},
     );
   } else if (message.type === "reply") {

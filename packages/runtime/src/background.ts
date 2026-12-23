@@ -20,7 +20,7 @@ export function supervised<A, E, R>(name: string, work: Effect.Effect<A, E, R>) 
     Effect.withSpan(name),
     Effect.catchCause((cause) =>
       Cause.hasInterruptsOnly(cause)
-        ? Effect.failCause(cause)
+        ? Effect.interrupt
         : Effect.sync(() =>
             logger.failure(name, "Background operation failed", Cause.squash(cause)),
           ),

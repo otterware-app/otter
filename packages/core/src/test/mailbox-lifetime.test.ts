@@ -1,5 +1,6 @@
+import { ProviderNotFound } from "@otter/contracts/failures";
 import { attempt } from "@otter/runtime/effects";
-import type { Promised } from "@otter/runtime/testing";
+import { type Promised, gate } from "@otter/runtime/testing";
 import { mailProvider } from "./mail-provider.ts";
 import { DatabaseSync } from "node:sqlite";
 import type { MessageDetail } from "@otter/contracts/mail-model";
@@ -17,7 +18,6 @@ import {
   syncAccount,
 } from "@otter/extension-mail/core/sync/mail-sync";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { gate } from "@otter/runtime/testing";
 
 const accountId = "me@example.test";
 const detail: MessageDetail = {
@@ -45,8 +45,6 @@ const provider = {
   getMessage: vi.fn<Promised<MailProvider["getMessage"]>>(),
   getThread: vi.fn<Promised<NonNullable<MailProvider["getThread"]>>>(),
   sync: vi.fn<Promised<MailProvider["sync"]>>(),
-  describeError: String,
-  errorKind: (err: unknown) => (err instanceof Error && err.message === "gone" ? "notFound" : null),
 };
 
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
@@ -194,7 +192,7 @@ it("a late not-found from the offline download cannot delete a replacement's mes
   provider.getMessage.mockImplementationOnce(async () => {
     started.resolve();
     await release.promise;
-    throw new Error("gone");
+    throw new ProviderNotFound({ message: "gone" });
   });
   syncAccount(accountId, { force: true });
   await started.promise;

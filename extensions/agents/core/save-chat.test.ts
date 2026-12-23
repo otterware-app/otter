@@ -191,5 +191,8 @@ it("keeps older and newer chats whole when other rows are unreadable", async () 
     JSON.stringify({ id: "broken" }),
     JSON.stringify(newer),
   ];
-  expect((await Effect.runPromise(listChats("copy"))).chats).toStrictEqual([older, newer]);
+  expect((await Effect.runPromise(listChats("copy"))).chats).toStrictEqual([
+    record({ ...older, createdAt: 0, updatedAt: 0, device: null }),
+    newer,
+  ]);
 });

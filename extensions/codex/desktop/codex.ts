@@ -5,22 +5,26 @@ import * as Option from "effect/Option";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { serverFor, utilityServer } from "./servers.ts";
-import type { CodexSpawnError } from "./codex-app-server.ts";
-import { agentActivity, evaluate, codexStep, dataUrl, TextStream } from "@otter/core/extension-kit";
+import { ProviderSignedOut, ProviderTimedOut } from "@otter/contracts/failures";
+import {
+  agentActivity,
+  evaluate,
+  codexStep,
+  dataUrl,
+  TextStream,
+  type AgentType,
+  type ChatProvider,
+  type ChatSessionMessage,
+  type Emit,
+  type ProviderModel,
+  type SendTurnInput,
+} from "@otter/core/extension-kit";
 import {
   agentWorkspace,
   logger,
   readAgentFile,
   withAttachmentPaths,
 } from "@otter/otter-desktop/extension-kit";
-import type {
-  AgentType,
-  ChatProvider,
-  ChatSessionMessage,
-  Emit,
-  ProviderModel,
-  SendTurnInput,
-} from "@otter/core/extension-kit";
 import { CODEX_DEFAULTS, type CodexSettings } from "./settings.ts";
 import { type Sessions, type Session, type ActiveTurn } from "./session.ts";
 import { PROBE_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from "./timeouts.ts";
@@ -53,7 +57,6 @@ export const codexAgent: AgentType<CodexSettings> = {
  * apart): seen while the computer was offline.
  */
 class RoutingFailed extends Data.TaggedError("RoutingFailed") {}
-class AccessRevoked extends Data.TaggedError("AccessRevoked") {}
 const optionalText = S.optional(S.String).pipe(
   S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
 );
@@ -130,7 +133,7 @@ export function createCodex(): ChatProvider<CodexSettings> {
           const account = yield* server
             .request("account/read", {}, PROBE_TIMEOUT_MS, readAccountInfo)
             .pipe(
-              Effect.mapError((error): Error | RoutingFailed =>
+              Effect.mapError((error) =>
                 error.message === "workspace routing discovery failed"
                   ? new RoutingFailed()
                   : error,
@@ -187,7 +190,8 @@ export function createCodex(): ChatProvider<CodexSettings> {
       ).pipe(
         Effect.timeoutOrElse({
           duration: PROBE_TIMEOUT_MS,
-          orElse: () => Effect.fail(new Error("Timed out while checking Codex.")),
+          orElse: () =>
+            Effect.fail(new ProviderTimedOut({ message: "Timed out while checking Codex." })),
         }),
       );
       const failed = (message: string, installed = true) => ({
@@ -200,14 +204,14 @@ export function createCodex(): ChatProvider<CodexSettings> {
       });
       return activity.owned(
         probe.pipe(
-          Effect.mapError((error): Error | CodexSpawnError | AccessRevoked =>
+          Effect.mapError((error) =>
             error.message.startsWith(
               "Your access token could not be refreshed because your refresh token was revoked.",
             )
-              ? new AccessRevoked()
+              ? new ProviderSignedOut({ message: error.message })
               : error,
           ),
-          Effect.catchTag("AccessRevoked", () =>
+          Effect.catchTag("ProviderSignedOut", () =>
             Effect.succeed({
               ...failed("Codex CLI is not authenticated. Run `codex login` and try again."),
               auth: { status: "unauthenticated" as const },
@@ -319,7 +323,7 @@ export function createCodex(): ChatProvider<CodexSettings> {
                 emit({
                   requestId,
                   type: "error",
-                  message: `agent_error: ${String(error instanceof Error ? error.message : error)}`,
+                  message: `agent_error: ${error.message}`,
                 });
                 session.turn = null;
                 stopSession(sessions, session);

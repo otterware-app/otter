@@ -1,3 +1,5 @@
+import type { Operations } from "./rpc/schema.ts";
+import type { Connections } from "./rpc/account.ts";
 import type { SharedMailAccess } from "./microsoft.ts";
 import type { MailAccount } from "./mail-model.ts";
 
@@ -98,15 +100,4 @@ export type ConnectionOptions = {
   services?: ResourceKind[];
 };
 
-export interface ConnectionOperations {
-  accounts(): MailAccount[];
-  providers(): ConnectionProviderInfo[];
-  cancelSignIn(params: { owner: string | null }): void;
-  list(params?: { owner: string | null }): ConnectionSummary[];
-  check(params: ConnectionRef): ConnectionSummary | null;
-  connect(params: Omit<ConnectionRef, "id"> & ConnectionOptions): ConnectionSummary | null;
-  reauthorize(
-    params: ConnectionRef & Pick<ConnectionOptions, "services" | "sharedMail">,
-  ): ConnectionSummary | null;
-  disconnect(params: ConnectionRef): void;
-}
+export type ConnectionOperations = Operations<typeof Connections>;

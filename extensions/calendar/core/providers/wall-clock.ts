@@ -23,7 +23,7 @@ export function wallClock(value: string, timeZone: string): WallClock {
     };
   }
   const time = new Date(value);
-  if (Number.isNaN(time.getTime())) throw new Error(`Not a date-time: ${value}`);
+  if (Number.isNaN(time.getTime())) throw new RangeError(`Not a date-time: ${value}`);
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-US", {
       timeZone,

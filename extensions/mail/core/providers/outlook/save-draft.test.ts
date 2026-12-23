@@ -4,9 +4,8 @@ import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { gate } from "@otter/runtime/testing";
 import { closeMailbox } from "@otter/runtime/connections/session";
-import { GraphError } from "@otter/runtime/connections/graph";
-import type { DraftSave } from "../provider.ts";
-import { DraftChanged } from "../provider.ts";
+import { graphFailure } from "@otter/runtime/connections/graph";
+import { type DraftSave, DraftChanged } from "../provider.ts";
 import { saveDraft } from "./send.ts";
 
 type Call = { method: string; path: string; headers?: Record<string, string> };
@@ -62,8 +61,8 @@ vi.mock("../../storage/mail-store.ts", () => ({
 const ME = "me@contoso.test";
 const file = (name: string) => ({ name, mimeType: "text/plain", size: 2, base64: "aGk=" });
 const mail: DraftSave = { to: "you@example.com", subject: "Later", body: "Hello" };
-const notFound = () => new GraphError(404, "ErrorItemNotFound", "");
-const stale = () => new GraphError(412, "ErrorIrresolvableConflict", "");
+const notFound = () => graphFailure(404, "ErrorItemNotFound", "");
+const stale = () => graphFailure(412, "ErrorIrresolvableConflict", "");
 const paths = () => state.calls.map(({ method, path }) => `${method} ${path.split("?")[0]}`);
 
 beforeEach(() => {
@@ -162,7 +161,7 @@ it("never recreates a deleted draft the editor expected to find, but does when i
 
 it("passes other failures on without creating a second draft", async () => {
   state.onPatch = () => {
-    throw new GraphError(503, "ServiceUnavailable", "");
+    throw graphFailure(503, "ServiceUnavailable", "");
   };
   await expect(Effect.runPromise(saveDraft(ME, { ...mail, draftId: "d1" }))).rejects.toMatchObject({
     status: 503,

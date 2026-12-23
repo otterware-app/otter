@@ -5,7 +5,7 @@ import { toBase64Url, utf8Encode } from "@otter/shared/bytes";
 import { getAccount } from "@otter/runtime/connections/account-store";
 import { buildMime, completeAddresses, newMessageIdHeader, senderOf } from "../../outgoing.ts";
 import { mailboxSession } from "@otter/runtime/connections/session";
-import type { SendUncertain, DraftSave, OutgoingMail } from "../provider.ts";
+import { deliveryFailure, draftFailure, type DraftSave, type OutgoingMail } from "../provider.ts";
 import * as answers from "./answers.ts";
 import { askGmail, submitGmail } from "./request.ts";
 
@@ -38,7 +38,7 @@ const deliver = Effect.fnUntraced(function* (
   accountId: string,
   params: OutgoingMail,
   draftId?: string,
-): Effect.fn.Return<{ ok: true; messageId?: string }, Error | SendUncertain> {
+) {
   const owner = mailboxSession(accountId);
   const account = yield* getAccount(accountId);
   yield* evaluate(owner.assertActive);
@@ -63,7 +63,7 @@ const deliver = Effect.fnUntraced(function* (
       }),
     ),
   );
-});
+}, Effect.mapError(deliveryFailure));
 
 export const sendMessage = (accountId: string, params: OutgoingMail) => deliver(accountId, params);
 
@@ -97,4 +97,4 @@ export const saveDraft = Effect.fnUntraced(function* (accountId: string, params:
     messageId: saved.message?.id,
     threadId: saved.message?.threadId,
   };
-});
+}, Effect.mapError(draftFailure));

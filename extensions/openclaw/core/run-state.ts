@@ -2,7 +2,7 @@ import { rowSchema, rowList, decodeRow, sendKeyOf } from "./rows.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as Deferred from "effect/Deferred";
-import { read, readChatHistory, type Gateway } from "./gateway.ts";
+import { read, readChatHistory, type GatewayFailure, type Gateway } from "./gateway.ts";
 
 import * as Effect from "effect/Effect";
 import {
@@ -186,7 +186,7 @@ export function turnRows(
 
 export const runState = Effect.fnUntraced(function* (
   turn: Turn,
-): Effect.fn.Return<RunState, Error> {
+): Effect.fn.Return<RunState, GatewayFailure> {
   const result = yield* turn.gateway.client
     .request("chat.history", { sessionKey: turn.sessionKey, limit: 200 })
     .pipe(readChatHistory);

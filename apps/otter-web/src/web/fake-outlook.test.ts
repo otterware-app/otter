@@ -249,8 +249,7 @@ async function until(check: () => boolean | Promise<boolean>, what: string) {
 
 async function boot() {
   const fake = await install();
-  const { startCore } = await import("@otter/core");
-  const { mailStore } = await import("@otter/core/testing");
+  const { startCore, mailStore } = await import("@otter/core/testing");
   const sqlite = "node:sqlite";
   const { DatabaseSync } = (await import(/* @vite-ignore */ sqlite)) as {
     DatabaseSync: new (path: string) => SqlDatabase;
@@ -291,8 +290,7 @@ async function boot() {
   const { webExtensions } = await import("./extensions");
   const backend = await startCore(platform, webExtensions);
   shutdown = backend.shutdown;
-  const invoke = <T>(channel: string, params?: unknown) =>
-    backend.invoke(channel, params) as Promise<T>;
+  const { invoke } = backend;
   return { mailStore, invoke };
 }
 
@@ -305,6 +303,7 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
       name: "notes.txt",
       mimeType: "text/plain",
       base64: btoa(text),
+      size: text.length,
     });
     const first = await invoke<{ draftId: string; messageId: string; revision: string }>(
       "gmail:saveDraft",
@@ -660,7 +659,11 @@ describe("core's Outlook provider on the demo mailbox", { timeout: 60_000 }, () 
 
     const newsletter = find("Design Weekly #58: Calm interfaces");
     expect(
-      await invoke("gmail:getUnsubscribe", { accountId: EMAIL, messageId: newsletter.id }),
+      await invoke("gmail:getUnsubscribe", {
+        accountId: EMAIL,
+        messageId: newsletter.id,
+        fromEmail: newsletter.fromEmail,
+      }),
     ).toMatchObject({ method: "oneClick", target: "designweekly.example" });
 
     const offsite = find("RE: Contoso offsite: venue shortlist");

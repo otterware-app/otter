@@ -77,7 +77,8 @@ export interface BridgeFeatures {
 export interface DesktopBridge {
   platform: "darwin" | "linux" | "win32" | "web" | "ios" | (string & {});
   features: BridgeFeatures;
-  invoke<T = unknown>(channel: string, params?: unknown): Promise<T>;
+  rpc: import("./rpc/transport.ts").Port;
+  shell?(channel: string, params?: unknown): Promise<unknown>;
   on(channel: string, listener: (params: unknown) => void): () => void;
   openExternal(url: string): Promise<void>;
   /** The region set on the computer (DE, US), which can differ from its language's. */

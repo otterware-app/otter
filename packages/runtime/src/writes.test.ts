@@ -70,7 +70,7 @@ it("keeps a slow write alive, reverts a late failure once and drains before exit
   expect(revert).toHaveBeenCalledOnce();
   expect(broadcast).toHaveBeenCalledExactlyOnceWith("gmail:write-failed", {
     channel: "label",
-    message: "Refused",
+    failure: expect.objectContaining({ _tag: "OperationFailed", message: "Refused" }),
   });
 });
 

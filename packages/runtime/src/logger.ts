@@ -1,3 +1,5 @@
+import * as Predicate from "effect/Predicate";
+import { isProviderFailure } from "@otter/contracts/failures";
 import type { ReportTags } from "@otter/shared/error-reports";
 import { supportError } from "@otter/shared/support";
 
@@ -8,8 +10,8 @@ import {
 } from "./identity/google.ts";
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "./identity/microsoft.ts";
 import { platform } from "./platform.ts";
-import { MailProtocolError } from "./connections/protocol-errors.ts";
-import { OTTER_SIGNED_OUT_MESSAGE, RelayError } from "./identity/errors.ts";
+import { isMailProtocolError } from "./connections/protocol-errors.ts";
+import { OTTER_SIGNED_OUT_MESSAGE } from "./identity/errors.ts";
 import { recordSupportError } from "./support/support-errors.ts";
 
 type Level = "debug" | "info" | "warn" | "error";
@@ -24,9 +26,9 @@ function log(level: Level, scope: string, message: string, data?: unknown): void
  * server takes: theirs to see, not a bug here.
  */
 function expected(message: string, error: unknown): boolean {
-  if (error instanceof MailProtocolError && error.kind === "tooLarge") return true;
+  if (isMailProtocolError(error) && error.kind === "tooLarge") return true;
   // The relay reports its own failures; the devices it failed would each report a copy.
-  if (error instanceof RelayError && error.status >= 500) return true;
+  if (isProviderFailure(error) && (error.status ?? 0) >= 500) return true;
   const reason = error instanceof Error ? error.message : String(error);
   if (
     reason === SIGNED_OUT_MESSAGE ||
@@ -46,6 +48,7 @@ function expected(message: string, error: unknown): boolean {
  * it's a refusal theirs to settle (too large, gone), logged as info.
  */
 export class UserError extends Error {
+  readonly _tag = "UserError";
   constructor(
     message: string,
     readonly reported?: string,
@@ -53,6 +56,8 @@ export class UserError extends Error {
     super(message);
   }
 }
+
+const isUserError = (error: unknown): error is UserError => Predicate.isTagged(error, "UserError");
 
 function reportable(error: UserError, reported: string): Error {
   const copy = new Error(reported);
@@ -66,7 +71,7 @@ export const logger = {
   warn: (scope: string, message: string, data?: unknown) => log("warn", scope, message, data),
   error: (scope: string, message: string, data?: unknown) => log("error", scope, message, data),
   failure: (scope: string, message: string, error: unknown, tags?: ReportTags) => {
-    if (error instanceof UserError) {
+    if (isUserError(error)) {
       if (error.reported === undefined) return log("info", scope, message);
       error = reportable(error, error.reported);
     }

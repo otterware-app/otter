@@ -1,3 +1,4 @@
+import { isSignedOut } from "@otter/contracts/failures";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
@@ -35,7 +36,7 @@ import {
 export { accountDb } from "./account-store.ts";
 export { readAgentSecret, commitSecrets } from "./agent-secrets.ts";
 import { logger } from "../logger.ts";
-import { getOtterUser, RelayError } from "./otter-account.ts";
+import { getOtterUser } from "./otter-account.ts";
 
 export const CHATS_CHANGED = "chats:changed";
 
@@ -372,7 +373,7 @@ function sync(cycle: Cycle) {
         if (!current()) return;
         cycle.again = false;
         const err = Cause.squash(cause);
-        if (err instanceof RelayError && err.status === 401) return;
+        if (isSignedOut(err)) return;
         logger.failure("account-sync", "Couldn't sync the Otter account, retrying", err, {
           phase: "sync",
         });

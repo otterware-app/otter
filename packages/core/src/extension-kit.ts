@@ -8,6 +8,7 @@ export type { ConnectionProvider } from "@otter/runtime/connections/registry";
 export { platform, interactionsFor, type Platform } from "@otter/runtime/platform";
 export {
   connectionFailure,
+  providerFailure,
   ProviderOffline,
   ProviderSignedOut,
   ProviderTimedOut,

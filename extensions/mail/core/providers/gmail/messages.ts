@@ -6,8 +6,9 @@ import { mailboxSession } from "@otter/runtime/connections/session";
 import type { Opened } from "../provider.ts";
 import * as answers from "./answers.ts";
 import { detailOf, headerValue, mapMessageSummary } from "./decode.ts";
-import type { GmailApiError } from "./errors.ts";
 import { askGmail } from "./request.ts";
+
+type GmailFailure = Effect.Error<ReturnType<typeof askGmail>>;
 
 const SUMMARY_HEADERS = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "References"];
 
@@ -18,12 +19,8 @@ function metadata(accountId: string, messageId: string, headers: string[]) {
 }
 
 /** A purge between history and fetch must not keep the sync cursor stuck. */
-const ifPresent = <A>(
-  read: Effect.Effect<A, Error | GmailApiError>,
-): Effect.Effect<A | null, Error> =>
-  Effect.catchTag(read, "GmailApiError", (error) =>
-    error.reason._tag === "ProviderNotFound" ? Effect.succeed(null) : Effect.fail(error),
-  );
+const ifPresent = <A>(read: Effect.Effect<A, GmailFailure>) =>
+  Effect.catchTag(read, "ProviderNotFound", () => Effect.succeed(null));
 
 export const getUnsubscribeHeaders = (accountId: string, messageId: string) =>
   ifPresent(metadata(accountId, messageId, ["List-Unsubscribe", "List-Unsubscribe-Post"])).pipe(
@@ -55,7 +52,7 @@ export const getThread = (accountId: string, threadId: string) =>
 const fetchBatch = Effect.fnUntraced(function* <T extends MessageSummary>(
   accountId: string,
   ids: string[],
-  read: (id: string) => Effect.Effect<T, Error>,
+  read: (id: string) => Effect.Effect<T, GmailFailure>,
 ): Effect.fn.Return<T[], Error> {
   const assertActive = evaluate(mailboxSession(accountId).assertActive);
   const rows = yield* Effect.forEach(

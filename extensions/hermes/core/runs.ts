@@ -5,12 +5,6 @@ import * as Deferred from "effect/Deferred";
 import * as Stream from "effect/Stream";
 import * as Schedule from "effect/Schedule";
 import { forgetRun } from "./saved-runs.ts";
-/**
- * A turn is a run on the gateway (POST /v1/runs into the chat's session), followed over its event
- * stream (GET /v1/runs/{id}/events), which replays from any event. The run belongs to Hermes, not
- * the app: a dropped connection is followed again from where it was, and a run the app quit during
- * is picked up on the next launch (the run's id is kept on the device until it ends).
- */
 
 import {
   hermesStep,
@@ -20,13 +14,11 @@ import {
   type AgentActivity,
   TextStream,
   TOOL_OUTPUT_CHARS,
-} from "@otter/core/extension-kit";
-import type {
-  AgentId,
-  ApprovalDecision,
-  ApprovalRequest,
-  ChatEvent,
-  Emit,
+  type AgentId,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type ChatEvent,
+  type Emit,
 } from "@otter/core/extension-kit";
 
 import {
@@ -36,6 +28,8 @@ import {
   answer,
   field,
   request,
+  timeout,
+  hermesFailure,
   readError,
   refusal,
   readSse,
@@ -249,10 +243,12 @@ export const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
     const response = yield* request(`${ready.root}/v1/runs/${encodeURIComponent(run.runId)}`, {
       headers: authHeaders(ready.key),
     });
-    if (response.status === 404) return null;
-    if (!response.ok) return yield* refusal(response, yield* readError(response));
+    if (!response.ok)
+      return yield* refusal(response, yield* readError(response)).pipe(
+        Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)),
+      );
     return yield* answer(response, readRunEvent);
-  }).pipe(Effect.timeout(10_000));
+  }).pipe(timeout(10_000));
   const state = String(status?.status ?? "");
   if (state === "queued" || state === "running" || state.startsWith("waiting")) return undefined;
   if (status && state !== "unknown" && state !== "completed")
@@ -281,14 +277,12 @@ const stream = Effect.fnUntraced(function* (runs: Runs, run: Run, received: () =
         return !end;
       }),
     ),
-    Effect.catchTag("StreamRefused", ({ status }) => {
-      if (status === 404) return Effect.void;
-      if (status === 401) {
+    Effect.catchTag("ProviderNotFound", () => Effect.void),
+    Effect.catchTag("ProviderSignedOut", () =>
+      Effect.sync(() => {
         end = errorEnd(run, "unauthorized");
-        return Effect.void;
-      }
-      return Effect.fail(new Error(`http_${status}`));
-    }),
+      }),
+    ),
   );
   return end ?? (yield* settle(runs, run));
 });
@@ -370,13 +364,16 @@ export const startRun = Effect.fnUntraced(function* (
       ...(instructions ? { instructions } : {}),
     }),
   });
-  if (response.status === 401) return { error: "unauthorized" };
-  if (response.status === 404) return { error: "session_not_found" };
   if (!response.ok) {
-    const message = yield* readError(response);
+    const failure = hermesFailure(response, yield* readError(response));
+    if (failure._tag === "ProviderSignedOut") return { error: "unauthorized" };
+    if (failure._tag === "ProviderNotFound") return { error: "session_not_found" };
     logger.info("agent", "hermes run rejected", { requestId, status: response.status });
     return {
-      error: response.status === 429 ? `agent_error: ${message}` : `http_${response.status}`,
+      error:
+        failure._tag === "ProviderRateLimited"
+          ? `agent_error: ${failure.message}`
+          : `http_${response.status}`,
     };
   }
   const body = yield* answer(response, readStartedRun);

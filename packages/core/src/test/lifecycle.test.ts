@@ -1,15 +1,18 @@
 import { mailboxPrincipal, type ImapSettings } from "@otter/contracts/mail";
 import type { MailAccount } from "@otter/contracts/mail-model";
+import { ProviderRefused, BackendStopped } from "@otter/contracts/failures";
 import { reconfigureMailbox } from "@otter/runtime/connections/account-store";
 import { bindAccountEvents } from "@otter/runtime/account-copy";
-import { answering, gate as makeGate } from "@otter/runtime/testing";
+import { gate as makeGate } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { startCore, type Core } from "../core.ts";
+import { openBackend } from "../core.ts";
+import { reportFailure } from "@otter/runtime/support/operation-errors";
+import * as Cause from "effect/Cause";
 import { attempt } from "@otter/runtime/effects";
-import { background } from "@otter/runtime/background";
+import { background, BackendScope } from "@otter/runtime/background";
 import { platform, type Platform, type SqlDatabase } from "@otter/runtime/platform";
 import { withinBudget, writesUnderway } from "@otter/runtime/writes";
 import { getOtterUser, SESSION_SECRET } from "@otter/runtime/identity/otter-account";
@@ -43,7 +46,30 @@ function fixture() {
   return { host, database, resume, broadcast };
 }
 
-async function own(starting: Promise<Core>) {
+async function startCore(...args: Parameters<typeof openBackend>) {
+  const { core, registry, scope, runtime } = await openBackend(...args);
+  let closed = false;
+  return {
+    ...core,
+    async invoke(channel: string, params?: unknown, origin?: number) {
+      if (closed) throw new BackendStopped();
+      const exit = await runtime.runPromiseExit(
+        registry.request(channel, params, origin).pipe(Effect.provideService(BackendScope, scope)),
+      );
+      if (exit._tag === "Success") return exit.value;
+      if (closed && Cause.hasInterruptsOnly(exit.cause)) throw new BackendStopped();
+      const error = Cause.squash(exit.cause);
+      reportFailure(channel, params, error);
+      throw error;
+    },
+    shutdown: () => {
+      closed = true;
+      return core.shutdown();
+    },
+  };
+}
+
+async function own(starting: ReturnType<typeof startCore>) {
   const core = await starting;
   cleanup.push(core.shutdown);
   return core;
@@ -208,21 +234,21 @@ it("answers requests that shutdown interrupts as stopped and reports every other
       .mock.calls.filter(([level, scope]) => level === "error" && scope === "handlers")
       .map(([, , message]) => message);
 
-  expect(await live.call("test:interrupt")).toEqual({
-    error: "All fibers interrupted without error",
-  });
+  await expect(live.invoke("test:interrupt")).rejects.toThrow(
+    "All fibers interrupted without error",
+  );
   expect(failures()).toEqual(["test:interrupt failed"]);
 
-  const waiting = live.call("test:wait");
-  const failingCleanup = live.call("test:cleanup");
-  const sending = live.call("test:send");
+  const waiting = live.invoke("test:wait");
+  const failingCleanup = live.invoke("test:cleanup");
+  const sending = live.invoke("test:send");
   cleanup.push(accepted.resolve);
   await running.promise;
   expect(writesUnderway()).toBe(true);
   const closing = live.shutdown();
-  expect(await waiting).toEqual({ error: "Otter's backend has stopped." });
-  expect(await failingCleanup).toEqual({ error: "Cleanup failed" });
-  expect(await sending).toEqual({ error: "Otter's backend has stopped." });
+  await expect(waiting).rejects.toThrow("Otter's backend has stopped.");
+  await expect(failingCleanup).rejects.toThrow("Cleanup failed");
+  await expect(sending).rejects.toThrow("Otter's backend has stopped.");
   expect(platform()).toBe(host);
   accepted.resolve();
   await closing;
@@ -254,7 +280,7 @@ it("drains a preference commit in its original host before closing", async () =>
     }
   };
   const live = await own(startCore(first.host, [], { modules: [] }));
-  const saving = live.call("preferences:setUi", { key: "otter:contrast", value: "more" });
+  const saving = live.invoke("preferences:setUi", { key: "otter:contrast", value: "more" });
   await writing.promise;
   const closing = live.shutdown();
   const release = vi.fn();
@@ -262,7 +288,7 @@ it("drains a preference commit in its original host before closing", async () =>
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
   const finishedEarly = release.mock.calls.length;
   finish.resolve();
-  await Promise.all([saving, closing]);
+  await Promise.all([saving.catch(() => undefined), closing]);
   expect(finishedEarly).toBe(0);
   expect(first.broadcast).toHaveBeenCalledWith("preferences:uiChanged", {
     "otter:contrast": "more",
@@ -339,10 +365,11 @@ it("never rolls back a late calendar edit into a new backend", async () => {
     changeEvent(
       { accountId: account, calendarId: "primary", eventId: original.id },
       () => null,
-      answering(async () => {
-        await finish.promise;
-        throw new Error("Update refused");
-      }),
+      () =>
+        Effect.andThen(
+          Effect.promise(() => finish.promise),
+          Effect.fail(new ProviderRefused({ message: "Update refused" })),
+        ),
     ),
   );
   expect(Effect.runSync(getEvent(account, "primary", original.id))).toBeNull();

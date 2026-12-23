@@ -42,6 +42,7 @@ it("discovers, syncs and sends through one Microsoft connection, and removes onl
     backend.invoke("gmail:saveDraft", {
       accountId: team,
       principal: JSON.stringify([team, "someone@example.com"]),
+      to: "recipient@example.test",
       subject: "old session",
       body: "draft",
     }),

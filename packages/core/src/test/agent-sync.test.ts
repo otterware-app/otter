@@ -1,3 +1,4 @@
+import { ProviderRefused, ProviderOffline } from "@otter/contracts/failures";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import { DatabaseSync } from "node:sqlite";
@@ -69,32 +70,22 @@ function exchange({ client, since, mutations }: AgentSyncRequest): AgentSyncResp
   };
 }
 
-class RelayError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 const account = { user: { id: "u1", email: "me@example.com" } as { id: string } | null };
 
 vi.mock("@otter/runtime/identity/otter-account", () => ({
-  RelayError,
   OTTER_SIGNED_OUT_MESSAGE: "Signed out",
   getOtterUser: () => account.user,
   onOtterAccountChange: () => {},
   relayRequest: answering(async (_method: string, _route: string, body: AgentSyncRequest) => {
     relay.requests.push(structuredClone(body));
     await relay.hold?.();
-    if (relay.down) throw new RelayError(0, "offline");
+    if (relay.down) throw new ProviderOffline({ status: 0, message: "offline" });
     if (relay.refuses && JSON.stringify(body.mutations).includes(relay.refuses))
-      throw new RelayError(400, "Invalid mutation");
+      throw new ProviderRefused({ status: 400, message: "Invalid mutation" });
     const answer = exchange(structuredClone(body));
     if (relay.loseAnswer) {
       relay.loseAnswer = false;
-      throw new RelayError(0, "connection reset");
+      throw new ProviderOffline({ status: 0, message: "connection reset" });
     }
     return answer;
   }),
@@ -1015,7 +1006,7 @@ describe("agent sync", () => {
     relay.page = 1;
     let calls = 0;
     relay.hold = async () => {
-      if (++calls === 2) throw new RelayError(0, "offline");
+      if (++calls === 2) throw new ProviderOffline({ status: 0, message: "offline" });
     };
     await Effect.runPromise(web.sync.syncAccountData());
     expect(await Effect.runPromise(web.settings.agentSecrets("h").get("key"))).toBe("old-key");
@@ -1129,7 +1120,7 @@ describe("agent sync", () => {
     relay.refuses = "refused";
     let n = 0;
     relay.hold = async () => {
-      if (++n > 1) throw new RelayError(0, "offline");
+      if (++n > 1) throw new ProviderOffline({ status: 0, message: "offline" });
     };
     await Effect.runPromise(mac.sync.syncAccountData());
     expect((await Effect.runPromise(mac.chats.getChat("cached")))?.title).toBe("Plan the offsite");
@@ -1157,7 +1148,7 @@ describe("agent sync", () => {
     relay.page = 1;
     let n = 0;
     relay.hold = async () => {
-      if (++n > 2) throw new RelayError(0, "offline");
+      if (++n > 2) throw new ProviderOffline({ status: 0, message: "offline" });
     };
     await Effect.runPromise(mac.sync.syncAccountData());
     await Effect.runPromise(stop());

@@ -1,3 +1,4 @@
+import { isBackendFailure } from "@otter/contracts/failures";
 import type {
   SendResult,
   SenderAvatarResult,
@@ -51,19 +52,22 @@ async function added<T>(provider: MailProvider, adding: Promise<T>): Promise<T> 
   }
 }
 
-// In order: an OAuth wrapper's "sign-in failed: access_denied" is a cancel, and a network error
-// it wraps is the network's.
-const FAILURES: [ConnectFailure, RegExp][] = [
-  ["duplicate", /already added/i],
-  ["invalid", /isn't an email address|is required/i],
-  ["cancelled", /access_denied|cancel/i],
-  ["network", /network|timed? ?out|ECONN|ENOTFOUND|EAI_AGAIN|fetch|offline|certificate|TLS|SSL/i],
-  ["auth", /auth|password|credential|log ?in|invalid_grant|denied|consent/i],
-];
-
 function connectFailure(error: unknown): ConnectFailure {
-  const message = error instanceof Error ? error.message : String(error);
-  return FAILURES.find(([, pattern]) => pattern.test(message))?.[0] ?? "other";
+  if (!isBackendFailure(error)) return "other";
+  switch (error._tag) {
+    case "MailboxRejected":
+      return error.reason;
+    case "SignInCancelledError":
+      return "cancelled";
+    case "ProviderTimedOut":
+    case "SignInTimedOutError":
+    case "ProviderOffline":
+      return "network";
+    case "ProviderSignedOut":
+      return "auth";
+    default:
+      return "other";
+  }
 }
 
 /** Labels the mail service keeps, beside the user's own. */

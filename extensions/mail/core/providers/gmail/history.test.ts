@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { isHistoryExpiredError, listHistory } from "./history.ts";
+import { listHistory } from "./history.ts";
 import { CurrentLane } from "@otter/runtime/connections/requests";
 
 const PRECONDITION = {
@@ -67,7 +67,7 @@ describe("Gmail history feed", () => {
 
     const err = await page;
     expect(String(err)).toContain("Gmail API error: 400");
-    expect(isHistoryExpiredError(err)).toBe(false);
+    expect(err).toMatchObject({ _tag: "ProviderRefused", code: "failedPrecondition" });
     expect(calls).toHaveLength(4);
   });
 
@@ -80,7 +80,7 @@ describe("Gmail history feed", () => {
 
     replies.push({ status: 404, body: { error: { code: 404 } } });
     const expired = await syncHistory().catch((err: unknown) => err);
-    expect(isHistoryExpiredError(expired)).toBe(true);
+    expect(expired).toMatchObject({ _tag: "ProviderNotFound" });
     expect(calls).toEqual(["/history", "/history"]);
   });
 });

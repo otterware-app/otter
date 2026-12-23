@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { KeybindingsFile } from "@otter/contracts/operations";
 import { labelMoveCommand, labelMoveName } from "./commands";
@@ -21,7 +22,8 @@ async function fixture(initial: string | null = "a", pendingAccount?: Promise<un
   const events = new Map<string, (payload?: unknown) => void>();
   const account = (owner: string | null) => ({
     accountDataId: owner ?? undefined,
-    user: owner ? { id: owner } : null,
+    realtime: owner ? "live" : "off",
+    user: owner ? { id: owner, email: "a@test.com", picture: null, name: null } : null,
   });
   const read = vi.fn(async (_params: unknown): Promise<KeybindingsFile> =>
     file(initial ?? "device"),
@@ -35,12 +37,12 @@ async function fixture(initial: string | null = "a", pendingAccount?: Promise<un
       events.set(name, handler);
       return () => events.delete(name);
     },
-    invoke: async (name: string, params: KeybindingsFile & { owner: string | null }) => {
+    rpc: testPort(async (name: string, params: KeybindingsFile & { owner: string | null }) => {
       if (name === "otter:getState") return pendingAccount ?? account(initial);
       if (name === "keybindings:read") return read(params);
       if (name === "keybindings:write") return write(params);
       throw new Error("Unexpected channel " + name);
-    },
+    }),
   });
   const store = await import("./store");
   const labels = () =>

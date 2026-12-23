@@ -60,15 +60,12 @@ const threadMessageIds = Effect.fnUntraced(function* (
     .map((m) => m.id);
 });
 
-const forgetIfGone = Effect.fnUntraced(function* (
+const forgetMissingMessage = Effect.fnUntraced(function* (
   owner: MailboxSession,
-  provider: MailProvider,
   messageId: string,
-  err: Error,
 ) {
   yield* evaluate(owner.assertActive);
   const { accountId } = owner;
-  if (provider.errorKind(err) !== "notFound") return yield* Effect.fail(err);
   yield* mailSync.forgetMessage(accountId, messageId);
 }, undisturbed);
 
@@ -105,7 +102,7 @@ export const changes = {
         (id) =>
           provider
             .modifyMessage(accountId, id, { addLabelIds, removeLabelIds })
-            .pipe(Effect.catch((error) => forgetIfGone(owner, provider, id, error))),
+            .pipe(Effect.catchTag("ProviderNotFound", () => forgetMissingMessage(owner, id))),
       );
     }),
 

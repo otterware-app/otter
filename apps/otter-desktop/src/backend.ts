@@ -61,7 +61,7 @@ async function start(): Promise<Core> {
       logger.error("backend", "Couldn't connect the demo agents", error),
     );
   }
-  postToMain({ type: "ready", channels: core.channels() });
+  postToMain({ type: "ready" });
   const startup = Effect.runFork(
     serverUrl.pipe(
       Effect.delay(500),
@@ -104,10 +104,6 @@ async function services() {
   };
 }
 
-async function invoke(core: Core, id: number, channel: string, params: unknown): Promise<void> {
-  postToMain({ type: "result", id, ...(await core.call(channel, params)) });
-}
-
 const ready = start();
 ready.catch(async (err: unknown) => {
   logger.error("backend", "Core failed to start", err);
@@ -118,9 +114,9 @@ ready.catch(async (err: unknown) => {
 
 process.parentPort.on("message", (event) => {
   const message = event.data as ToBackend;
-  if (message.type === "invoke") {
+  if (message.type === "rpc") {
     void ready.then(
-      (core) => invoke(core, message.id, message.channel, message.params),
+      (core) => core.rpc(message.message, (response) => postToMain({ type: "rpc", response })),
       () => {},
     );
   } else if (message.type === "reply") {

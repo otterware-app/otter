@@ -1,8 +1,9 @@
 import * as Effect from "effect/Effect";
 import type { CalendarOperations, TeammateSchedule } from "@otter/contracts/calendar";
-import { evaluate, type Operations } from "@otter/runtime/effects";
+import type { Operations } from "@otter/runtime/effects";
 import { calendarProvider } from "./providers/index.ts";
-import { NoCalendarAccess } from "./providers/provider.ts";
+import { calendarValue } from "./providers/provider.ts";
+import { OperationFailed } from "@otter/contracts/failures";
 import { accountCalendars, syncDueCalendars } from "./calendar-sync.ts";
 import { calendarSession } from "./session.ts";
 import { calendarOf, eventsInRange } from "./windows.ts";
@@ -30,21 +31,22 @@ function batchesOf(accountIds: string[], emails: string[]): [string, string[]][]
 const strings = (value: unknown) =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 
-function checkedCalendar<T extends { calendarId?: string }, A>(
-  work: (p: T) => Effect.Effect<A, Error>,
+function checkedCalendar<T extends { calendarId?: string }, A, E>(
+  work: (p: T) => Effect.Effect<A, E>,
 ) {
   return (params: T & { calendarId: string }) => {
     if (typeof params?.calendarId !== "string" || !params.calendarId.trim())
-      return Effect.fail(new Error("calendarId is required."));
+      return Effect.fail(new OperationFailed({ message: "calendarId is required." }));
     return work(params);
   };
 }
 
-export const calendar: Operations<CalendarOperations> = {
+export const calendar = {
   schedule: (params) =>
     Effect.gen(function* () {
       const { from, to } = params ?? {};
-      if (!from || !to) return yield* Effect.fail(new Error("from and to are required."));
+      if (!from || !to)
+        return yield* Effect.fail(new OperationFailed({ message: "from and to are required." }));
       const batches = batchesOf(strings(params.accountIds), strings(params.emails)).map(
         ([accountId, group]) => ({ session: calendarSession(accountId), group }),
       );
@@ -53,10 +55,10 @@ export const calendar: Operations<CalendarOperations> = {
         ({ session, group }) => {
           const { accountId } = session;
           return Effect.gen(function* () {
-            yield* evaluate(session.assertActive);
-            const provider = yield* evaluate(() => calendarOf(accountId));
+            yield* calendarValue(session.assertActive);
+            const provider = yield* calendarValue(() => calendarOf(accountId));
             const found = yield* provider.schedule(accountId, group, { from, to });
-            yield* evaluate(session.assertActive);
+            yield* calendarValue(session.assertActive);
             return found;
           }).pipe(
             Effect.match({
@@ -67,7 +69,7 @@ export const calendar: Operations<CalendarOperations> = {
                   email,
                   accountId,
                   blocks: null,
-                  error: failure instanceof NoCalendarAccess ? "noAccess" : "failed",
+                  error: failure._tag === "NoCalendarAccess" ? "noAccess" : "failed",
                 })),
             }),
           );
@@ -91,7 +93,8 @@ export const calendar: Operations<CalendarOperations> = {
   listEvents: (params) =>
     Effect.suspend(() => {
       const { from, to, calendars } = params ?? {};
-      if (!from || !to) return Effect.fail(new Error("from and to are required."));
+      if (!from || !to)
+        return Effect.fail(new OperationFailed({ message: "from and to are required." }));
       const refs = Array.isArray(calendars)
         ? calendars.filter(
             (c) =>
@@ -110,4 +113,4 @@ export const calendar: Operations<CalendarOperations> = {
   updateEvent: checkedCalendar(events.update),
   deleteEvent: checkedCalendar(events.remove),
   respondToEvent: checkedCalendar(events.respond),
-};
+} satisfies Operations<CalendarOperations>;

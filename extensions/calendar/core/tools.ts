@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
 import type { CalendarEvent, EventInput, RsvpResponse } from "@otter/contracts/calendar";
 import { NoCalendarAccess, events } from "./events.ts";
 import { calendar } from "./operations.ts";
@@ -29,7 +30,7 @@ function withCalendar<T>(
     );
   return Effect.suspend(work).pipe(
     Effect.mapError((error) =>
-      error instanceof NoCalendarAccess
+      S.is(NoCalendarAccess)(error)
         ? new Error(
             `Otter may not use ${account.email}'s calendar yet: the user can allow it by signing in to the mailbox again (Settings → Accounts).`,
             { cause: error },
@@ -63,7 +64,9 @@ const storedEvents = Effect.fn("Agents.storedEvents")(function* (
   });
   if (!range || "error" in range)
     return yield* Effect.fail(
-      range?.error === "noAccess" ? new NoCalendarAccess(range.message) : new Error(range?.message),
+      range?.error === "noAccess"
+        ? new NoCalendarAccess({ message: range.message })
+        : new Error(range?.message),
     );
   return range.events.slice(0, limit);
 });

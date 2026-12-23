@@ -7,7 +7,7 @@ import {
 } from "@otter/runtime/identity/google";
 import { logger } from "@otter/runtime/logger";
 import { platform, setPlatform, type Platform } from "@otter/runtime/platform";
-import { describeError, errorKind, GmailApiError } from "./errors.ts";
+import { gmailMessage, googleFailure, gmailFailure } from "./errors.ts";
 import { listLabelNames } from "./labels.ts";
 import { getUnsubscribeHeaders } from "./messages.ts";
 import { getSendAs } from "./settings.ts";
@@ -45,9 +45,9 @@ describe("a Gmail grant without access to mail", () => {
   it("asks to sign in again instead of failing as a Gmail error", async () => {
     const err = await Effect.runPromise(listLabelNames("me@example.com")).catch((e: unknown) => e);
     expect((err as Error).message).toBe(GMAIL_ACCESS_MISSING_MESSAGE);
-    expect((err as Error).cause).toBeInstanceOf(GmailApiError);
-    expect(errorKind(err)).toBe("auth");
-    expect(describeError(err)).toBe(GMAIL_ACCESS_MISSING_MESSAGE);
+    expect(err).toMatchObject({ _tag: "ProviderSignedOut", code: "insufficientPermissions" });
+
+    expect(gmailMessage(err)).toBe(GMAIL_ACCESS_MISSING_MESSAGE);
   });
 
   it("is logged as a warning, not an error to report", async () => {
@@ -61,23 +61,23 @@ describe("a Gmail grant without access to mail", () => {
       await Effect.runPromise(getSendAs("me@example.com", "me@example.com")).catch(
         (e: unknown) => e,
       ),
-    ).toBeInstanceOf(GmailApiError);
+    ).toMatchObject({ _tag: "ProviderSignedOut" });
     const err = await Effect.runPromise(
       gmailProvider.signatures!.set("me@example.com", "me@example.com", "<b>x</b>"),
     )
       .then(() => null)
       .catch((e: unknown) => e as Error);
     expect(err?.message).not.toBe(GMAIL_ACCESS_MISSING_MESSAGE);
-    expect(err?.cause).toBeInstanceOf(GmailApiError);
+    expect(err?.cause).toMatchObject({ _tag: "ProviderSignedOut" });
   });
 });
 
 describe("Google's token endpoint failing on its side", () => {
-  const err = new Error(`${GOOGLE_UNAVAILABLE_MESSAGE} (internal_failure)`);
+  const err = googleFailure(new Error(`${GOOGLE_UNAVAILABLE_MESSAGE} (internal_failure)`));
 
   it("is passing trouble for sync to retry, not a sign-in to redo", () => {
-    expect(errorKind(err)).toBe("network");
-    expect(describeError(err)).not.toMatch(/sign in/i);
+    expect(err).toMatchObject({ _tag: "ProviderOffline" });
+    expect(gmailMessage(err)).not.toMatch(/sign in/i);
   });
 
   it("is logged as a warning, not an error to report", () => {
@@ -100,13 +100,13 @@ describe("an iPhone token refresh", () => {
   ])("waits for the connection: %s", async (message) => {
     failRefresh(message);
     const err = await Effect.runPromise(listLabelNames("me@example.com")).catch((e: unknown) => e);
-    expect(errorKind(err)).toBe("network");
+    expect(err).toMatchObject({ _tag: "ProviderOffline" });
   });
 
   it("reports any other failure", async () => {
     failRefresh("Couldn't refresh the Google sign-in. Try again.");
     const err = await Effect.runPromise(listLabelNames("me@example.com")).catch((e: unknown) => e);
-    expect(errorKind(err)).toBeNull();
+    expect(err).toMatchObject({ _tag: "OperationFailed" });
   });
 });
 
@@ -129,10 +129,9 @@ describe("Gmail unsubscribe headers", () => {
 });
 
 it("keeps Gmail quota and scope refusals distinct even when both use 403", () => {
-  const limit = new GmailApiError(403, "Forbidden", "userRateLimitExceeded", 1000, 1234);
-  expect(limit.reason).toMatchObject({ _tag: "ProviderRateLimited", retryAt: 1234, status: 403 });
-  expect(errorKind(limit)).toBe("rateLimit");
-  const scope = new GmailApiError(403, "Forbidden", "insufficientPermissions");
-  expect(scope.reason._tag).toBe("ProviderSignedOut");
-  expect(errorKind(scope)).toBe("auth");
+  const limit = gmailFailure(403, "Forbidden", "userRateLimitExceeded", 1234);
+  expect(limit).toMatchObject({ _tag: "ProviderRateLimited", retryAt: 1234, status: 403 });
+
+  const scope = gmailFailure(403, "Forbidden", "insufficientPermissions");
+  expect(scope._tag).toBe("ProviderSignedOut");
 });

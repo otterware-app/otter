@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 // @vitest-environment jsdom
 import * as S from "effect/Schema";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -150,7 +151,7 @@ function setup() {
   });
   vi.stubGlobal("desktopBridge", {
     platform: "web",
-    invoke,
+    rpc: testPort(invoke),
     on(name: string, listener: (data: unknown) => void) {
       const current = events.get(name) ?? new Set();
       events.set(name, current);

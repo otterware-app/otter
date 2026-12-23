@@ -5,8 +5,8 @@ import { fromBase64, sha256Hex, toBase64 } from "@otter/shared/bytes";
 import { UserError } from "@otter/runtime/logger";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
-import { DraftChanged } from "../provider.ts";
-import { askGraph, askGraphBytes, isNotFound } from "@otter/runtime/connections/graph";
+import { DraftChanged, draftFailure } from "../provider.ts";
+import { askGraph, askGraphBytes } from "@otter/runtime/connections/graph";
 import type { DraftMessage } from "./answers.ts";
 import { messagePath } from "./messages.ts";
 
@@ -158,7 +158,7 @@ export const verifyUpload = Effect.fnUntraced(function* (
   saved: DraftMessage,
   current: DraftMessage,
   uploaded: Uploaded[],
-): Effect.fn.Return<void, Error | DraftChanged> {
+) {
   if (!sameContent(saved, current)) return yield* new DraftChanged();
 
   const owner = mailboxSession(accountId);
@@ -182,9 +182,7 @@ export const verifyUpload = Effect.fnUntraced(function* (
     yield* evaluate(owner.assertActive);
     const path = `${messagePath(saved.id)}/attachments/${encodeURIComponent(id)}/$value`;
     const bytes = yield* askGraphBytes(accountId, path).pipe(
-      Effect.catchTag("GraphError", (error) =>
-        Effect.fail(isNotFound(error) ? new DraftChanged() : error),
-      ),
+      Effect.catchTag("ProviderNotFound", () => Effect.fail(new DraftChanged())),
     );
     const digest = yield* sha256Hex(bytes);
     const index = unmatched.findIndex((file) => matches(file) && digest === file.digest);
@@ -192,4 +190,4 @@ export const verifyUpload = Effect.fnUntraced(function* (
     unmatched.splice(index, 1);
   }
   if (unmatched.length) return yield* new DraftChanged();
-});
+}, Effect.mapError(draftFailure));

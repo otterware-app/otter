@@ -1,3 +1,4 @@
+import type { Input, Output } from "@otter/contracts/rpc/transport";
 import * as S from "effect/Schema";
 import type { UpcomingEvent } from "@otter/contracts";
 import type { AppSettings, NotificationMatch, NotificationSpec, PickedFile } from "@otter/core";
@@ -29,15 +30,15 @@ export type MainEffect =
   | { kind: "log"; level: Level; scope: string; message: string; data?: string };
 
 export type ToBackend =
-  | { type: "invoke"; id: number; channel: string; params: unknown }
+  | { type: "rpc"; message: Input }
   | { type: "reply"; id: number; result?: unknown; error?: string }
   | { type: "resume" }
   | { type: "presence"; active: boolean }
   | { type: "shutdown" };
 
 export type FromBackend =
-  | { type: "ready"; channels: string[] }
-  | { type: "result"; id: number; result?: unknown; error?: string }
+  | { type: "ready" }
+  | { type: "rpc"; response: Output }
   | {
       type: "request";
       id: number;

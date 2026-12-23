@@ -7,15 +7,7 @@ import type {
 } from "@otter/contracts/todoist";
 import type { TodoistCalls } from "../shared/operations.ts";
 
-type ScopedCalls = {
-  [K in keyof TodoistCalls]: (
-    params: { owner: string | null } & (Parameters<TodoistCalls[K]> extends [infer P]
-      ? P
-      : unknown),
-  ) => ReturnType<TodoistCalls[K]>;
-};
-
-const ipc = clientFor<ScopedCalls>();
+const ipc = clientFor<TodoistCalls>();
 
 export const todoistApiFor = (owner: string | null) => ({
   owner,

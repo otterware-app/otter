@@ -1,3 +1,21 @@
+import {
+  ProviderOffline,
+  ProviderTimedOut,
+  ProviderSignedOut,
+  type ProviderFailure,
+  type OperationFailed,
+} from "@otter/contracts/failures";
+import {
+  connectionFailure,
+  providerFailure,
+  logger,
+  platform,
+  attempt,
+  evaluate,
+  supervised,
+  type AgentContext,
+  type AgentActivity,
+} from "@otter/core/extension-kit";
 import { rowSchema, decodeEvent, strings, type GatewayEvent } from "./rows.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
@@ -16,23 +34,15 @@ import {
   type GatewayBrowserDeviceAuthPlan,
   type GatewayBrowserDeviceIdentity,
 } from "@openclaw/gateway-client/browser";
-import {
-  logger,
-  platform,
-  attempt,
-  evaluate,
-  supervised,
-  type AgentContext,
-  type AgentActivity,
-} from "@otter/core/extension-kit";
 import type { OpenClawSettings } from "./settings.ts";
 import {
   base64url,
-  GatewayRefused,
+  gatewayRefusal,
   NotConfigured,
   read,
   decodeFailureDetails,
   type Gateway,
+  type ConnectionFailure,
   type Credentials,
   CONNECT_TIMEOUT_MS,
   SCOPES,
@@ -72,7 +82,7 @@ type Events = {
 type Connection = {
   url: string;
   client: Gateway["client"];
-  ready: Effect.Effect<Gateway, Error>;
+  ready: Effect.Effect<Gateway, ProviderFailure>;
   stop: () => void;
 };
 
@@ -193,7 +203,7 @@ export function createConnection(
   });
   const hasCredentials = Effect.map(credentials, (value) => value !== null);
   const open = Effect.fnUntraced(function* (url: string, { token, bootstrapToken }: Credentials) {
-    const connected = Deferred.makeUnsafe<Gateway, Error>();
+    const connected = Deferred.makeUnsafe<Gateway, ProviderFailure>();
     let stopped = false;
     let requestId = 0;
     let settled = false;
@@ -204,29 +214,27 @@ export function createConnection(
     let tickMs = 30_000;
     let ticks: Fiber.Fiber<void> | undefined;
     const scope = yield* Scope.make();
-    const pending = new Set<Deferred.Deferred<unknown, Error>>();
+    const pending = new Set<Deferred.Deferred<unknown, ProviderFailure>>();
     const client: Gateway["client"] = {
       request: Effect.fnUntraced(function* (method, params, options): Effect.fn.Return<
         unknown,
-        Error | GatewayRefused
+        ProviderFailure | OperationFailed
       > {
-        if (stopped) return yield* Effect.fail(new Error("gateway client stopped"));
-        const answer = Deferred.makeUnsafe<unknown, Error>();
+        if (stopped)
+          return yield* Effect.fail(new ProviderOffline({ message: "gateway client stopped" }));
+        const answer = Deferred.makeUnsafe<unknown, ProviderFailure>();
         pending.add(answer);
         try {
           const work = attempt((signal) =>
             protocol.request(method, params, { ...options, signal }),
           ).pipe(
-            Effect.mapError((error) =>
-              error instanceof GatewayProtocolRequestError
-                ? new GatewayRefused({
-                    message: error.message,
-                    code: error.code,
-                    details: error.details,
-                    retryable: error.retryable,
-                  })
-                : error,
-            ),
+            Effect.mapError((error) => {
+              if (error instanceof GatewayProtocolRequestError) return gatewayRefusal(error);
+              if ("code" in error && error.code === "CLIENT_TIMEOUT")
+                return new ProviderTimedOut({ message: error.message });
+              if (error.name === "GatewayPayloadLimitError") return gatewayRefusal(error);
+              return connectionFailure(error);
+            }),
           );
           yield* Effect.forkChild(Deferred.complete(answer, work), { startImmediately: true });
           return yield* Deferred.await(answer);
@@ -239,10 +247,13 @@ export function createConnection(
       if (stopped) return;
       stopped = true;
       for (const answer of pending)
-        Deferred.doneUnsafe(answer, Effect.fail(new Error("gateway client stopped")));
+        Deferred.doneUnsafe(
+          answer,
+          Effect.fail(new ProviderOffline({ message: "gateway client stopped" })),
+        );
       Effect.runFork(Scope.close(scope, Exit.void));
       if (current?.client === client) current = null;
-      settle(new Error("Can't reach the gateway."));
+      settle(new ProviderOffline({ message: "Can't reach the gateway." }));
       for (const listener of events.closeListeners) listener(client);
     };
 
@@ -265,7 +276,7 @@ export function createConnection(
         ),
       );
     };
-    function settle(error: Error | null) {
+    function settle(error: ProviderFailure | null) {
       if (settled) return;
       settled = true;
       timer.interruptUnsafe();
@@ -284,7 +295,7 @@ export function createConnection(
       dropped();
     };
     const timer = activity.after(CONNECT_TIMEOUT_MS, () =>
-      settle(new Error("The gateway didn't answer.")),
+      settle(new ProviderTimedOut({ message: "The gateway didn't answer." })),
     );
     const p = platform();
     const clientInfo = {
@@ -368,13 +379,17 @@ export function createConnection(
             const details = Option.getOrUndefined(decodeFailureDetails(error))?.details;
             pairingRequest =
               details?.code === "PAIRING_REQUIRED" ? (details.requestId ?? null) : null;
-            settle(error);
+            settle(gatewayRefusal(error));
             return { closeCode: 1000, closeReason: "connect failed", stop: true, error };
           },
           onConnectError: (error) => {
             if (stopped) return;
             pairingRequest = null;
-            settle(error);
+            settle(
+              /token|unauthori[sz]ed/i.test(error.message)
+                ? new ProviderSignedOut({ message: error.message })
+                : connectionFailure(error),
+            );
           },
           resolveClose: () => ({ retry: false, notify: false }),
           onActivity: () => {
@@ -403,17 +418,17 @@ export function createConnection(
       }),
     );
     yield* evaluate(() => protocol.start()).pipe(
-      Effect.catch((error) => Effect.sync(() => settle(error))),
+      Effect.catch((error) => Effect.sync(() => settle(connectionFailure(error)))),
     );
     return connection;
   });
 
   const gateway = Effect.fnUntraced(function* (
     settings: OpenClawSettings,
-  ): Effect.fn.Return<Gateway, Error | NotConfigured> {
+  ): Effect.fn.Return<Gateway, ConnectionFailure> {
     const { url } = settings;
     const reset = resets;
-    const creds = yield* credentials;
+    const creds = yield* credentials.pipe(Effect.mapError(providerFailure));
     if (
       activity.closed ||
       reset !== resets ||
@@ -433,7 +448,7 @@ export function createConnection(
     });
     if (current?.url === url) return yield* current.ready;
     current?.stop();
-    const connection = yield* open(url, creds);
+    const connection = yield* open(url, creds).pipe(Effect.mapError(providerFailure));
     activity.run(
       supervised(
         "OpenClaw.connected",
@@ -487,7 +502,7 @@ export function createConnection(
       fullAccessChanged();
     };
     activity.run(
-      Effect.gen(function* (): Effect.fn.Return<void, Error | GatewayRefused> {
+      Effect.gen(function* (): Effect.fn.Return<void, ProviderFailure | OperationFailed> {
         const result = yield* client
           .request("device.scopes.waitUpgrade", { requestId }, { timeoutMs: null })
           .pipe(readPairStatus);
@@ -499,10 +514,10 @@ export function createConnection(
             "device-token",
             JSON.stringify({ token: result.deviceToken, scopes: result.scopes }),
           ),
-        ).pipe(Effect.uninterruptible);
+        ).pipe(Effect.mapError(providerFailure));
         if (current?.client === client) disconnect();
       }).pipe(
-        Effect.catchTag("GatewayRefused", () =>
+        Effect.catchTag("ProviderRefused", () =>
           Effect.sync(() => {
             if (current?.client === client) done();
           }),

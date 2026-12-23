@@ -3,7 +3,7 @@ import { removeCalendarLinks } from "@otter/runtime/connections/state";
 import { hasTable } from "@otter/runtime/sql-client";
 import { removeAccount } from "./calendar-store.ts";
 import type { AccountResource } from "@otter/runtime/connections/resources";
-import { evaluate } from "@otter/runtime/effects";
+import { calendarValue } from "./providers/provider.ts";
 import { isUserExtensionEnabled } from "@otter/runtime/modules";
 import { manifest } from "../manifest.ts";
 import {
@@ -24,7 +24,7 @@ export const calendarResource: AccountResource = {
   enabled: (id) => available() && !turnedOffCalendars().has(id),
   onPush: (email) => (email ? calendarPushed(email) : syncDueCalendars("push")),
   onSignIn: ({ id }) =>
-    evaluate(() => {
+    Effect.sync(() => {
       closeCalendarAccount(id);
       syncAccountSoon(calendarSession(id), 0);
     }),
@@ -46,7 +46,7 @@ export const calendarResource: AccountResource = {
           Effect.catchTag("NoCalendarAccess", () => Effect.succeed(false)),
         ),
       );
-      yield* evaluate(session.assertActive);
+      yield* calendarValue(session.assertActive);
       return yield* result;
     });
   },

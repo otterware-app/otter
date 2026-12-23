@@ -12,12 +12,7 @@ import { mailActivity, duringActivity } from "../../activity.ts";
 import { logger } from "@otter/runtime/logger";
 import * as mailStore from "../../storage/mail-store.ts";
 import { relayRequest } from "@otter/runtime/identity/otter-account";
-import {
-  askGraph,
-  tellGraph,
-  isNotFound,
-  isUnresolvedNotificationUrl,
-} from "@otter/runtime/connections/graph";
+import { askGraph, tellGraph, isUnresolvedNotificationUrl } from "@otter/runtime/connections/graph";
 
 const LIFETIME_MS = 70 * 60 * 60_000;
 const RENEW_BEFORE_MS = 24 * 60 * 60_000;
@@ -69,9 +64,7 @@ export const renewSubscription = Effect.fnUntraced(function* (
           }),
         ).pipe(
           Effect.as(current.id),
-          Effect.catchTag("GraphError", (error) =>
-            isNotFound(error) ? Effect.succeed(null) : Effect.fail(error),
-          ),
+          Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)),
         );
       }
       id ??= (yield* duringActivity(

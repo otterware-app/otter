@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { ConnectionSummary, ResourceKind } from "@otter/contracts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import { saveGoogleProfile } from "@otter/runtime/connections/account-store";
-import { startCore } from "../index.ts";
+import { startCore } from "../testing.ts";
 import type { CoreExtension } from "@otter/runtime/extensions";
 import type { Platform, SqlDatabase } from "@otter/runtime/platform";
 import { onTestFinished, vi } from "vite-plus/test";

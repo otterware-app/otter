@@ -1,45 +1,25 @@
+import type { Calls, Operations } from "./rpc/schema.ts";
+import type { Account } from "./rpc/account.ts";
+import type { Preferences, Keybindings } from "./rpc/support.ts";
+import type { Settings } from "./rpc/settings.ts";
+import type { Otter } from "./rpc/groups.ts";
+import type { ConnectedAgents, Desktop } from "./rpc/desktop.ts";
 import type { CatalogOperations } from "@otterware/sdk/host";
 import type { ConnectionOperations } from "./connections.ts";
-export type { ConnectionOperations };
 import type { ShellCalls } from "./shell.ts";
 import type { SupportOperations, ErrorReportOperations } from "./support.ts";
 import type { AgentOperations, ChatOperations } from "./agent-operations.ts";
 import type { MailOperations, AttachmentFileParams } from "./mail-operations.ts";
 import type { CalendarOperations } from "./calendar.ts";
-import type { AppSettings, SettingsPatch } from "./settings.ts";
-import type { OtterAccountState, OtterDevice } from "./index.ts";
-import type { PutPushDeviceRequest, NotificationConnection } from "./relay.ts";
-import type { AgentAccess, AgentTokens, ConnectedAgent } from "./agent-tokens.ts";
+export type { ConnectionOperations };
 
-export interface AccountOperations {
-  getState(): OtterAccountState;
-  signIn(params?: { callbackURL?: string }): OtterAccountState | { redirectTo: string } | null;
-  cancelSignIn(): void;
-  signOut(): OtterAccountState;
-  listDevices(): OtterDevice[];
-  signOutDevice(params: { token: string }): void;
-  deleteAccount(): OtterAccountState;
-  notificationConnections(): {
-    connections: NotificationConnection[];
-    providers: Record<string, boolean>;
-  };
-  connectNotifications(params: { accountId: string }): { url: string } | { connected: true };
-  disconnectNotifications(params: { accountId: string }): void;
-  setMailPushDevice(params: { userId: string; device: PutPushDeviceRequest | null }): void;
-  setAgentPushDevice(params: {
-    userId: string;
-    device: Pick<PutPushDeviceRequest, "token" | "topic" | "environment"> | null;
-  }): void;
-}
+export type AccountOperations = Operations<typeof Account>;
 
 /** A command's shortcut. An empty key means the command has none. */
 export type KeybindingRule = { key: string; command: string };
 export type KeybindingsFile = { rules: KeybindingRule[] | null };
 
-export interface SettingsOperations {
-  get(): AppSettings;
-  set(params: SettingsPatch): AppSettings;
-}
+export type SettingsOperations = Operations<typeof Settings>;
 
 /** Only keys are stored and synced. The other fields describe the local snapshot. */
 export const UI_PREFERENCE_FIELDS = {
@@ -105,21 +85,8 @@ export function previousTheme(get: (name: string) => unknown): string | undefine
   return [first, light, dark].find((id): id is string => typeof id === "string" && !!id);
 }
 
-export interface PreferenceOperations {
-  getUi(params?: { initialize?: boolean }): Partial<Record<string, string>>;
-  setUi(params: { key: string; value: string; owner?: string | null; missing?: boolean }): void;
-}
-export interface KeybindingOperations {
-  read(params?: { owner?: string | null }): KeybindingsFile;
-  write(params: { rules: KeybindingRule[]; owner?: string | null }): KeybindingsFile;
-}
-
-export interface ConnectedAgentOperations {
-  listAgents(): AgentTokens<ConnectedAgent>;
-  addAgent(params: { name: string; access: AgentAccess }): string;
-  setAgentAccess(params: { id: string; access: AgentAccess }): void;
-  removeAgent(params: { id: string }): void;
-}
+export type PreferenceOperations = Operations<typeof Preferences>;
+export type KeybindingOperations = Operations<typeof Keybindings>;
 
 export type DomainOperations = {
   catalog: CatalogOperations;
@@ -140,20 +107,10 @@ export type Channels<Name extends string, Domain> = {
   [K in keyof Domain & string as `${Name}:${K}`]: Domain[K];
 };
 
-type DomainChannels = {
-  [D in keyof DomainOperations]: (calls: Channels<D, DomainOperations[D]>) => void;
-}[keyof DomainOperations];
+export type DesktopBackendCalls = Calls<typeof ConnectedAgents> & Calls<typeof Desktop>;
 
-export type CoreCalls = DomainChannels extends (calls: infer All) => void ? All : never;
-
-export type DesktopBackendCalls = Channels<"mcp", ConnectedAgentOperations> & {
-  "desktop:syncAll"(): { ok: true };
-  "desktop:attachmentBytes"(params: Omit<AttachmentFileParams, "filename">): Uint8Array;
-};
-
-export type ClientCalls = CoreCalls &
-  ShellCalls &
-  Channels<"mcp", ConnectedAgentOperations> & {
+export type ClientCalls = Calls<typeof Otter> &
+  ShellCalls & {
     "gmail:dragAttachment"(params: AttachmentFileParams): { ok: boolean };
   };
 

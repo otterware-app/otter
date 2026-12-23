@@ -30,11 +30,13 @@ export type NotificationsMode = SyncSettings["notificationsMode"];
 export type AgentNotificationsMode = SyncSettings["agentNotificationsMode"];
 
 /** Translation owns edits to these two settings through its own operation table. */
-export type AppSettings = SyncSettings & {
-  /** BCP-47 codes in reading order. An empty list follows the system languages. */
-  readLanguages: string[];
-  autoTranslate: boolean;
-};
+export const appSettings = S.Struct({
+  ...writable.fields,
+  usageAnalytics: S.NullOr(S.Boolean),
+  readLanguages: S.mutable(S.Array(S.String)),
+  autoTranslate: S.Boolean,
+}).mapFields(Struct.map(S.mutableKey));
+export type AppSettings = typeof appSettings.Type;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   syncIntervalSeconds: 30,

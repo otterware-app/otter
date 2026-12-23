@@ -1,3 +1,4 @@
+import { requestFailure } from "./connections/provider-failure.ts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -59,8 +60,8 @@ export const settleWrite = Effect.fn("Mail.settleWrite")(function* (
     revert ? write.pipe(Effect.onError(() => Effect.orDie(revert))) : write,
     (exit) => {
       if (Exit.isFailure(exit)) {
-        const { message } = asError(Cause.squash(exit.cause));
-        broadcast("gmail:write-failed", { channel, message });
+        const failure = requestFailure(asError(Cause.squash(exit.cause)));
+        broadcast("gmail:write-failed", { channel, failure });
       }
     },
   );

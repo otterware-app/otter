@@ -1,3 +1,4 @@
+import type { Output, Respond } from "@otter/contracts/rpc/transport";
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 // Keep Sentry's IPC confined to this preload's window.
 import "@sentry/electron/preload";
@@ -20,22 +21,21 @@ function subscribe(channel: string, listener: (params: unknown) => void): () => 
   };
 }
 
-// Channels served directly by Electron's main process never need to wait for the backend utility process.
-const MAIN_CHANNEL_PREFIXES = ["window:", "browser:", "app:", "edit:"];
-const MAIN_CHANNELS = new Set(["gmail:dragAttachment"]);
-const isMainChannel = (channel: string) =>
-  MAIN_CHANNELS.has(channel) || MAIN_CHANNEL_PREFIXES.some((prefix) => channel.startsWith(prefix));
-
-// The window opens while the backend starts; its channels exist once it's ready.
-const backendReady = ipcRenderer.invoke("backend:ready");
+const replies = new Map<string | number, Respond>();
+ipcRenderer.on("otter:rpc", (_, response: Output) => {
+  const reply = replies.get(response.requestId);
+  if (response._tag === "Exit") replies.delete(response.requestId);
+  reply?.(response);
+});
 
 const bridge: DesktopBridge = {
   platform: process.platform,
   features: featuresFor(process.platform),
-  invoke: <T>(channel: string, params?: unknown) =>
-    (isMainChannel(channel)
-      ? ipcRenderer.invoke(channel, params)
-      : backendReady.then(() => ipcRenderer.invoke(channel, params))) as Promise<T>,
+  rpc(message, respond) {
+    if (message._tag === "Request") replies.set(message.id, respond);
+    ipcRenderer.send("otter:rpc", message);
+  },
+  shell: (channel, params) => ipcRenderer.invoke(channel, params),
   on: subscribe,
   openExternal: async (url: string) => {
     const opened = (await ipcRenderer.invoke("shell:openExternal", url)) as boolean;

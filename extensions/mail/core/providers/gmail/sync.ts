@@ -1,3 +1,4 @@
+import { isSyncCancelled } from "@otter/runtime/connections/requests";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
@@ -9,15 +10,10 @@ import { platform } from "@otter/runtime/platform";
 import { yieldThread } from "@otter/runtime/pool";
 import { mailboxSession, mailboxState } from "@otter/runtime/connections/session";
 import * as store from "../../storage/mail-store.ts";
-import { SyncCancelled, type SyncContext } from "../provider.ts";
+import { mailFailure, type SyncContext } from "../provider.ts";
 import { listDraftIds } from "./drafts.ts";
-import { describeError } from "./errors.ts";
-import {
-  getProfile,
-  isHistoryExpiredError,
-  listHistory,
-  type GmailHistoryPage,
-} from "./history.ts";
+import { gmailMessage } from "./errors.ts";
+import { getProfile, listHistory, type GmailHistoryPage } from "./history.ts";
 import { fillOverImap } from "./imap-fill.ts";
 import { listLabelNames, listLabels } from "./labels.ts";
 import { listAllIds, listMessageIdsPage } from "./listing.ts";
@@ -214,16 +210,16 @@ const fillMailbox = Effect.fnUntraced(function* (
       }),
     );
     if (Result.isSuccess(result)) return;
-    if (result.failure instanceof SyncCancelled) return yield* Effect.fail(result.failure);
+    if (isSyncCancelled(result.failure)) return yield* Effect.fail(result.failure);
     yield* evaluate(ctx.assertActive);
     logger.info(
       "mail-sync",
-      `filling ${accountId} through the API: ${describeError(result.failure)}`,
+      `filling ${accountId} through the API: ${gmailMessage(result.failure)}`,
     );
   }
 
   const profile = yield* Effect.result(getProfile(accountId));
-  if (Result.isFailure(profile) && profile.failure instanceof SyncCancelled)
+  if (Result.isFailure(profile) && isSyncCancelled(profile.failure))
     return yield* Effect.fail(profile.failure);
   const total = Result.isSuccess(profile) ? profile.success.messagesTotal || null : null;
   yield* evaluate(ctx.assertActive);
@@ -254,7 +250,7 @@ const fillMailbox = Effect.fnUntraced(function* (
     accountId,
     (pageToken) =>
       listMessageIdsPage(accountId, { pageToken, spamTrash: false }).pipe(
-        Effect.catchTag("GmailApiError", (err) =>
+        Effect.catchTag("ProviderRefused", (err) =>
           !resume || pageToken !== resume || err.status !== 400
             ? Effect.fail(err)
             : Effect.gen(function* () {
@@ -472,8 +468,8 @@ const learnDraftIds = Effect.fnUntraced(function* (
   );
   if (Result.isFailure(result)) {
     const err = result.failure;
-    if (err instanceof SyncCancelled) return yield* Effect.fail(err);
-    logger.info("mail-sync", `draft id refresh skipped: ${describeError(err)}`);
+    if (isSyncCancelled(err)) return yield* Effect.fail(err);
+    logger.info("mail-sync", `draft id refresh skipped: ${gmailMessage(err)}`);
   }
 });
 
@@ -543,23 +539,20 @@ const readWholeHistory = Effect.fnUntraced(function* (
     addedIds: new Set(),
     opsByMessage: new Map(),
   };
-  const result = yield* Effect.result(
-    forEachPage(
-      accountId,
-      (token) => listHistory(accountId, startHistoryId, token),
-      (page) =>
-        evaluate(() => {
-          ctx.assertActive();
-          if (page.historyId) delta.latestHistoryId = page.historyId;
-          for (const entry of page.history ?? []) followEntry(delta, entry);
-        }),
-    ),
+  return yield* forEachPage(
+    accountId,
+    (token) => listHistory(accountId, startHistoryId, token),
+    (page) =>
+      evaluate(() => {
+        ctx.assertActive();
+        if (page.historyId) delta.latestHistoryId = page.historyId;
+        for (const entry of page.history ?? []) followEntry(delta, entry);
+      }),
+  ).pipe(
+    Effect.mapError(mailFailure),
+    Effect.as(delta),
+    Effect.catchTag("ProviderNotFound", () => Effect.succeed("expired" as const)),
   );
-  if (Result.isFailure(result)) {
-    if (isHistoryExpiredError(result.failure)) return "expired";
-    return yield* Effect.fail(result.failure);
-  }
-  return delta;
 });
 
 const saveHistoryPosition = Effect.fnUntraced(function* (

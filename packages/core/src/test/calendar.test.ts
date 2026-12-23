@@ -105,7 +105,7 @@ it("limits range fetches, preserves order and isolates one calendar's refusal", 
     if (active === 4) started.resolve();
     await release.promise;
     active--;
-    if (id === "b") throw new NoCalendarAccess("No access");
+    if (id === "b") throw new NoCalendarAccess({ message: "No access" });
     return { token: id, events: [{ ...original, title: id }], removed: [] };
   });
   const ids = ["a", "b", "c", "d", "e", "f"];

@@ -1,3 +1,4 @@
+import { isProviderFailure } from "@otter/contracts/failures";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { evaluate } from "../effects.ts";
@@ -18,7 +19,7 @@ export const readProfile = Effect.fnUntraced(function* (
   yield* evaluate(assertActive);
   // No photo set (404), or a personal account's photo Graph won't serve.
   const bytes = yield* askGraphBytes(accountId, "/me/photos/64x64/$value").pipe(
-    Effect.catchTag("GraphError", () => Effect.succeed(null)),
+    Effect.catchIf(isProviderFailure, () => Effect.succeed(null)),
   );
   const picture = bytes?.length ? `data:image/jpeg;base64,${toBase64(bytes)}` : undefined;
   return { name: me.displayName?.trim() || undefined, picture };

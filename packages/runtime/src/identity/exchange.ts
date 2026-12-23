@@ -1,3 +1,4 @@
+import { isProviderFailure } from "@otter/contracts/failures";
 import { readableItems } from "@otter/shared/schema";
 import * as S from "effect/Schema";
 import {
@@ -14,7 +15,7 @@ import { logger } from "../logger.ts";
 import { applyPage, store, touching, type Touched } from "./account-replica.ts";
 import { accountDb, ownId, setState, state } from "./account-store.ts";
 import { withSecretWrite, maskSecrets } from "./agent-secrets.ts";
-import { relayRequest, RelayError } from "./otter-account.ts";
+import { relayRequest } from "./otter-account.ts";
 import { acknowledge, nextBatch, openBatch } from "./outbox.ts";
 import { clearUnusedSecrets } from "./outbox-secrets.ts";
 
@@ -77,7 +78,7 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
     if (!(yield* current)) return;
     if (reply._tag === "Failure") {
       const err = reply.failure;
-      if (!(err instanceof RelayError && [400, 413].includes(err.status)) || !groups)
+      if (!(isProviderFailure(err) && [400, 413].includes(err.status ?? 0)) || !groups)
         return yield* Effect.fail(err);
       if (groups > 1) oneByOne = true;
       else {

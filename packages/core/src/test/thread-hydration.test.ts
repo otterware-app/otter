@@ -1,3 +1,4 @@
+import { ProviderOffline, ProviderNotFound } from "@otter/contracts/failures";
 import { mailProvider } from "./mail-provider.ts";
 import * as Effect from "effect/Effect";
 import type { MailOperations } from "@otter/contracts/mail-operations";
@@ -6,24 +7,15 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Platform, SqlDatabase } from "@otter/runtime/platform";
-import type { ErrorKind, MailProvider } from "@otter/extension-mail/core/providers/provider";
+import type { MailProvider } from "@otter/extension-mail/core/providers/provider";
 import type { Promised } from "@otter/runtime/testing";
 import type { MessageDetail } from "@otter/contracts/mail-model";
-
-class FakeNotFoundError extends Error {
-  readonly kind: ErrorKind = "notFound";
-}
-
-class FakeTransientError extends Error {
-  readonly kind: ErrorKind = "network";
-}
 
 let currentProvider: {
   getThread?: Promised<NonNullable<MailProvider["getThread"]>>;
   getMessage?: Promised<MailProvider["getMessage"]>;
 
   kind: MailProvider["kind"];
-  errorKind: (err: unknown) => ErrorKind | null;
 };
 let providerKind: MailProvider["kind"] = "gmail";
 const syncCalls: Array<{ accountId: string; opts: unknown }> = [];
@@ -124,7 +116,6 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "gmail",
       getThread,
-      errorKind: () => null,
     };
 
     const result = await readThread({
@@ -146,7 +137,6 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "gmail",
       getThread,
-      errorKind: () => null,
     };
 
     const hydrated = (await readThread({
@@ -187,7 +177,6 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "gmail",
       getThread: vi.fn(async () => [detail("m1", "t1", ["INBOX", "UNREAD"])]),
-      errorKind: () => null,
     };
 
     await readThread({
@@ -218,7 +207,6 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "gmail",
       getThread,
-      errorKind: () => null,
     };
 
     const rows = (await readThread({
@@ -255,7 +243,6 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "gmail",
       getThread,
-      errorKind: () => null,
     };
 
     const rows = (await readThread({
@@ -274,9 +261,8 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "gmail",
       getThread: vi.fn(async () => {
-        throw new FakeNotFoundError("404 Not Found");
+        throw new ProviderNotFound({ message: "404 Not Found" });
       }),
-      errorKind: (err) => (err instanceof FakeNotFoundError ? err.kind : null),
     };
 
     const result = await readThread({
@@ -292,9 +278,8 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "gmail",
       getThread: vi.fn(async () => {
-        throw new FakeTransientError("Network offline");
+        throw new ProviderOffline({ message: "Network offline" });
       }),
-      errorKind: (err) => (err instanceof FakeTransientError ? err.kind : null),
     };
 
     await expect(
@@ -313,9 +298,8 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "gmail",
       getThread: vi.fn(async () => {
-        throw new FakeTransientError("Temporary failure");
+        throw new ProviderOffline({ message: "Temporary failure" });
       }),
-      errorKind: (err) => (err instanceof FakeTransientError ? err.kind : null),
     };
 
     const rows = (await readThread({
@@ -338,7 +322,6 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "outlook",
       getMessage,
-      errorKind: () => null,
     };
 
     const rows = (await readThread({
@@ -368,9 +351,8 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "imap",
       getMessage: vi.fn(async () => {
-        throw new FakeNotFoundError("MessageGone");
+        throw new ProviderNotFound({ message: "MessageGone" });
       }),
-      errorKind: (err) => (err instanceof FakeNotFoundError ? err.kind : null),
     };
 
     const rows = await readThread({
@@ -389,9 +371,8 @@ describe("gmail:getThread hydration", () => {
     currentProvider = {
       kind: "outlook",
       getMessage: vi.fn(async () => {
-        throw new FakeTransientError("Graph timeout");
+        throw new ProviderOffline({ message: "Graph timeout" });
       }),
-      errorKind: (err) => (err instanceof FakeTransientError ? err.kind : null),
     };
 
     await expect(

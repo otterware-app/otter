@@ -1,5 +1,6 @@
+import * as S from "effect/Schema";
+import { type StartedAction, connectBackend } from "./backend";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { connectBackend } from "./backend";
 import type { FromWorker, ToWorker } from "./protocol";
 import type { ToHost, ToPage } from "./worker-host";
 
@@ -46,7 +47,22 @@ function open() {
   const page = { onRequest: vi.fn(), onEffect: vi.fn(), onFailed: vi.fn(), onEvent: vi.fn() };
   const client = connectBackend(page);
   clients.push(client);
-  return { ...client, ...page, frame };
+  let nextId = 0;
+  function invoke(tag: string, payload?: unknown, started?: StartedAction) {
+    return new Promise<unknown>((resolve, reject) => {
+      client.rpc(
+        { _tag: "Request", id: ++nextId, tag, payload, headers: [] },
+        (response) => {
+          if (response._tag !== "Exit") return;
+          if (response.exit._tag === "Success") return resolve(response.exit.value);
+          const reason = response.exit.cause[0];
+          reject(reason?._tag === "Die" ? S.decodeUnknownSync(S.Defect())(reason.defect) : reason);
+        },
+        started,
+      );
+    });
+  }
+  return { ...client, ...page, frame, invoke };
 }
 
 beforeEach(() => {
@@ -93,182 +109,48 @@ const translation = { texts: ["Bonjour"], source: "fr", target: "en" };
 const input = { segments: ["Bonjour"], source: "fr", target: "en" };
 const translated = { status: "ok", texts: ["Hello"] };
 
-function olderHost() {
+it("refuses requests to an incompatible host before sending anything", async () => {
   vi.mocked(navigator.locks.request).mockReturnValueOnce(new Promise<never>(() => {}));
   const host = new TestChannel();
   const guest = open();
-  host.send({ type: "host", host: "old-host" });
-  return { host, guest };
-}
-
-it("answers a translation request from an already open host without a host or call ID", async () => {
-  const { host, guest } = olderHost();
-  guest.onRequest.mockResolvedValue(translated);
-  const result = guest.invoke("translation:translate", input);
-  const call = host.received.find((m) => m.type === "invoke")!;
-  host.send({ type: "request", tab: call.tab, id: 8, kind: "translate", params: translation });
-  await Promise.resolve();
-  const reply = host.received.at(-1);
-  host.send({ type: "result", tab: call.tab, id: call.id, result: translated });
-  await expect(result).resolves.toEqual(translated);
-  expect(reply).toMatchObject({ type: "reply", id: 8, result: translated });
-});
-
-it("accepts an older host's account, badge and failure broadcasts", async () => {
-  const { host, guest } = olderHost();
-  const state = { user: null };
-  host.send({ type: "event", tab: "*", channel: "otter:state", params: state });
-  expect(guest.onEvent).toHaveBeenCalledExactlyOnceWith("otter:state", state);
-  const effect = { kind: "badge", count: 2 };
-  host.send({ type: "effect", tab: "*", effect });
-  host.send({ type: "effect", tab: "*", effect: { kind: "download", name: "private" } });
-  expect(guest.onEffect).toHaveBeenCalledExactlyOnceWith(effect);
-  const read = guest.invoke("otter:getState");
-  host.send({ type: "failed", tab: "*", error: "Cache unavailable" });
-  await expect(read).rejects.toThrow("Cache unavailable");
-});
-
-it("asks to reload instead of guessing which invocation owns a file for an older host", async () => {
-  const { host, guest } = olderHost();
-  const result = guest.invoke(
+  host.send({ type: "host", host: "old" });
+  for (const name of [
+    "gmail:sendMessage",
     "otterDrive:uploadPicked",
-    {},
-    { kind: "pickFiles", result: Promise.resolve([]) },
-  );
-  await expect(result).rejects.toThrow("Reload all open Otter tabs");
-  expect(host.received.some((message) => message.type === "invoke")).toBe(false);
-  expect(guest.onRequest).not.toHaveBeenCalled();
+    "connections:connect",
+    "translation:translate",
+  ]) {
+    await expect(guest.invoke(name)).rejects.toThrow("Reload all open Otter tabs");
+  }
+  expect(host.received.some((message) => message.type === "rpc")).toBe(false);
 });
 
-it.each(["gmail:search", "gmail:scheduleMessage"])(
-  "rejects an older tab's %s task before its work can run without a completion",
-  (channel) => {
-    open();
-    const guest = new TestChannel();
-    const worker = workers[0]!;
-    worker.send({ type: "ready" });
-    guest.send({
-      type: "invoke",
-      tab: "old",
-      id: 7,
-      channel,
-      params: { taskId: crypto.randomUUID() },
-    });
-    expect(guest.received.at(-1)).toMatchObject({
-      type: "result",
-      id: 7,
-      tab: "old",
-      error: expect.stringContaining("Reload all open Otter tabs"),
-    });
-    expect(worker.log.some((m) => m.type === "invoke")).toBe(false);
-  },
-);
-
-it.each([
-  "gmail:sendMessage",
-  "gmail:scheduleMessage",
-  "connections:connect",
-  "connections:reauthorize",
-  "todoist:signIn",
-])("keeps %s off a host with incompatible delivery or sign-in routing", async (channel) => {
-  const { host, guest } = olderHost();
-  await expect(guest.invoke(channel, {})).rejects.toThrow("Reload all open Otter tabs");
-  expect(host.received.some((m) => m.type === "invoke")).toBe(false);
-});
-
-it("rejects an older tab's direct send before submitting it with an incompatible result format", () => {
-  open();
-  const guest = new TestChannel();
-  const worker = workers[0]!;
-  worker.send({ type: "ready" });
-  guest.send({ type: "invoke", tab: "old", id: 8, channel: "gmail:sendMessage", params: {} });
-  expect(guest.received.at(-1)).toMatchObject({
-    type: "result",
-    tab: "old",
-    id: 8,
-    error: expect.stringContaining("Reload all open Otter tabs"),
-  });
-  expect(worker.log.some((m) => m.type === "invoke")).toBe(false);
-});
-
-it("accepts the ID-only reply from an older guest and keeps its broadcast address", () => {
-  const host = open();
-  const guest = new TestChannel();
-  const worker = workers[0]!;
-  worker.send({ type: "ready" });
-  guest.send({
-    type: "invoke",
-    tab: "old",
-    id: 4,
-    channel: "translation:translate",
-    params: input,
-  });
-  worker.send({ type: "request", origin: 1, id: 7, kind: "translate", params: translation });
-  const request = guest.received.find((m) => m.type === "request")!;
-  expect(request).toMatchObject({ tab: "old", kind: "translate" });
-  expect(host.onRequest).not.toHaveBeenCalled();
-  guest.send({ type: "reply", id: request.id, result: translated });
-  expect(worker.log.at(-1)).toEqual({ type: "reply", id: 7, result: translated });
-  worker.send({ type: "result", id: 1, result: translated });
-  expect(guest.received.at(-1)).toMatchObject({
-    type: "result",
-    tab: "old",
-    id: 4,
-    result: translated,
-  });
-  worker.send({ type: "effect", kind: "dismissNotification", id: "mail" });
-  expect(guest.received.at(-1)).toMatchObject({
-    type: "effect",
-    tab: "*",
-    effect: { kind: "dismissNotification" },
-  });
-  expect(host.onEffect).toHaveBeenCalledOnce();
-});
-
-it("does not deliver an old host's late translation to a replacement worker", async () => {
-  const { host, guest } = olderHost();
+it("never delivers a late answer to the worker that replaced its host", async () => {
+  vi.mocked(navigator.locks.request).mockReturnValueOnce(new Promise<never>(() => {}));
+  const host = new TestChannel();
+  const guest = open();
+  host.send({ type: "host", host: "first", rpc: true });
   let finish!: (value: typeof translated) => void;
-  guest.onRequest.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  guest.onRequest.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
   const result = guest.invoke("translation:translate", input);
-  const call = host.received.find((m) => m.type === "invoke")!;
-  host.send({ type: "request", tab: call.tab, id: 1, kind: "translate", params: translation });
-  host.send({ type: "host", host: "replacement", routed: true });
+  const call = host.received.find((message) => message.type === "rpc")!;
+  host.send({
+    type: "request",
+    host: "first",
+    tab: call.tab,
+    id: 1,
+    kind: "translate",
+    params: translation,
+  });
+  host.send({ type: "host", host: "next", rpc: true });
   await expect(result).rejects.toThrow("Check the result");
   finish(translated);
   await Promise.resolve();
   expect(host.received.some((message) => message.type === "reply")).toBe(false);
-});
-
-it("settles an older guest's call on a crash and isolates its reply from reused worker IDs", async () => {
-  open();
-  const guest = new TestChannel();
-  function translate(worker: TestWorker) {
-    worker.send({ type: "ready" });
-    guest.send({
-      type: "invoke",
-      tab: "old",
-      id: 4,
-      channel: "translation:translate",
-      params: input,
-    });
-    worker.send({ type: "request", origin: 1, id: 7, kind: "translate", params: translation });
-    return guest.received.findLast((m) => m.type === "request")!;
-  }
-  const first = translate(workers[0]!);
-  workers[0]!.dispatchEvent(new Event("error"));
-  expect(guest.received.find((m) => m.type === "result")).toMatchObject({
-    tab: "old",
-    id: 4,
-    error: expect.stringMatching(/stopped/),
-  });
-  await vi.advanceTimersByTimeAsync(1_000);
-  const replacement = workers[1]!;
-  const next = translate(replacement);
-  guest.send({ type: "reply", id: first.id, error: "late" });
-  expect(replacement.log).toHaveLength(1);
-  guest.send({ type: "reply", id: next.id, result: translated });
-  expect(replacement.log.at(-1)).toMatchObject({ type: "reply", id: 7, result: translated });
-  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("requires the current host and the exact tab for routed replies", async () => {
@@ -294,29 +176,31 @@ it("requires the current host and the exact tab for routed replies", async () =>
   expect(worker.log.at(-1)).toMatchObject({ type: "reply", id: 12, result: translated });
   observer.send({ ...invalid, host: request.host, tab: request.tab });
   observer.send({
-    type: "invoke",
+    type: "rpc",
     tab: request.tab,
     host: "previous",
-    id: 1,
-    channel: "gmail:sendMessage",
+    message: { _tag: "Request", id: 1, tag: "gmail:sendMessage" },
   });
   expect(worker.log).toHaveLength(2);
-  worker.send({ type: "result", id: 1, result: translated });
+  worker.send({
+    type: "rpc",
+    response: { _tag: "Exit", requestId: 1, exit: { _tag: "Success", value: translated } },
+  });
   await expect(result).resolves.toEqual(translated);
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("bounds a page request when an older guest vanishes without a departure message", async () => {
+it("bounds a page request when the guest vanishes", async () => {
   open();
   const guest = new TestChannel();
   const worker = workers[0]!;
   worker.send({ type: "ready" });
+  const host = guest.received.find((m) => m.type === "host")!.host;
   guest.send({
-    type: "invoke",
-    tab: "old",
-    id: 1,
-    channel: "translation:translate",
-    params: input,
+    type: "rpc",
+    tab: "lost",
+    host,
+    message: { _tag: "Request", id: 1, tag: "translation:translate", payload: input, headers: [] },
   });
   worker.send({ type: "request", origin: 1, id: 7, kind: "translate", params: translation });
   guest.close();
@@ -368,7 +252,11 @@ it("routes interleaved file requests and downloads to the exact invocation", asy
   expect(second.onEffect).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ kind: "download", name: "file" }),
   );
-  for (const id of [3, 2, 1]) worker.send({ type: "result", id, result: id });
+  for (const id of [3, 2, 1])
+    worker.send({
+      type: "rpc",
+      response: { _tag: "Exit", requestId: id, exit: { _tag: "Success", value: id } },
+    });
   await expect(Promise.all([a, b, c])).resolves.toEqual([1, 2, 3]);
   worker.send({
     type: "effect",
@@ -421,7 +309,10 @@ it("binds validated consent to the invocation that prepared the popup", async ()
       id: 10 + origin,
       result: { email, name: email, granted: ["mail", "calendar"] },
     });
-    worker.send({ type: "result", id: origin, result: email });
+    worker.send({
+      type: "rpc",
+      response: { _tag: "Exit", requestId: origin, exit: { _tag: "Success", value: email } },
+    });
   }
   await expect(Promise.all([first, other])).resolves.toEqual(["first", "second"]);
   expect(host.onRequest).not.toHaveBeenCalled();
@@ -493,8 +384,11 @@ it("hands off the lock on worker loss and rejoins the queue for the next handoff
   replacement.send({ type: "ready" });
   expect(replacement.log).toEqual([]);
   const read = host.invoke("gmail:listAccounts");
-  expect(replacement.log[0]).toMatchObject({ type: "invoke", channel: "gmail:listAccounts" });
-  replacement.send({ type: "result", id: 1, result: [] });
+  expect(replacement.log[0]).toMatchObject({ type: "rpc", message: { tag: "gmail:listAccounts" } });
+  replacement.send({
+    type: "rpc",
+    response: { _tag: "Exit", requestId: 1, exit: { _tag: "Success", value: [] } },
+  });
   await expect(read).resolves.toEqual([]);
   second.close();
   await vi.advanceTimersByTimeAsync(0);
@@ -544,13 +438,20 @@ it("refreshes local extensions after a frozen tab returns to the same account", 
   const worker = workers[0]!;
   worker.send({ type: "ready" });
   guest.frame.dispatchEvent(persisted("pagehide"));
-  const state = { user: { id: "alice" }, accountDataId: "copy-a" };
+  const state = {
+    user: { id: "alice", name: null, picture: null, email: "test@example.com" },
+    realtime: "live",
+    accountDataId: "copy-a",
+  };
   worker.send({ type: "event", channel: "catalog:changed", params: { owner: "copy-a" } });
   expect(guest.onEvent).not.toHaveBeenCalled();
   guest.frame.dispatchEvent(persisted("pageshow"));
-  expect(worker.log.at(-1)).toMatchObject({ type: "invoke", channel: "otter:getState" });
-  worker.send({ type: "result", id: 1, result: state });
-  await Promise.resolve();
+  expect(worker.log.at(-1)).toMatchObject({ type: "rpc", message: { tag: "otter:getState" } });
+  worker.send({
+    type: "rpc",
+    response: { _tag: "Exit", requestId: 1, exit: { _tag: "Success", value: state } },
+  });
+  await vi.advanceTimersByTimeAsync(0);
   expect(guest.onEvent.mock.calls).toEqual([
     ["otter:state", state],
     ["catalog:changed", { owner: "copy-a" }],
@@ -573,20 +474,37 @@ it("releases the lock before freezing and reconnects on restoration from the bac
   const replacement = workers[1]!;
   replacement.send({ type: "ready" });
   expect(replacement.log).toEqual([]);
-  replacement.send({ type: "event", channel: "otter:state", params: { user: null } });
+  replacement.send({
+    type: "event",
+    channel: "otter:state",
+    params: { user: null, realtime: "off" },
+  });
   expect(host.onEvent).not.toHaveBeenCalled();
   host.frame.dispatchEvent(persisted("pageshow"));
   expect(tabs.size).toBe(2);
   expect(replacement.log).toMatchObject([
     { type: "resume" },
-    { type: "invoke", channel: "otter:getState" },
+    { type: "rpc", message: { tag: "otter:getState" } },
   ]);
-  replacement.send({ type: "result", id: 1, result: { user: null } });
-  await Promise.resolve();
-  expect(host.onEvent).toHaveBeenCalledExactlyOnceWith("otter:state", { user: null });
+  replacement.send({
+    type: "rpc",
+    response: {
+      _tag: "Exit",
+      requestId: 1,
+      exit: { _tag: "Success", value: { user: null, realtime: "off" } },
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.onEvent).toHaveBeenCalledExactlyOnceWith("otter:state", {
+    user: null,
+    realtime: "off",
+  });
   expect(guest.onEvent).toHaveBeenCalledOnce();
   const read = host.invoke("gmail:listAccounts");
-  replacement.send({ type: "result", id: 2, result: [] });
+  replacement.send({
+    type: "rpc",
+    response: { _tag: "Exit", requestId: 2, exit: { _tag: "Success", value: [] } },
+  });
   await expect(read).resolves.toEqual([]);
   expect(workers).toHaveLength(2);
   guest.close();

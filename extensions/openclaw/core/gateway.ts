@@ -14,30 +14,80 @@ import type { TalkGateway } from "./openclaw-talk.ts";
 
 import * as Effect from "effect/Effect";
 import { logger, toBase64 } from "@otter/core/extension-kit";
-import { type OpenClawSettings } from "./settings.ts";
+import type { OpenClawSettings } from "./settings.ts";
 import * as Data from "effect/Data";
 
-export class GatewayRefused extends Data.TaggedError("GatewayRefused")<{
+import {
+  ProviderRefused,
+  isProviderFailure,
+  ProviderRateLimited,
+  ProviderNotFound,
+  ProviderSignedOut,
+  ProviderTimedOut,
+  ProviderOffline,
+  OperationFailed,
+  type ProviderFailure,
+} from "@otter/contracts/failures";
+
+export function gatewayRefusal(error: {
   message: string;
   code?: string;
-  details?: unknown;
   retryable?: boolean;
-}> {}
+  retryAfterMs?: number;
+  details?: unknown;
+}): ProviderFailure {
+  const code = gatewayCode(error) || error.code;
+  const fields = { code, message: error.message };
+  switch (code) {
+    case "UNAUTHORIZED":
+    case "AUTH_BOOTSTRAP_TOKEN_INVALID":
+    case "AUTH_DEVICE_TOKEN_MISMATCH":
+    case "AUTH_DEVICE_TOKEN_STALE":
+    case "AUTH_PASSWORD_MISMATCH":
+    case "AUTH_PASSWORD_MISSING":
+    case "AUTH_TOKEN_INVALID":
+    case "AUTH_TOKEN_MISSING":
+    case "AUTH_TOKEN_MISMATCH":
+      return new ProviderSignedOut(fields);
+    case "AUTH_RATE_LIMITED":
+    case "RATE_LIMITED": {
+      const ms = error.retryAfterMs;
+      return new ProviderRateLimited({
+        ...fields,
+        retryAt: ms !== undefined && Number.isFinite(ms) ? Date.now() + Math.max(0, ms) : null,
+      });
+    }
+    case "CRON_JOB_NOT_FOUND":
+    case "NOT_FOUND":
+      return new ProviderNotFound(fields);
+    default: {
+      const failure = new ProviderRefused({ ...fields, retryable: error.retryable });
+      failure.cause = error;
+      return failure;
+    }
+  }
+}
+
 class NotOwner extends Data.TaggedError("NotOwner") {}
 export class NotConfigured extends Data.TaggedError("NotConfigured") {
   override get message() {
     return "not_configured";
   }
 }
+export type GatewayFailure = OperationFailed | ProviderFailure;
+export type ConnectionFailure = GatewayFailure | NotConfigured;
+
 export type Request = (
   method: string,
   params: unknown,
   options?: { timeoutMs?: number | null },
-) => Effect.Effect<unknown, Error | GatewayRefused>;
+) => Effect.Effect<unknown, GatewayFailure>;
 export function read<A>(schema: S.ConstraintDecoder<A>) {
   const decode = S.decodeUnknownEffect(schema);
   return Effect.flatMap((value: unknown) =>
-    decode(value).pipe(Effect.mapError(() => new Error("Invalid gateway response."))),
+    decode(value).pipe(
+      Effect.mapError(() => new OperationFailed({ message: "Invalid gateway response." })),
+    ),
   );
 }
 export const readChatHistory = read(historySchema);
@@ -111,7 +161,11 @@ const failureDetails = S.Struct({
 export const decodeFailureDetails = S.decodeUnknownOption(failureDetails);
 
 export function gatewayCode(error: unknown): string {
-  return Option.getOrUndefined(decodeFailureDetails(error))?.details?.code ?? "";
+  return (
+    Option.getOrUndefined(decodeFailureDetails(error))?.details?.code ??
+    (isProviderFailure(error) ? error.code : "") ??
+    ""
+  );
 }
 
 export type Credentials = { token: string; bootstrapToken: string };
@@ -145,7 +199,7 @@ const readOwnerSettings = read(ownerSettings);
  */
 export const ownerConfig = Effect.fnUntraced(function* (
   g: Gateway,
-): Effect.fn.Return<OwnerConfig, Error> {
+): Effect.fn.Return<OwnerConfig, GatewayFailure> {
   const { sourceConfig, hash } = yield* g.client.request("config.get", {}).pipe(readOwnerSettings);
   const owners = sourceConfig?.commands?.ownerAllowFrom;
   const list = Array.isArray(owners) ? owners : [];
@@ -161,7 +215,7 @@ export const ownerConfig = Effect.fnUntraced(function* (
 export const startingAgent = Effect.fnUntraced(function* (
   g: Gateway,
   settings: OpenClawSettings,
-): Effect.fn.Return<string, Error> {
+): Effect.fn.Return<string, GatewayFailure> {
   const off = new Set(settings.disabledAgents);
   if (settings.model && !off.has(settings.model)) return settings.model;
   const { defaultId, agents } = yield* listAgents(g);
@@ -179,7 +233,10 @@ const readAgentList = read(
 
 export const listAgents = Effect.fnUntraced(function* (
   g: Gateway,
-): Effect.fn.Return<{ defaultId: string; agents: GatewayAgent[] }, Error | GatewayRefused> {
+): Effect.fn.Return<
+  { defaultId: string; agents: GatewayAgent[] },
+  OperationFailed | ProviderFailure
+> {
   const result = yield* g.client.request("agents.list", {}).pipe(readAgentList);
   return { defaultId: result.defaultId ?? "main", agents: result.agents ?? [] };
 });
@@ -204,7 +261,7 @@ const readProfile = read(
  */
 export const whoAmI = Effect.fnUntraced(function* (
   g: Gateway,
-): Effect.fn.Return<{ label: string } | null, Error> {
+): Effect.fn.Return<{ label: string } | null> {
   const answer = yield* Effect.result(g.client.request("users.self", {}).pipe(readProfile));
   if (answer._tag === "Failure") {
     logger.info("agent", "openclaw users.self failed");
@@ -220,20 +277,42 @@ export const whoAmI = Effect.fnUntraced(function* (
   return { label: profile.displayName ?? profile.emails[0] ?? profile.id };
 });
 
-export function connectError(error: unknown): string {
+export function connectError(error: ConnectionFailure): string {
+  if (error._tag === "NotConfigured") return "not_configured";
+  if (error._tag === "ProviderSignedOut") return "unauthorized";
   const code = gatewayCode(error);
   if (code === "PAIRING_REQUIRED") return "pairing_required";
   if (code === "CONTROL_UI_ORIGIN_NOT_ALLOWED") return "origin_not_allowed";
-  const message = error instanceof Error ? error.message : String(error);
-  if (message === "not_configured") return message;
-  return /token|unauthori[sz]ed/i.test(message) ? "unauthorized" : "unreachable";
+  return "unreachable";
 }
 
-export function pluginOutdated(error: Error): Error {
+export function connectionProblem(error: ConnectionFailure) {
+  const message = CONNECT_PROBLEMS[connectError(error)] ?? CONNECT_PROBLEMS.unreachable;
+  switch (error._tag) {
+    case "NotConfigured":
+    case "OperationFailed":
+      return new OperationFailed({ message });
+    case "ProviderRefused":
+      return new ProviderRefused({ ...error, message });
+    case "ProviderSignedOut":
+      return new ProviderSignedOut({ ...error, message });
+    case "ProviderRateLimited":
+      return new ProviderRateLimited({ ...error, message });
+    case "ProviderNotFound":
+      return new ProviderNotFound({ ...error, message });
+    case "ProviderOffline":
+      return new ProviderOffline({ ...error, message });
+    case "ProviderTimedOut":
+      return new ProviderTimedOut({ ...error, message });
+  }
+}
+
+export function pluginOutdated(error: GatewayFailure): GatewayFailure {
   return /unknown method/i.test(String(error))
-    ? new Error(
-        "To take control, update the Otter plugin on the OpenClaw gateway: openclaw plugins update @otterware/openclaw-otter",
-      )
+    ? new ProviderRefused({
+        message:
+          "To take control, update the Otter plugin on the OpenClaw gateway: openclaw plugins update @otterware/openclaw-otter",
+      })
     : error;
 }
 
@@ -260,7 +339,7 @@ export const sendAsOwner = Effect.fnUntraced(function* (
     queueMode?: "steer";
   },
   device: string,
-): Effect.fn.Return<{ runId?: string }, Error | GatewayRefused> {
+): Effect.fn.Return<{ runId?: string }, GatewayFailure> {
   if (g.methods.includes(OTTER_SEND) && holdsAll(g.scopes)) {
     // From this device: the run's calls to Otter's tools come here first.
     const sent = yield* g.client
@@ -273,7 +352,7 @@ export const sendAsOwner = Effect.fnUntraced(function* (
       )
       .pipe(
         readAccepted,
-        Effect.mapError((error): Error | GatewayRefused | NotOwner =>
+        Effect.mapError((error): OperationFailed | ProviderFailure | NotOwner =>
           /otter_not_owner/.test(error.message) ? new NotOwner() : error,
         ),
         Effect.catchTag("NotOwner", () => Effect.succeed(null)),

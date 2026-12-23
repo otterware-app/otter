@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -7,6 +8,7 @@ import { closeMailbox, mailboxSession } from "@otter/runtime/connections/session
 import * as google from "./google.ts";
 import * as outlook from "./microsoft.ts";
 import type { CalendarProvider as Calendar } from "./provider.ts";
+import { Superseded } from "../session.ts";
 
 const kv = vi.hoisted(() => new Map<string, string>());
 vi.mock("@otter/runtime/connections/state", () => ({
@@ -39,7 +41,7 @@ function scope() {
       active = false;
     },
     check: () => {
-      if (!active) throw new Error("Calendar was turned off.");
+      if (!active) throw new Superseded();
     },
   };
 }
@@ -82,6 +84,28 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
   const watch = (check?: () => void) =>
     Effect.runPromise(calendar.watchEvents(accountId, ["primary"], target, check));
   const stored = () => kv.get(key + accountId);
+
+  it("only requests a full resync for an expired token", async () => {
+    fetcher.mockResolvedValueOnce(Response.json({}, { status: 410 }));
+    await expect(
+      Effect.runPromise(calendar.syncEvents(accountId, "primary", { ...range, token: "/expired" })),
+    ).rejects.toMatchObject({ _tag: "CalendarSyncExpired" });
+
+    fetcher.mockResolvedValueOnce(Response.json({}, { status: 410 }));
+    await expect(
+      Effect.runPromise(calendar.syncEvents(accountId, "primary", range)),
+    ).rejects.toMatchObject({ _tag: "ProviderRefused", status: 410 });
+  });
+
+  it("keeps a broken calendar guard out of the provider failure channel", async () => {
+    const exit = await Effect.runPromiseExit(
+      calendar.listCalendars(accountId, () => {
+        throw new Error("broken guard");
+      }),
+    );
+    expect(exit._tag === "Failure" && Cause.hasDies(exit.cause)).toBe(true);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
 
   it("reuses a healthy watch and forgets it on shutdown", async () => {
     fetcher.mockResolvedValueOnce(Response.json(created("live")));
@@ -143,7 +167,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     owner.close();
     kv.set(key + accountId, "replacement");
     request.release();
-    await expect(result).rejects.toThrow("Calendar was turned off");
+    await expect(result).rejects.toMatchObject({ _tag: "Superseded" });
     expect(stored()).toBe("replacement");
     expect(fetcher).toHaveBeenCalledOnce();
   });
@@ -161,7 +185,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     await started.promise;
     owner.close();
     release.resolve();
-    await expect(result).rejects.toThrow("Calendar was turned off");
+    await expect(result).rejects.toMatchObject({ _tag: "Superseded" });
     expect(fetcher).not.toHaveBeenCalled();
     expect(stored()).toBeUndefined();
   });
@@ -204,7 +228,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     kv.set(key + accountId, "replacement");
     await expect(
       Effect.runPromise(calendar.stopWatchingEvents(accountId, owner.check)),
-    ).rejects.toThrow("Calendar was turned off");
+    ).rejects.toMatchObject({ _tag: "Superseded" });
     expect(stored()).toBe("replacement");
     expect(fetcher).not.toHaveBeenCalled();
   });
@@ -221,7 +245,7 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
       await request.started;
       owner.close();
       request.release();
-      await expect(result).rejects.toThrow("Calendar was turned off");
+      await expect(result).rejects.toMatchObject({ _tag: "Superseded" });
       expect(fetcher).toHaveBeenCalledOnce();
     },
   );
@@ -251,7 +275,7 @@ it("retires only the uncommitted Google channels after a multi-calendar request 
   owner.close();
   kv.set(key, "replacement");
   request.release();
-  await expect(result).rejects.toThrow("Calendar was turned off");
+  await expect(result).rejects.toMatchObject({ _tag: "Superseded" });
   const stopped = fetcher.mock.calls.filter(([url]) => url.endsWith("/channels/stop"));
   expect(stopped.map(([, init]) => JSON.parse(String(init?.body)).id).sort()).toEqual([
     "first",
@@ -274,7 +298,7 @@ it("doesn't replace a refused Outlook renewal once the watch is superseded", asy
   owner.close();
   kv.set(key, "replacement");
   request.release();
-  await expect(result).rejects.toThrow("Calendar was turned off");
+  await expect(result).rejects.toMatchObject({ _tag: "Superseded" });
   expect(fetcher).toHaveBeenCalledOnce();
   expect(fetcher.mock.calls[0][1]?.method).toBe("PATCH");
   expect(kv.get(key)).toBe("replacement");
@@ -317,7 +341,10 @@ it("doesn't submit an Outlook RSVP again after an uncertain response", async () 
     );
   await expect(
     Effect.runPromise(outlook.respondToEvent(accountId, "invite", "accepted")),
-  ).rejects.toThrow("Lost confirmation");
+  ).rejects.toMatchObject({
+    _tag: "CalendarWriteUncertain",
+    message: expect.stringContaining("Lost confirmation"),
+  });
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
 });
 
