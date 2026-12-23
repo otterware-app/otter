@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { utf8Encode } from "@otter/shared/bytes";
@@ -140,7 +141,7 @@ export const send = Effect.fnUntraced(function* (accountId: string, mail: Outgoi
   yield* evaluate(owner.assertActive);
   const { email, from } = yield* sender(accountId, mail.from);
   const header = newMessageIdHeader(email);
-  const date = new Date();
+  const date = new Date(yield* Clock.currentTimeMillis);
   const message: OutgoingMessage = {
     from,
     to: mail.to,
@@ -212,7 +213,9 @@ export const sendRaw = Effect.fnUntraced(function* (accountId: string, raw: stri
   const headers = parseHeaders(utf8Encode(head));
   const hidden = withoutBcc(head) + raw.slice(head.length);
   const header = headers["message-id"]?.trim() || newMessageIdHeader(email);
-  const complete = headers["message-id"] ? hidden : withIds(hidden, header, new Date());
+  const complete = headers["message-id"]
+    ? hidden
+    : withIds(hidden, header, new Date(yield* Clock.currentTimeMillis));
   yield* submit(
     owner,
     access,
@@ -307,7 +310,7 @@ export const saveDraft = Effect.fnUntraced(function* (accountId: string, draft: 
       references,
     }),
     draftId,
-    new Date(),
+    new Date(yield* Clock.currentTimeMillis),
   );
   const saved = yield* fileDraft(owner, draftId, raw);
   yield* undisturbed(

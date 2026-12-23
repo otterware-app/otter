@@ -22,12 +22,12 @@ import {
 } from "@otter/core/extension-kit";
 
 import {
-  authHeaders,
+  json,
   rawMessages,
   toMessage,
   answer,
   field,
-  request,
+  ok,
   timeout,
   hermesFailure,
   readError,
@@ -37,7 +37,6 @@ import {
 } from "./http.ts";
 
 const startedRun = S.Struct({ run_id: field });
-const readStartedRun = S.decodeUnknownEffect(startedRun);
 
 /** The gateway sends a keepalive every 10s: silence this long is a dead connection. */
 const SILENT_MS = 45_000;
@@ -125,8 +124,7 @@ const runEvent = S.Struct({
   pending_steer: field,
   turn_exit_reason: field,
 });
-const readRunEvent = S.decodeUnknownEffect(runEvent);
-const readEvent = S.decodeUnknownOption(runEvent);
+const readEvent = S.decodeUnknownOption(S.fromJsonString(runEvent));
 type RunEvent = typeof runEvent.Type;
 
 type EventHandler = (runs: Runs, run: Run, event: RunEvent) => End | void;
@@ -240,15 +238,13 @@ export function onRunEvent(runs: Runs, run: Run, event: RunEvent): End | undefin
 export const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
   const { requestId, ready, emit } = run;
   const status = yield* Effect.gen(function* () {
-    const response = yield* request(`${ready.root}/v1/runs/${encodeURIComponent(run.runId)}`, {
-      headers: authHeaders(ready.key),
-    });
-    if (!response.ok)
+    const response = yield* ready.client.get(`/v1/runs/${encodeURIComponent(run.runId)}`);
+    if (!ok(response))
       return yield* refusal(response, yield* readError(response)).pipe(
         Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)),
       );
-    return yield* answer(response, readRunEvent);
-  }).pipe(timeout(10_000));
+    return yield* answer(response, runEvent);
+  }).pipe(Effect.scoped, timeout(10_000));
   const state = String(status?.status ?? "");
   if (state === "queued" || state === "running" || state.startsWith("waiting")) return undefined;
   if (status && state !== "unknown" && state !== "completed")
@@ -263,10 +259,10 @@ export const settle = Effect.fnUntraced(function* (runs: Runs, run: Run) {
 });
 
 const stream = Effect.fnUntraced(function* (runs: Runs, run: Run, received: () => void) {
-  const open = request(
-    `${run.ready.root}/v1/runs/${encodeURIComponent(run.runId)}/events?last_seq=${run.seq}`,
-    { headers: { ...authHeaders(run.ready.key), Accept: "text/event-stream" } },
-  );
+  const open = run.ready.client.get(`/v1/runs/${encodeURIComponent(run.runId)}/events`, {
+    urlParams: { last_seq: run.seq },
+    accept: "text/event-stream",
+  });
   let end: End | undefined;
   yield* readSse(open, SILENT_MS, readEvent).pipe(
     Stream.runForEachWhile((frame) =>
@@ -354,18 +350,17 @@ export const startRun = Effect.fnUntraced(function* (
   modelFields: Record<string, unknown>,
   instructions?: string,
 ) {
-  const response = yield* request(`${ready.root}/v1/runs`, {
-    method: "POST",
-    headers: { ...authHeaders(ready.key, true), "Idempotency-Key": requestId },
-    body: JSON.stringify({
+  const response = yield* ready.client.post("/v1/runs", {
+    headers: { "Idempotency-Key": requestId },
+    body: yield* json({
       input: typeof input === "string" ? input : [{ role: "user", content: input }],
       session_id: sessionId,
       ...modelFields,
       ...(instructions ? { instructions } : {}),
     }),
   });
-  if (!response.ok) {
-    const failure = hermesFailure(response, yield* readError(response));
+  if (!ok(response)) {
+    const failure = yield* hermesFailure(response, yield* readError(response));
     if (failure._tag === "ProviderSignedOut") return { error: "unauthorized" };
     if (failure._tag === "ProviderNotFound") return { error: "session_not_found" };
     logger.info("agent", "hermes run rejected", { requestId, status: response.status });
@@ -376,10 +371,10 @@ export const startRun = Effect.fnUntraced(function* (
           : `http_${response.status}`,
     };
   }
-  const body = yield* answer(response, readStartedRun);
+  const body = yield* answer(response, startedRun);
   if (!body.run_id) return { error: "agent_error: Hermes started no run." };
   return { runId: body.run_id };
-});
+}, Effect.scoped);
 
 /** Hermes can accept a run before the user row is durable. Never replay an earlier turn. */
 const replyOf = Effect.fnUntraced(function* (

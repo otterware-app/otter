@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import { onShutdown } from "../background.ts";
-import { Host } from "../host.ts";
+import { DeviceInfo } from "../services.ts";
 import { runs } from "../modules.ts";
 import { keepDeviceId, openAccountSync, selectAccountData } from "./account-sync.ts";
 import type { ReadOutbox } from "./outbox-import.ts";
@@ -19,7 +19,7 @@ export type AccountImport = {
 };
 
 const openIdentity = Effect.fn("Identity.open")(function* (options: AccountImport) {
-  const host = yield* Host;
+  const host = yield* DeviceInfo;
   yield* onShutdown(forgetSession);
   const stop = openAccountSync(options.existingAgentOutbox);
   yield* Effect.addFinalizer(stop);

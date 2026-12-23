@@ -1,35 +1,37 @@
-import { unlessAborted } from "@otter/runtime/pool";
 import * as Effect from "effect/Effect";
+import { testClock, setTestHttpClient, testHttpClient } from "@otter/runtime/testing";
+import { unlessAborted } from "@otter/runtime/pool";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
 import { detailOf, mapMessageSummary } from "./decode.ts";
 
 import { getMessage } from "./messages.ts";
 
 let reply: { status: number; body: unknown };
 
-beforeEach(() => {
-  setPlatform({
-    google: { getAccessToken: async () => "token" },
+let time: Awaited<ReturnType<typeof testClock>>;
+beforeEach(async () => {
+  time = await testClock();
+  setTestHost({
+    google: { getAccessToken: () => Effect.succeed("token") },
     log: () => {},
   } as unknown as Platform);
-  vi.stubGlobal(
-    "fetch",
-    async () => new Response(JSON.stringify(reply.body), { status: reply.status }),
+  setTestHttpClient(
+    testHttpClient(async () => new Response(JSON.stringify(reply.body), { status: reply.status })),
   );
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
+afterEach(async () => {
+  await time.close();
+  setTestHttpClient();
 });
 
-const failure = () =>
-  Effect.runPromise(getMessage("me@example.com", "18f0")).catch((err: unknown) => err);
+const failure = () => time.run(getMessage("me@example.com", "18f0")).catch((err: unknown) => err);
 
 const open = (deadline: AbortController, mark: (step: string) => void = () => {}) =>
-  Effect.runPromise(unlessAborted(getMessage("me@example.com", "18f0", { mark }), deadline.signal));
+  time.run(unlessAborted(getMessage("me@example.com", "18f0", { mark }), deadline.signal));
 
 describe("Gmail getMessage", () => {
   it("a message Gmail no longer has is notFound", async () => {
@@ -48,12 +50,13 @@ describe("Gmail getMessage", () => {
   });
 
   it("stops reading an opened message at its deadline", async () => {
-    vi.stubGlobal(
-      "fetch",
-      (_url: string, init: RequestInit) =>
-        new Promise((_, reject) =>
-          init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
-        ),
+    setTestHttpClient(
+      testHttpClient(
+        (_url, init = {}) =>
+          new Promise((_, reject) =>
+            init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
+          ),
+      ),
     );
     const deadline = new AbortController();
     const steps: string[] = [];
@@ -66,9 +69,9 @@ describe("Gmail getMessage", () => {
 
   it("aborts while waiting for an access token without calling fetch", async () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    setPlatform({
-      google: { getAccessToken: () => new Promise<string>(() => {}) },
+    setTestHttpClient(testHttpClient(fetchMock));
+    setTestHost({
+      google: { getAccessToken: () => Effect.never },
       log: () => {},
     } as unknown as Platform);
 
@@ -81,23 +84,26 @@ describe("Gmail getMessage", () => {
   });
 
   it("does not start a forced token refresh when aborted while reading a 401 response body", async () => {
-    const getAccessToken = vi.fn(async () => "token");
-    setPlatform({
+    const getAccessToken = vi.fn(() => Effect.succeed("token"));
+    setTestHost({
       google: { getAccessToken },
       log: () => {},
     } as unknown as Platform);
 
     const deadline = new AbortController();
-    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => ({
-      ok: false,
-      status: 401,
-      statusText: "Unauthorized",
-      headers: new Headers(),
-      text: () =>
-        new Promise<string>((_resolve, reject) =>
-          init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
-        ),
-    }));
+    setTestHttpClient(
+      testHttpClient(
+        async (_url, init = {}) =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                init.signal!.addEventListener("abort", () => controller.error(init.signal!.reason));
+              },
+            }),
+            { status: 401, statusText: "Unauthorized" },
+          ),
+      ),
+    );
 
     const opening = open(deadline);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -108,9 +114,9 @@ describe("Gmail getMessage", () => {
 
   it("aborts a stalled 401 forced token refresh immediately", async () => {
     const getAccessToken = vi.fn((_accountId: string, opts?: { forceRefresh?: boolean }) =>
-      opts?.forceRefresh ? new Promise<string>(() => {}) : Promise.resolve("stale-token"),
+      opts?.forceRefresh ? Effect.never : Effect.succeed("stale-token"),
     );
-    setPlatform({
+    setTestHost({
       google: { getAccessToken },
       log: () => {},
     } as unknown as Platform);
@@ -126,9 +132,6 @@ describe("Gmail getMessage", () => {
   });
 
   it("aborts a 429 retry delay immediately and clears the retry timer", async () => {
-    vi.useFakeTimers({
-      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-    });
     const fetchMock = vi.fn(
       async () =>
         new Response(JSON.stringify({ error: { code: 429, message: "Rate Limit Exceeded" } }), {
@@ -136,24 +139,24 @@ describe("Gmail getMessage", () => {
           headers: { "Retry-After": "60" },
         }),
     );
-    vi.stubGlobal("fetch", fetchMock);
+    setTestHttpClient(testHttpClient(fetchMock));
 
     const deadline = new AbortController();
     const opening = open(deadline);
-    await vi.advanceTimersByTimeAsync(0);
+    await time.adjust(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
     await expect(opening).rejects.toThrow("timed out");
-    expect(vi.getTimerCount()).toBe(0);
+    expect(time.pending()).toBe(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not call getAccessToken if aborted synchronously before quota acquisition resumes", async () => {
-    const getAccessToken = vi.fn(async () => "token");
+    const getAccessToken = vi.fn(() => Effect.succeed("token"));
     const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    setPlatform({
+    setTestHttpClient(testHttpClient(fetchMock));
+    setTestHost({
       google: { getAccessToken },
       log: () => {},
     } as unknown as Platform);

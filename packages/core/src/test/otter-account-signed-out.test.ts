@@ -1,3 +1,4 @@
+import { mockHttp } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -16,16 +17,15 @@ beforeEach(() => {
 });
 afterEach(() => database.close());
 
-vi.mock("@otter/runtime/platform", () => ({
-  platform: () => ({
-    database: () => database,
-    log,
-    kind: "mobile",
-    relayUrl: "https://relay.demo.invalid",
-    relaySession: "bearer",
-    secrets,
-  }),
-}));
+import { setTestHost } from "@otter/runtime/test-host";
+setTestHost({
+  database: () => database,
+  log,
+  kind: "mobile",
+  relayUrl: "https://relay.demo.invalid",
+  relaySession: "bearer",
+  secrets,
+});
 
 import { logger } from "@otter/runtime/logger";
 import {
@@ -46,7 +46,7 @@ const relay = vi.fn(
 describe("the Otter account, signed out", () => {
   beforeEach(async () => {
     relay.mockClear();
-    vi.stubGlobal("fetch", relay);
+    mockHttp(relay);
     await Effect.runPromise(loadOtterAccount());
   });
 
@@ -73,11 +73,11 @@ describe("the Swift Otter Agents session", () => {
   it("keeps the existing account and saves it in the current format", async () => {
     const user = { id: "user", email: "fixture@example.test", name: null, picture: null };
     const fetch = vi.fn(async () => Response.json({ user }));
-    vi.stubGlobal("fetch", fetch);
+    mockHttp(fetch);
     await Effect.runPromise(loadOtterAccount());
     expect(fetch).toHaveBeenCalledWith(
       "https://relay.demo.invalid/v1/me",
-      expect.objectContaining({ headers: { Authorization: "Bearer legacy-session-token" } }),
+      expect.objectContaining({ headers: { authorization: "Bearer legacy-session-token" } }),
     );
     expect(getOtterUser()).toEqual(user);
     expect(secrets.set).toHaveBeenCalledWith(
@@ -87,7 +87,7 @@ describe("the Swift Otter Agents session", () => {
   });
 
   it("keeps the old token on a temporary relay failure", async () => {
-    vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
+    mockHttp(async () => new Response(null, { status: 503 }));
     await Effect.runPromise(loadOtterAccount());
     expect(getOtterUser()).toBeNull();
     expect(secrets.delete).not.toHaveBeenCalled();

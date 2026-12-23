@@ -1,6 +1,9 @@
+import { HttpBody, HttpClient } from "effect/http";
+import { httpClient, httpCause } from "@otter/runtime/http";
+import { providerFailure } from "@otter/runtime/connections/provider-failure";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { assertMailboxActive, getAccount } from "@otter/runtime/connections/account-store";
 import { providerFor } from "./providers/index.ts";
@@ -85,17 +88,22 @@ const sendUnsubscribeEmail = Effect.fnUntraced(function* (owner: MailboxSession,
   yield* (yield* evaluate(() => providerFor(accountId))).sendRaw(accountId, raw);
 });
 
-const askOneClick = (url: string) =>
-  Effect.uninterruptible(
-    attempt(() =>
-      fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: "List-Unsubscribe=One-Click",
-        signal: AbortSignal.timeout(15_000),
-      }),
-    ),
-  );
+const askOneClick = Effect.fnUntraced(
+  function* (url: string) {
+    const client = HttpClient.withScope(yield* httpClient);
+    return yield* client
+      .post(url, {
+        body: HttpBody.raw("List-Unsubscribe=One-Click", {
+          contentType: "application/x-www-form-urlencoded",
+        }),
+      })
+      .pipe(Effect.mapError(httpCause));
+  },
+  Effect.scoped,
+  Effect.timeout(15_000),
+  Effect.mapError(providerFailure),
+  Effect.uninterruptible,
+);
 
 export const unsubscribe = Effect.fnUntraced(function* (
   accountId: string,
@@ -109,7 +117,7 @@ export const unsubscribe = Effect.fnUntraced(function* (
     const host = new URL(parsed.https).hostname;
     const response = yield* askOneClick(parsed.https);
     yield* evaluate(owner.assertActive);
-    if (response.ok) {
+    if (response.status >= 200 && response.status < 300) {
       logger.info("unsubscribe", "one-click", { host });
       yield* remember(owner, messageId);
       return { done: true };

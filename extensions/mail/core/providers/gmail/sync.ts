@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { isSyncCancelled } from "@otter/runtime/connections/requests";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
@@ -6,7 +7,7 @@ import * as Result from "effect/Result";
 import { mailActivity } from "../../activity.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import { logger } from "@otter/runtime/logger";
-import { platform } from "@otter/runtime/platform";
+import { Device } from "@otter/runtime/services";
 import { yieldThread } from "@otter/runtime/pool";
 import { mailboxSession, mailboxState } from "@otter/runtime/connections/session";
 import * as store from "../../storage/mail-store.ts";
@@ -155,7 +156,7 @@ const fetchAndStore = Effect.fnUntraced(function* (
     }
     return fetched;
   });
-  return platform().offlineDownloads
+  return (yield* Device).offlineDownloads
     ? yield* write(yield* fetchMessagesForIds(accountId, ids), store.upsertMessageDetails)
     : yield* write(yield* fetchMetadataForIds(accountId, ids), store.upsertMessages);
 });
@@ -170,7 +171,7 @@ const refreshLabels = Effect.fnUntraced(function* (
 ): Effect.fn.Return<boolean, Error> {
   const state = lastRefresh(mailboxSession(accountId));
   if (mailChanged) state.labelsDirty = true;
-  const age = Date.now() - state.labelsAt;
+  const age = (yield* Clock.currentTimeMillis) - state.labelsAt;
   let due = age > LABEL_DETAIL_MAX_AGE_MS || (state.labelsDirty && age > LABEL_DETAIL_MIN_GAP_MS);
   if (!due) {
     const names = yield* listLabelNames(accountId);
@@ -183,7 +184,7 @@ const refreshLabels = Effect.fnUntraced(function* (
   yield* undisturbed(
     Effect.andThen(evaluate(ctx.assertActive), store.upsertLabels(accountId, labels)),
   );
-  state.labelsAt = Date.now();
+  state.labelsAt = yield* Clock.currentTimeMillis;
   state.labelsDirty = false;
   return true;
 });
@@ -194,7 +195,7 @@ const fillMailbox = Effect.fnUntraced(function* (
   accountId: string,
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
-  if (platform().kind === "desktop") {
+  if ((yield* Device).kind === "desktop") {
     const result = yield* Effect.result(
       Effect.gen(function* () {
         yield* fillOverImap(accountId, ctx);
@@ -418,13 +419,13 @@ const learnDraftIds = Effect.fnUntraced(function* (
   ctx: SyncContext,
 ): Effect.fn.Return<void, Error> {
   const state = lastRefresh(mailboxSession(accountId));
-  const recent = Date.now() - state.draftsAt < DRAFT_CHECK_MAX_AGE_MS;
+  const recent = (yield* Clock.currentTimeMillis) - state.draftsAt < DRAFT_CHECK_MAX_AGE_MS;
   if (!mailChanged && recent) return;
   const local = yield* store.getMessageIdsForLabel(accountId, "DRAFT");
   if (!local.length && (recent || !(yield* store.getSyncState(accountId)).fullSyncDone)) return;
   const result = yield* Effect.result(
     Effect.gen(function* () {
-      const listedAt = Date.now();
+      const listedAt = yield* Clock.currentTimeMillis;
       const { drafts, complete } = yield* listDraftIds(accountId);
       yield* evaluate(ctx.assertActive);
       state.draftsAt = listedAt;

@@ -54,7 +54,10 @@ import { sessionMethods } from "./sessions.ts";
 import { browserMethods } from "./browser.ts";
 export type OpenClawProvider = ChatProvider<OpenClawSettings> & {
   reset(url: string): void;
-  allowFullAccess(settings: OpenClawSettings, changed: () => void): Effect.Effect<void, Error>;
+  allowFullAccess(
+    settings: OpenClawSettings,
+    changed: Effect.Effect<void>,
+  ): Effect.Effect<void, Error>;
   allowOwner(settings: OpenClawSettings): Effect.Effect<void, Error>;
   /** Null without full access, which changing them needs. */
   models(settings: OpenClawSettings): Effect.Effect<OpenClawModels | null, Error>;

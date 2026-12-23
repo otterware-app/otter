@@ -4,7 +4,7 @@ import { useTalk } from "@otter/extension-agents/client/talk";
 import { otterApi } from "@otter/client/otter-account";
 import { startHeartbeat, startUsage, type UsageEvents } from "@otter/client/usage";
 import { runsOn } from "@otter/contracts/extensions";
-import { addDemoAgents, startCore } from "@otter/core";
+import { addDemoAgents, hostLayer, startCore } from "@otter/core";
 import { startPhoneReports, followPhoneReports } from "@otter/mobile/error-reports";
 import { watchLongTasks } from "@otter/mobile/long-tasks";
 import { native } from "@otter/mobile/native";
@@ -55,19 +55,18 @@ async function startAgents() {
     platform = await withFakeServices(platform);
     if (!AGENTS) extensions = withFakeAgents(extensions);
   }
-  const core = await startCore(platform, extensions, {
-    modules: [],
+  const core = await startCore(hostLayer(platform, []), extensions, {
     existingDeviceId: existing?.deviceId,
     existingAgentOutbox: existing?.deviceId
       ? (user) => native.existingAgentOutbox(user)
       : undefined,
   });
-  host.connect(core.rpc);
+  host.connect(core);
   startChats();
   if (AGENTS) {
-    addDemoAgents(core, AGENTS).catch((error: unknown) =>
-      console.error("Couldn't connect the local agents", error),
-    );
+    void core
+      .runPromise(addDemoAgents(core, AGENTS))
+      .catch((error: unknown) => console.error("Couldn't connect the local agents", error));
   }
 }
 

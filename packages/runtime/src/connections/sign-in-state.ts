@@ -1,5 +1,6 @@
 import type { MailAccount } from "@otter/contracts/mail-model";
-import { platform } from "../platform.ts";
+import { currentService } from "../scope.ts";
+import { GoogleSignIn, MicrosoftSignIn } from "../services.ts";
 import { providerKindOf, sharedMailbox } from "./account-store.ts";
 import { hasImapPassword } from "./imap-passwords.ts";
 
@@ -8,6 +9,6 @@ export function isSignedIn(account: MailAccount | string) {
   const kind = typeof account === "string" ? providerKindOf(account) : account.provider;
   if (kind === "imap") return hasImapPassword(id);
   if (kind === "outlook")
-    return platform().microsoft?.isSignedIn(sharedMailbox(id)?.sharedVia ?? id) ?? false;
-  return platform().google.isSignedIn(id);
+    return currentService(MicrosoftSignIn)?.isSignedIn(sharedMailbox(id)?.sharedVia ?? id) ?? false;
+  return currentService(GoogleSignIn).isSignedIn(id);
 }

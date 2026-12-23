@@ -37,6 +37,7 @@ vi.mock("@otter/runtime/connections/account-store", async (original) => ({
 vi.mock("@otter/extension-mail/core/sync/mail-sync", () => ({
   syncAccount: (accountId: string, opts?: unknown) => {
     syncCalls.push({ accountId, opts });
+    return Effect.void;
   },
   forgetMessage: (accountId: string, messageId: string) => {
     forgotten.push({ accountId, messageId });
@@ -88,8 +89,8 @@ beforeEach(async () => {
   forgotten.length = 0;
   providerKind = "gmail";
   database = new DatabaseSync(":memory:");
-  const { setPlatform } = await import("@otter/runtime/platform");
-  setPlatform({
+  const { setTestHost } = await import("@otter/runtime/test-host");
+  setTestHost({
     database: () => database as unknown as SqlDatabase,
     broadcast: () => {},
     onResume: () => () => {},

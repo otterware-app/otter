@@ -1,8 +1,10 @@
+import { API_VERSION, DEFAULT_API_URL } from "@otter/contracts/accounting";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
-import { drainWrites, setPlatform } from "@otter/core/testing";
+import { drainWrites, setTestHost, testHttpClient, setTestHttpClient } from "@otter/core/testing";
 import { utf8Decode, utf8Encode } from "@otter/core/extension-kit";
 import { installFakeAccounting } from "../index.ts";
 
@@ -14,7 +16,10 @@ vi.mock("@otter/core/extension-kit", async (original) => ({
   ...(await original<typeof import("@otter/core/extension-kit")>()),
   getOtterUser: () => ({ id: "demo-user", name: "Robin Otter", email: "demo@otter.example" }),
   relayRequest: () =>
-    Effect.succeed({ token: "demo-accounting", expiresAt: Date.now() + 3_600_000 }),
+    Effect.map(Clock.currentTimeMillis, (now) => ({
+      token: "demo-accounting",
+      expiresAt: now + 3_600_000,
+    })),
 }));
 
 const files = new Map<string, Uint8Array>();
@@ -48,11 +53,14 @@ const platform = {
 };
 
 beforeAll(() => {
-  setPlatform(platform as never);
-  installFakeAccounting(platform as never);
-  const made = globalThis.fetch;
-  globalThis.fetch = (input, init) =>
-    online ? made(input, init) : Promise.reject(new TypeError("fetch failed"));
+  setTestHost(platform as never);
+  const made = installFakeAccounting(platform);
+  setTestHttpClient(
+    testHttpClient((input, init) =>
+      online ? made(input, init) : Promise.reject(new TypeError("fetch failed")),
+    ),
+  );
+  return () => setTestHttpClient();
 });
 
 const PERSONAL = "ws-personal";
@@ -339,4 +347,21 @@ describe("the made-up Otter Accounting", () => {
       db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'fake_ledger_3_%'").get(),
     ).toEqual({ n: 0 });
   });
+});
+
+it("keeps a second fake host's workspace edits in its own files", async () => {
+  const before = await Effect.runPromise(accounting.workspaces());
+  const write = vi.fn(async () => {});
+  const other = installFakeAccounting({
+    ...platform,
+    files: { ...platform.files, write },
+  });
+  const response = await other(`${DEFAULT_API_URL}/api/${API_VERSION}/workspaces/${PERSONAL}`, {
+    method: "PATCH",
+    headers: { authorization: "Bearer demo-accounting", "content-type": "application/json" },
+    body: JSON.stringify({ name: "Other host" }),
+  });
+  expect(await response.json()).toMatchObject({ data: { name: "Other host" } });
+  expect(write).toHaveBeenCalledOnce();
+  expect(await Effect.runPromise(accounting.workspaces())).toEqual(before);
 });

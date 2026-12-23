@@ -16,7 +16,7 @@ export const rename = Effect.fnUntraced(function* (
   if (!clean) return yield* Effect.fail(new Error("Give it a title."));
   const { auth, folder } = yield* documentAccess(id, folderId);
   const { data } = yield* ask(answers.readArtifact, `${API}/artifacts/${ref(id)}`, {
-    init: { method: "PATCH", body: JSON.stringify({ title: clean }) },
+    init: { method: "PATCH", json: { title: clean } },
     auth,
     folder,
   });
@@ -46,7 +46,7 @@ export const promoteVersion = Effect.fnUntraced(function* (
 ) {
   const { auth, folder } = yield* documentAccess(id, folderId);
   const { data } = yield* ask(answers.readArtifact, `${API}/artifacts/${ref(id)}/promote`, {
-    init: { method: "POST", body: JSON.stringify({ version: versionNumber }) },
+    init: { method: "POST", json: { version: versionNumber } },
     auth,
     folder,
   });
@@ -62,7 +62,7 @@ export const move = Effect.fnUntraced(function* (
   const { auth, folder } = yield* documentAccess(id, folderId);
   yield* reachable(destination);
   const { data } = yield* ask(answers.readArtifact, `${API}/artifacts/${ref(id)}/move`, {
-    init: { method: "POST", body: JSON.stringify({ folderId: destination }) },
+    init: { method: "POST", json: { folderId: destination } },
     auth,
     folder,
   });
@@ -88,7 +88,7 @@ export const createFolder = Effect.fnUntraced(function* (parentId: string, name:
   const clean = name.trim().slice(0, 80);
   if (!clean) return yield* Effect.fail(new Error("Give it a name."));
   const { data } = yield* ask(answers.readMade, `${API}/folders`, {
-    init: { method: "POST", body: JSON.stringify({ name: clean, parentId, kind: "folder" }) },
+    init: { method: "POST", json: { name: clean, parentId, kind: "folder" } },
     auth,
   });
   forget();
@@ -106,10 +106,10 @@ export const updateFolder = Effect.fnUntraced(function* (
   yield* request(`${API}/folders/${ref(id)}`, {
     init: {
       method: "PATCH",
-      body: JSON.stringify({
+      json: {
         ...(name ? { name } : {}),
         ...(change.parentId ? { parentId: change.parentId } : {}),
-      }),
+      },
     },
     auth,
   });

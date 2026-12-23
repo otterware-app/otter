@@ -1,16 +1,18 @@
-import * as Effect from "effect/Effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { testClock } from "@otter/runtime/testing";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
 import { takeQuota, budgetOf, quotaCost, reportQuotaExceeded, spentLastMinute } from "./quota.ts";
 
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-29T12:00:00Z") });
-  setPlatform({} as unknown as Platform);
+let time: Awaited<ReturnType<typeof testClock>>;
+beforeEach(async () => {
+  time = await testClock();
+  setTestHost({} as unknown as Platform);
 });
 
-afterEach(() => {
-  vi.useRealTimers();
+afterEach(async () => {
+  await time.close();
 });
 
 describe("Gmail quota", () => {
@@ -60,40 +62,40 @@ describe("Gmail quota", () => {
 
   it("brings a minute's budget down when Gmail refuses, then climbs back slowly", async () => {
     const account = "a@gmail.test";
-    expect(budgetOf(account)).toBe(4800);
-    for (let i = 0; i < 12; i++) await Effect.runPromise(takeQuota(account, 50));
-    expect(spentLastMinute(account)).toBe(600);
+    expect(budgetOf(account, time.clock.currentTimeMillisUnsafe())).toBe(4800);
+    for (let i = 0; i < 12; i++) await time.run(takeQuota(account, 50));
+    expect(spentLastMinute(account, time.clock.currentTimeMillisUnsafe())).toBe(600);
 
-    expect(reportQuotaExceeded(account, 0)).toBe(true);
-    expect(budgetOf(account)).toBe(3840);
-    expect(reportQuotaExceeded(account, 0)).toBe(false);
-    expect(budgetOf(account)).toBe(3840);
+    expect(reportQuotaExceeded(account, 0, time.clock.currentTimeMillisUnsafe())).toBe(true);
+    expect(budgetOf(account, time.clock.currentTimeMillisUnsafe())).toBe(3840);
+    expect(reportQuotaExceeded(account, 0, time.clock.currentTimeMillisUnsafe())).toBe(false);
+    expect(budgetOf(account, time.clock.currentTimeMillisUnsafe())).toBe(3840);
 
-    vi.setSystemTime(Date.now() + 10 * 60_000);
-    expect(budgetOf(account)).toBe(4440);
-    vi.setSystemTime(Date.now() + 60 * 60_000);
-    expect(budgetOf(account)).toBe(5700);
+    await time.adjust(10 * 60_000);
+    expect(budgetOf(account, time.clock.currentTimeMillisUnsafe())).toBe(4440);
+    await time.adjust(60 * 60_000);
+    expect(budgetOf(account, time.clock.currentTimeMillisUnsafe())).toBe(5700);
   });
 
   it("never holds up what the user opened, though everything looks like the user's", async () => {
     const account = "c@gmail.test";
-    for (let i = 0; i < 12; i++) await Effect.runPromise(takeQuota(account, 50));
-    const queued = Effect.runPromise(takeQuota(account, 50)).then(() => "queued");
-    const opened = Effect.runPromise(takeQuota(account, 50, true)).then(() => "opened");
+    for (let i = 0; i < 12; i++) await time.run(takeQuota(account, 50));
+    const queued = time.run(takeQuota(account, 50)).then(() => "queued");
+    const opened = time.run(takeQuota(account, 50, true)).then(() => "opened");
     expect(await Promise.race([queued, opened])).toBe("opened");
-    expect(spentLastMinute(account)).toBe(650);
-    vi.setSystemTime(Date.now() + 60_000);
+    expect(spentLastMinute(account, time.clock.currentTimeMillisUnsafe())).toBe(650);
+    await time.adjust(60_000);
     await queued;
   });
 
   it("takes what was spent as the budget when that was most of it", async () => {
     const account = "b@gmail.test";
     for (let i = 0; i < 60; i++) {
-      await Effect.runPromise(takeQuota(account, 50));
-      vi.setSystemTime(Date.now() + 900);
+      await time.run(takeQuota(account, 50));
+      await time.adjust(900);
     }
-    expect(spentLastMinute(account)).toBe(3000);
-    reportQuotaExceeded(account, 0);
-    expect(budgetOf(account)).toBe(2700);
+    expect(spentLastMinute(account, time.clock.currentTimeMillisUnsafe())).toBe(3000);
+    reportQuotaExceeded(account, 0, time.clock.currentTimeMillisUnsafe());
+    expect(budgetOf(account, time.clock.currentTimeMillisUnsafe())).toBe(2700);
   });
 });

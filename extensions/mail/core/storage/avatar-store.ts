@@ -1,16 +1,18 @@
+import * as Clock from "effect/Clock";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as S from "effect/Schema";
-import { attempt } from "@otter/runtime/effects";
+import { HttpClient, HttpClientRequest, HttpIncomingMessage } from "effect/http";
+import { httpClient, httpCause } from "@otter/runtime/http";
+import { Google } from "@otter/runtime/services";
 import { jobsByKey } from "@otter/runtime/jobs";
 import type { SenderAvatarResult } from "@otter/contracts/mail-operations";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 
 import { fetchImageAsDataUrl as fetchImage } from "@otter/runtime/images";
 import { fromBase64, sha256Hex } from "@otter/shared/bytes";
 import { logger } from "@otter/runtime/logger";
-import { platform } from "@otter/runtime/platform";
 import { findProvider } from "../providers/index.ts";
 import { FREEMAIL_DOMAINS } from "../accounts/freemail.ts";
 import { getKv, setKv } from "./mail-store.ts";
@@ -28,7 +30,7 @@ const decodeCacheEntry = S.decodeUnknownOption(S.fromJsonString(cacheEntry));
 
 type CacheEntry = typeof cacheEntry.Type;
 
-const lookups = backendCache(() => jobsByKey<string, SenderAvatarResult, Error>());
+const lookups = backendState(() => jobsByKey<string, SenderAvatarResult, Error>());
 
 function cacheKey(email: string): string {
   return `avatar2:${email}`;
@@ -56,7 +58,7 @@ const people = S.Struct({
     ),
   ),
 });
-const decodePeople = S.decodeUnknownSync(people);
+const decodePeople = HttpIncomingMessage.schemaBodyJson(people);
 
 type PeopleResults = NonNullable<(typeof people.Type)["results"]>;
 
@@ -73,8 +75,12 @@ function photoFromPeopleResults(results: PeopleResults, email: string): string |
 }
 
 const fromPeopleApi = Effect.fnUntraced(function* (accountId: string, email: string) {
-  const token = yield* attempt(() => platform().google.getAccessToken(accountId));
-  const headers = { Authorization: `Bearer ${token}` };
+  const google = yield* Google;
+  const token = yield* google.getAccessToken(accountId);
+  const client = (yield* httpClient).pipe(
+    HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
+    HttpClient.withScope,
+  );
   const query = encodeURIComponent(email);
   const readMask = "readMask=photos,emailAddresses";
   const endpoints = [
@@ -82,13 +88,11 @@ const fromPeopleApi = Effect.fnUntraced(function* (accountId: string, email: str
     `https://people.googleapis.com/v1/otherContacts:search?query=${query}&${readMask}`,
   ];
   for (const endpoint of endpoints) {
-    const results = yield* attempt(async (signal) => {
-      const response = await fetch(endpoint, {
-        headers,
-        signal,
-      });
-      return response.ok ? (decodePeople(await response.json()).results ?? []) : [];
-    }).pipe(Effect.timeout(FETCH_TIMEOUT_MS));
+    const results = yield* Effect.gen(function* () {
+      const response = yield* client.get(endpoint).pipe(Effect.mapError(httpCause));
+      if (response.status < 200 || response.status >= 300) return [];
+      return (yield* decodePeople(response)).results ?? [];
+    }).pipe(Effect.scoped, Effect.timeout(FETCH_TIMEOUT_MS));
     const photo = photoFromPeopleResults(results, email);
     if (!photo) continue;
     const dataUrl = yield* fetchImage(photo.includes("=") ? photo : `${photo}=s128`);
@@ -150,7 +154,8 @@ const resolveAvatar = Effect.fnUntraced(function* (accountId: string, email: str
 const cachedAvatar = Effect.fnUntraced(function* (email: string) {
   const entry = Option.getOrNull(decodeCacheEntry(yield* getKv(cacheKey(email))));
   if (!entry) return null;
-  const fresh = Date.now() - entry.fetchedAt < (entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS);
+  const fresh =
+    (yield* Clock.currentTimeMillis) - entry.fetchedAt < (entry.dataUrl ? HIT_TTL_MS : MISS_TTL_MS);
   if (!fresh || (entry.dataUrl && entry.isLogo === undefined)) return null;
   return { dataUrl: entry.dataUrl, isLogo: entry.isLogo };
 });
@@ -166,7 +171,7 @@ export const getSenderAvatar = Effect.fn("Mail.senderAvatar")(function* (
 
   const lookup = Effect.gen(function* () {
     const avatar: SenderAvatarResult = yield* resolveAvatar(accountId, normalized);
-    const entry: CacheEntry = { ...avatar, fetchedAt: Date.now() };
+    const entry: CacheEntry = { ...avatar, fetchedAt: yield* Clock.currentTimeMillis };
     yield* setKv(cacheKey(normalized), JSON.stringify(entry));
     logger.debug("avatar-store", "resolved sender avatar", {
       email: normalized,
@@ -174,5 +179,5 @@ export const getSenderAvatar = Effect.fn("Mail.senderAvatar")(function* (
     });
     return avatar;
   });
-  return yield* Fiber.join(lookups().start(normalized, lookup));
+  return yield* Fiber.join(yield* (yield* lookups).start(normalized, lookup));
 });

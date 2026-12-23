@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -117,13 +118,14 @@ const searchLocal = Effect.fn("Mail.searchLocal")(function* (
     includeSpamTrash: includeSpamTrash || undefined,
   };
   const rows: MessageSummary[] = [];
+  const now = yield* Clock.currentTimeMillis;
   while (true) {
     const page = yield* readFor(
       owner,
       mailStore.searchMessages(text, accountId, offset, 500, scope),
     );
     for (const message of page.messages) {
-      if (ops.every((op) => matches(accountId, message, op, labels) !== op.negated)) {
+      if (ops.every((op) => matches(accountId, message, op, labels, now) !== op.negated)) {
         if (rows.length === PAGE_SIZE)
           return { rows, next: String(offset), estimate: rows.length + 1 };
         rows.push(message);

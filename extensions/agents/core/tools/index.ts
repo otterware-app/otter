@@ -1,13 +1,13 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { captureAccount } from "@otter/runtime/account-copy";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { asError, evaluate } from "@otter/runtime/effects";
 import { serialBy } from "@otter/runtime/serial";
 import { logger } from "@otter/runtime/logger";
 import { turnChat } from "../turn-chats.ts";
 import { confirm } from "./approvals.ts";
-import { contributedTools, reserveToolNames } from "@otter/runtime/tools";
+import { contributedTools, contributedToolTitle, reserveToolNames } from "@otter/runtime/tools";
 import { listConnectionsTool } from "./connections.ts";
 import { themeTools } from "./themes.ts";
 import type { AgentTool, ToolArgs, ToolCaller } from "@otter/runtime/tools";
@@ -21,7 +21,7 @@ reserveToolNames(TOOLS.map((t) => t.name));
 export const OTTER_TOOLS_SERVER = "otter";
 
 export function toolTitle(name: string): string | undefined {
-  return [...TOOLS, ...Effect.runSync(contributedTools)].find((t) => t.name === name)?.title;
+  return TOOLS.find((tool) => tool.name === name)?.title ?? contributedToolTitle(name);
 }
 
 export const hostsTools = Effect.map(contributedTools, (tools) => tools.length > 0);
@@ -48,7 +48,7 @@ const isImage = (value: unknown): value is { image: string; mimeType: string } =
   typeof (value as { image?: unknown }).image === "string" &&
   typeof (value as { mimeType?: unknown }).mimeType === "string";
 
-const changes = backendCache(() => serialBy<ToolCaller>());
+const changes = backendState(() => serialBy<ToolCaller>());
 
 export function runAgentTool(
   caller: ToolCaller,
@@ -62,7 +62,7 @@ export function runAgentTool(
     const tool = tools.find((t) => t.name === name);
     if (!tool) return Effect.succeed({ text: `No tool "${name}".`, isError: true });
     const action = run(tool, caller, args, turn, current, signal);
-    return tool.readOnly ? action : Effect.uninterruptible(changes()(caller, action));
+    return tool.readOnly ? action : Effect.uninterruptible(changes.current()(caller, action));
   });
 }
 

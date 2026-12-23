@@ -2,7 +2,8 @@ import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import { utf8Decode, utf8Encode } from "@otter/shared/bytes";
-import { setPlatform, type Platform } from "../platform.ts";
+import { type Platform } from "../platform.ts";
+import { setTestHost } from "../test-host.ts";
 
 const { addAccount, getAccount, grantsService, servicesToAsk, setGrantedServices, updateAccount } =
   await import("./account-store.ts");
@@ -10,7 +11,7 @@ const { addAccount, getAccount, grantsService, servicesToAsk, setGrantedServices
 const files = new Map<string, string>();
 const slowly = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-setPlatform({
+setTestHost({
   files: {
     read: async (path) => {
       await slowly();

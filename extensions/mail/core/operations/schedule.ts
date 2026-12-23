@@ -24,7 +24,7 @@ export const schedule = {
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
       const threadId = yield* requiredString(p?.threadId, "threadId");
-      const dueAt = yield* evaluate(() => futureTime(p?.dueAt));
+      const dueAt = yield* futureTime(p?.dueAt);
       yield* snoozeThread(accountId, threadId, dueAt);
     }),
 } satisfies Partial<Operations<MailOperations>>;

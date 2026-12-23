@@ -11,11 +11,11 @@ vi.mock("./identity/otter-account.ts", () => ({ getOtterAccountFlags: () => acco
 
 const { followUiPreferences, getCoreLabValue, isUserExtensionEnabled } =
   await import("./modules.ts");
-const { claimPlatform, setPlatform } = await import("./platform.ts");
+const { openTestHost, setTestHost } = await import("./test-host.ts");
 type Platform = import("./platform.ts").Platform;
 
 beforeEach(() => {
-  setPlatform({ releaseTrack: "stable" } as Platform);
+  setTestHost({ releaseTrack: "stable" } as Platform);
   account.flags = {};
   account.entitlements = new Set();
 });
@@ -94,14 +94,14 @@ describe("isUserExtensionEnabled", () => {
 
   it("forgets module overrides when a host reopens with the same platform", () => {
     const host = {} as Platform;
-    const close = claimPlatform(host);
+    const close = openTestHost(host);
     try {
       followUiPreferences({ "otter:modules": JSON.stringify({ "extension:otter-drive": false }) });
       expect(isUserExtensionEnabled(drive)).toBe(false);
     } finally {
       close();
     }
-    const reopen = claimPlatform(host);
+    const reopen = openTestHost(host);
     try {
       expect(isUserExtensionEnabled(drive)).toBe(true);
     } finally {
@@ -112,7 +112,7 @@ describe("isUserExtensionEnabled", () => {
   it("keeps each platform's preferences its own", () => {
     followUiPreferences({ "otter:modules": JSON.stringify({ "extension:otter-drive": false }) });
     expect(isUserExtensionEnabled(drive)).toBe(false);
-    setPlatform({} as Platform);
+    setTestHost({} as Platform);
     expect(isUserExtensionEnabled(drive)).toBe(true);
   });
 });

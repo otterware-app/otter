@@ -24,9 +24,9 @@ export const calendarResource: AccountResource = {
   enabled: (id) => available() && !turnedOffCalendars().has(id),
   onPush: (email) => (email ? calendarPushed(email) : syncDueCalendars("push")),
   onSignIn: ({ id }) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       closeCalendarAccount(id);
-      syncAccountSoon(calendarSession(id), 0);
+      yield* syncAccountSoon(calendarSession(id), 0);
     }),
   stop: forgetCalendarAccount,
   removeData: (id, running) =>
@@ -34,7 +34,7 @@ export const calendarResource: AccountResource = {
       if (!running && (yield* hasTable("calendar_events"))) yield* removeAccount(id);
       yield* removeCalendarLinks(id);
     }),
-  onGrantLost: (id) => void Effect.runFork(forgetCalendarAccount(id)),
+  onGrantLost: forgetCalendarAccount,
   probe(account) {
     const session = calendarSession(account.id);
     const provider = calendarProvider(account);

@@ -1,3 +1,4 @@
+let ask: typeof globalThis.fetch;
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -40,7 +41,6 @@ async function until(check: () => boolean | Promise<boolean>, what: string) {
 
 async function boot() {
   vi.resetModules();
-  vi.stubGlobal("fetch", async () => new Response("{}", { status: 401 }));
   const fake = await import("@otter/core/fake");
   const { startCore, mailStore } = await import("@otter/core/testing");
   const sqlite = "node:sqlite";
@@ -52,6 +52,7 @@ async function boot() {
     throw new Error("Not in this test.");
   };
   const platform = await fake.withFakeServices({
+    request: async () => new Response("{}", { status: 401 }),
     kind: "web",
     appVersion: "test",
     log: () => {},
@@ -73,11 +74,13 @@ async function boot() {
   });
   vi.spyOn(console, "log").mockImplementation(() => {});
   const { webExtensions } = await import("./extensions");
+  ask = platform.request!;
+  platform.request = (input, init) => ask(input, init);
   const backend = await startCore(platform, webExtensions);
   shutdown = backend.shutdown;
   const { invoke } = backend;
   const gmail = (path: string, init: RequestInit = {}) =>
-    fetch(`${GMAIL}${path}`, { ...init, headers: { Authorization: `Bearer demo:${EMAIL}` } });
+    ask(`${GMAIL}${path}`, { ...init, headers: { Authorization: `Bearer demo:${EMAIL}` } });
   return { mailStore, invoke, gmail };
 }
 

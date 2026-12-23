@@ -47,9 +47,9 @@ export const inbox = {
       const labelId = labelIds?.[0] ?? "INBOX";
       const offset = pageToken ? Number.parseInt(pageToken, 10) || 0 : 0;
 
-      if (offset === 0) reconcileUnread(accountId, labelId);
+      if (offset === 0) yield* reconcileUnread(accountId, labelId);
 
-      mailSync.syncAccount(accountId);
+      yield* mailSync.syncAccount(accountId);
 
       const liveLabelId = labelId === ALL_MAIL_LABEL_ID ? null : labelId;
       const page = yield* pageWithLiveFill([{ accountId, labelId: liveLabelId }], maxResults, () =>

@@ -10,7 +10,7 @@ import type { ShareTarget } from "../shared/operations.ts";
 import * as answers from "./answers.ts";
 import { signedIn, API } from "./account.ts";
 import { allFolders, reachable } from "./folders.ts";
-import { ask } from "./transport.ts";
+import { ask, type Write } from "./transport.ts";
 import { ref } from "./documents.ts";
 import { documentAccess } from "./access.ts";
 import { forget } from "./cache.ts";
@@ -22,7 +22,7 @@ const sharingCall = Effect.fnUntraced(function* <A>(
   answer: (input: unknown) => Effect.Effect<A, S.SchemaError>,
   target: ShareTarget,
   rest: string,
-  init?: RequestInit,
+  init?: Write,
 ) {
   if (target.type === "folder") {
     // A shared drive's members are managed from Settings, on or off here; its
@@ -50,7 +50,7 @@ export const sharePeople = Effect.fnUntraced(function* (
 ) {
   const done = yield* sharingCall(readSharing, target, "/people", {
     method: "POST",
-    body: JSON.stringify(input),
+    json: input,
   });
   forget(target.type === "artifact" ? target.id : undefined);
   return done;
@@ -66,7 +66,7 @@ export const setShareRole = Effect.fnUntraced(function* (
     readChange,
     target,
     `/people/${ref(entryId)}`,
-    role ? { method: "PATCH", body: JSON.stringify({ role }) } : { method: "DELETE" },
+    role ? { method: "PATCH", json: { role } } : { method: "DELETE" },
   );
   forget(target.type === "artifact" ? target.id : undefined);
   forget();
@@ -82,7 +82,7 @@ export const setShareLink = Effect.fnUntraced(function* (
     readSharing,
     target,
     "/link",
-    role ? { method: "PUT", body: JSON.stringify({ role }) } : { method: "DELETE" },
+    role ? { method: "PUT", json: { role } } : { method: "DELETE" },
   );
   forget(target.type === "artifact" ? target.id : undefined);
   forget();

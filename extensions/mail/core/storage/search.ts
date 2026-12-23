@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { ALL_MAIL_LABEL_ID, type MessageSummary } from "@otter/contracts/mail-model";
 import {
@@ -104,14 +105,14 @@ function viewConditions({ rules, labelId, includeSpamTrash }: SearchScope) {
   ];
 }
 
-function filterConditions(scope: SearchScope) {
+function filterConditions(scope: SearchScope, now: number) {
   const { unread, starred, important, hasAttachments, withinDays } = scope;
   return [
     ...when(unread, "m.unread = 1"),
     ...when(starred, "m.starred = 1"),
     ...whenGiven(important && "IMPORTANT", HAS_LABEL),
     ...when(hasAttachments, "m.hasAttachments = 1"),
-    ...whenGiven(withinDays && Date.now() - withinDays * DAY_MS, "m.date >= ?"),
+    ...whenGiven(withinDays && now - withinDays * DAY_MS, "m.date >= ?"),
   ];
 }
 
@@ -147,7 +148,7 @@ export const searchMessages = Effect.fnUntraced(function* (
     ...accountConditions(accountId, scope),
     ...viewConditions(scope),
     ...mailboxConditions(scope),
-    ...filterConditions(scope),
+    ...filterConditions(scope, yield* Clock.currentTimeMillis),
     ...(drafts ? draftConditions(scope) : []),
   ];
   const source = drafts ? FROM_DRAFT_LABEL_INDEX : FROM_MESSAGES;

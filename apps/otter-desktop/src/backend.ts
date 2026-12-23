@@ -1,10 +1,12 @@
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { DEMO_AGENTS_ENV, DEMO_MAILBOXES_ENV } from "@otter/contracts/demo";
 import { devDataFrom } from "@otter/contracts/dev-data";
 import {
   addDemoAgents,
   addDemoMailboxes,
   type Core,
+  hostLayer,
   onSettingsChanged,
   startCore,
 } from "@otter/core";
@@ -45,24 +47,28 @@ if (appInfo().errorReports) {
 
 async function start(): Promise<Core> {
   const { platform, extensions } = await services();
-  const core = await startCore(platform, extensions, { operations: backendOperations });
-  const offSettings = onSettingsChanged((settings, patch) =>
-    tellMain({ kind: "settings", settings, patch }),
+  const core = await startCore(hostLayer(platform), extensions, { operations: backendOperations });
+  const offSettings = core.runSync(
+    Effect.sync(() =>
+      onSettingsChanged((settings, patch) => tellMain({ kind: "settings", settings, patch })),
+    ),
   );
   const demo = process.env[DEMO_MAILBOXES_ENV];
   if (demo && !appInfo().packaged) {
-    await addDemoMailboxes(demo).catch((error: unknown) =>
-      logger.error("backend", "Couldn't add the demo mailboxes", error),
-    );
+    await core
+      .runPromise(addDemoMailboxes(demo))
+      .catch((error: unknown) => logger.error("backend", "Couldn't add the demo mailboxes", error));
   }
   const agents = process.env[DEMO_AGENTS_ENV];
   if (agents && !appInfo().packaged) {
-    void addDemoAgents(core, agents).catch((error: unknown) =>
-      logger.error("backend", "Couldn't connect the demo agents", error),
-    );
+    void core
+      .runPromise(addDemoAgents(core, agents))
+      .catch((error: unknown) =>
+        logger.error("backend", "Couldn't connect the demo agents", error),
+      );
   }
   postToMain({ type: "ready" });
-  const startup = Effect.runFork(
+  const startup = core.runFork(
     serverUrl.pipe(
       Effect.delay(500),
       Effect.catch((error) =>
@@ -73,10 +79,13 @@ async function start(): Promise<Core> {
   return {
     ...core,
     shutdown: async () => {
-      startup.interruptUnsafe();
-      offSettings();
       try {
-        await closeMcpServer();
+        await core.runPromise(
+          Fiber.interrupt(startup).pipe(
+            Effect.andThen(Effect.sync(offSettings)),
+            Effect.ensuring(closeMcpServer),
+          ),
+        );
       } finally {
         await core.shutdown();
       }
@@ -89,13 +98,14 @@ async function start(): Promise<Core> {
  * its agents are scripted, unless the run started local gateways (`--agents`).
  */
 async function services() {
+  const desktop = await Effect.runPromise(desktopPlatform());
   if (appInfo().packaged || devDataFrom(process.env) !== "fake") {
-    return { platform: desktopPlatform(), extensions: desktopExtensions };
+    return { platform: desktop, extensions: desktopExtensions };
   }
   const { withFakeAgents, withFakeServices } = await import("@otter/core/fake");
   const { installFakeAccounting } = await import("@otter/extension-otter-accounting/fake");
-  const platform = await withFakeServices(desktopPlatform());
-  installFakeAccounting(platform);
+  const platform = await withFakeServices(desktop);
+  platform.request = installFakeAccounting(platform, platform.request);
   return {
     platform,
     extensions: process.env[DEMO_AGENTS_ENV]

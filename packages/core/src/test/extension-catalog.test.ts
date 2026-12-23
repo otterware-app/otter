@@ -25,9 +25,10 @@ import {
 import { clearCatalog } from "@otter/runtime/catalog/store";
 import directory from "@otter/runtime/catalog/directory.json" with { type: "json" };
 import { bindAccountEvents } from "@otter/runtime/account-copy";
-import { claimPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { openTestHost } from "@otter/runtime/test-host";
 import { listConnectionsTool } from "@otter/extension-agents/core/tools/connections";
-import { runAgentTool } from "@otter/extension-agents/core/tools/index";
+import { runAgentTool, toolTitle } from "@otter/extension-agents/core/tools/index";
 import { gate } from "@otter/runtime/testing";
 import { startCore } from "../testing.ts";
 
@@ -50,7 +51,7 @@ afterEach(() => {
 
 async function open(options: Partial<CatalogHost> = {}) {
   close?.();
-  close = claimPlatform({
+  close = openTestHost({
     database: () => database,
     broadcast,
     log: vi.fn(),
@@ -127,7 +128,7 @@ async function pin(releases: ExtensionRelease[], revoked: ExtensionRelease[] = [
 }
 
 it("discards accounts on hosts with no catalog without adding extension tables", () => {
-  close = claimPlatform({
+  close = openTestHost({
     database: () => database,
     broadcast,
     log: vi.fn(),
@@ -346,11 +347,15 @@ it("binds tools to the issuing account and requires approval with the exact dest
   ).toEqual(records);
   expect(confirm).toHaveBeenCalledTimes(1);
   const stale = write();
+  expect(toolTitle(stale.name)).toBe(stale.title);
   await change({ op: "grants", id, grants: ["storage.local", "agent.read"] });
+  expect(toolTitle(stale.name)).toBeUndefined();
   expect(write()).toBeUndefined();
   await expect(run(stale.run(args, { confirm }))).rejects.toThrow("changed");
   const lookup = read();
+  expect(toolTitle(lookup.name)).toBe(lookup.title);
   bindAccountEvents("copy-b");
+  expect(toolTitle(lookup.name)).toBeUndefined();
   expect(Effect.runSync(catalogTools)).toEqual([]);
   await expect(run(lookup.run({ connectionId: target.connectionId }, { confirm }))).rejects.toThrow(
     "changed",
@@ -927,7 +932,7 @@ it("registers the pinned catalog in the desktop backend and shares its connectio
     database: () => database,
     kind: "desktop",
     privateCatalog: async () => pin([release]),
-    google: { load: async () => {} },
+    google: { load: () => Effect.void },
     relaySession: "bearer",
     files: { read: async () => null, write: async () => {}, list: async () => [] },
     secrets: { get: async () => null },

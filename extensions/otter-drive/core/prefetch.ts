@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import { getOtterUser, platform } from "@otter/core/extension-kit";
+import { Files, backendState, getOtterUser } from "@otter/core/extension-kit";
 import type { DrivePreview } from "../shared/operations.ts";
 import { readKeptArtifacts } from "./answers.ts";
 import * as local from "./local.ts";
@@ -15,7 +15,7 @@ const PREFETCH_ALL = 20 * 1024 * 1024;
 
 const TEXT_KINDS = new Set<DrivePreview["kind"]>(["markdown", "table", "text", "workbook"]);
 
-const downloads = Semaphore.makeUnsafe(1);
+const downloads = backendState(() => Semaphore.makeUnsafe(1));
 
 /**
  * Where files are kept (the iPhone, as its folder's list comes in): the folder's newest
@@ -25,10 +25,10 @@ const downloads = Semaphore.makeUnsafe(1);
  */
 export const prefetch = Effect.fn("Drive.prefetch")(function* (folderId: string) {
   const user = getOtterUser()?.id;
-  if (!user || !platform().files.uri) return;
+  if (!user || !(yield* Files).uri) return;
   const cache = cacheFor(user);
   yield* Semaphore.withPermit(
-    downloads,
+    yield* downloads,
     Effect.gen(function* () {
       if (!current(cache)) return;
       const documents =

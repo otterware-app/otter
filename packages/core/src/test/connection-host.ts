@@ -1,3 +1,4 @@
+import { mockHttp } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import type { ConnectionSummary, ResourceKind } from "@otter/contracts";
@@ -41,24 +42,30 @@ export async function boot(
   const authorized = new Set(accounts.map(({ id }) => id));
   const grants = new Map<string, ResourceKind[]>();
   const auth = {
-    load: vi.fn(async () => {}),
+    load: vi.fn(() => Effect.void),
     cancelSignIn: vi.fn(),
     isSignedIn: (id: string) => authorized.has(id),
-    getAccessToken: async (id: string) => "fixture:" + id,
+    getAccessToken: (id: string) => Effect.succeed("fixture:" + id),
     getIdToken: unexpected,
-    removeTokens: vi.fn(async (id: string) => {
-      authorized.delete(id);
-    }),
+    removeTokens: vi.fn((id: string) =>
+      Effect.sync(() => {
+        authorized.delete(id);
+      }),
+    ),
   };
-  const google = vi.fn(async (email = personal.email, services?: ResourceKind[]) => {
-    authorized.add(email);
-    const profile = await Effect.runPromise(saveGoogleProfile({ email, name: "One" }, () => {}));
-    return { ...profile, granted: grants.get(email) ?? services };
-  });
-  const microsoft = vi.fn(async (email = work.email, services?: ResourceKind[]) => {
-    authorized.add(email);
-    return { email, name: "Two", granted: grants.get(email) ?? services };
-  });
+  const google = vi.fn((email = personal.email, services?: ResourceKind[]) =>
+    Effect.gen(function* () {
+      authorized.add(email);
+      const profile = yield* saveGoogleProfile({ email, name: "One" }, () => {});
+      return { ...profile, granted: grants.get(email) ?? services };
+    }),
+  );
+  const microsoft = vi.fn((email = work.email, services?: ResourceKind[]) =>
+    Effect.sync(() => {
+      authorized.add(email);
+      return { email, name: "Two", granted: grants.get(email) ?? services };
+    }),
+  );
   const resumes = new Set<() => void>();
   const platform: Platform = {
     kind: "desktop",
@@ -88,8 +95,8 @@ export async function boot(
     google: { ...auth, addAccount: google },
     microsoft: {
       ...auth,
-      load: vi.fn(async () => {}),
-      available: async () => true,
+      load: vi.fn(() => Effect.void),
+      available: () => Effect.succeed(true),
       addAccount: microsoft,
     },
     connect: unexpected,
@@ -107,7 +114,7 @@ export async function boot(
     offlineDownloads: false,
   };
   const network: string[] = [];
-  vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+  mockHttp(async (input: string | URL | Request) => {
     const { pathname } = new URL(input instanceof Request ? input.url : input);
     network.push(pathname);
     if (pathname.endsWith("/userinfo")) return Response.json({});

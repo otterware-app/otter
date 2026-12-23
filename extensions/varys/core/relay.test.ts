@@ -1,13 +1,13 @@
 import { evaluate } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { setTestHost, type Platform } from "@otter/core/testing";
 import type { Varys } from "@generalpursuit/varys";
 import { errAsync, okAsync } from "neverthrow";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { VarysSettings } from "./settings.ts";
 
-setPlatform({ kind: "web", appVersion: "test", log: () => {} } as unknown as Platform);
+setTestHost({ kind: "web", appVersion: "test", log: () => {} } as unknown as Platform);
 const account = vi.hoisted(() => ({ user: { id: "u1" } as unknown }));
 
 const channels = vi.hoisted(() => ({
@@ -38,7 +38,7 @@ const relay = { set: vi.fn(), remove: vi.fn() };
 const revoke = vi.fn();
 const varys = { relay, revoke } as unknown as Varys;
 const settings = { relayChannel: "ch-1" } as VarysSettings;
-const current = () => true;
+const current = Effect.succeed(true);
 
 beforeEach(() => {
   channels.made = [];

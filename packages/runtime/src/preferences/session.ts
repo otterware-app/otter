@@ -1,6 +1,6 @@
 import { getOtterUser } from "../identity/otter-account.ts";
 import { AccountChanged, activeAccountDataId, captureAccount } from "../account-copy.ts";
-import { captureBackend } from "../cache.ts";
+import { captureBackend } from "../scope.ts";
 
 export const preferenceOwner = () => (getOtterUser() ? activeAccountDataId() : undefined);
 

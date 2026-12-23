@@ -1,16 +1,18 @@
+import { ProviderSignedOut } from "@otter/contracts/failures";
+import * as Clock from "effect/Clock";
 import type * as Result from "effect/Result";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import {
-  attempt,
-  backendCache,
+  Files,
+  backendState,
   commit,
+  commitLater,
   getOtterUser,
-  platform,
+  readJson,
   sha256Hex,
-  utf8Decode,
   utf8Encode,
 } from "@otter/core/extension-kit";
 import type { DrivePreview } from "../shared/operations.ts";
@@ -23,13 +25,6 @@ const DOCUMENTS = "otter-drive/documents";
 const FILES = "otter-drive/files";
 const MAX_DOCUMENT = 20 * 1024 * 1024;
 const MAX_DOCUMENTS = 500 * 1024 * 1024;
-
-/** What was kept, or null when there is nothing, or nothing this version reads. */
-const readJson = (path: string): Effect.Effect<unknown> =>
-  attempt(async () => {
-    const bytes = await platform().files.read(path);
-    return bytes?.length ? JSON.parse(utf8Decode(bytes)) : null;
-  }).pipe(Effect.catch(() => Effect.succeed(null)));
 
 /** A list's file: by the Otter account too, so another account's never shows. */
 const listPath = (user: string, key: string) =>
@@ -48,45 +43,41 @@ export const savedList = Effect.fnUntraced(function* <A>(
     : null;
 });
 
-const storage = backendCache(() => ({ lock: Semaphore.makeUnsafe(1), generation: 0 }));
-export const keeping = () => storage().generation;
+const storage = backendState(() => ({ lock: Semaphore.makeUnsafe(1), generation: 0 }));
+export const keeping = Effect.map(storage, ({ generation }) => generation);
 
-// Deleting an old account's cache waits for writes already handed to the filesystem.
-function write(owner: string, since: number, operation: Effect.Effect<void, Error>) {
-  return Effect.suspend(() => {
-    const host = storage();
-    const wanted = Effect.suspend(() =>
-      host !== storage() || host.generation !== since || getOtterUser()?.id !== owner
-        ? Effect.fail(new Error("Sign in to Otter to use Otter Drive."))
-        : Effect.void,
-    );
-    return commit(
-      Semaphore.withPermit(
-        host.lock,
-        wanted.pipe(Effect.andThen(operation), Effect.andThen(wanted)),
-      ),
-    );
+const write = Effect.fnUntraced(function* (
+  owner: string,
+  since: number,
+  operation: Effect.Effect<void, Error>,
+) {
+  const host = yield* storage;
+  const wanted = Effect.gen(function* () {
+    if (host !== (yield* storage) || host.generation !== since || getOtterUser()?.id !== owner)
+      return yield* new ProviderSignedOut({ message: "Sign in to Otter to use Otter Drive." });
   });
-}
+  yield* Semaphore.withPermit(
+    host.lock,
+    wanted.pipe(Effect.andThen(operation), Effect.andThen(wanted)),
+  );
+});
 
-/** Nobody waits for it, and what can't be kept is asked for again. */
-const later = (work: Effect.Effect<void, Error>) =>
-  Effect.asVoid(Effect.forkDetach(Effect.ignore(work), { startImmediately: true }));
+const later = (work: Effect.Effect<void, Error>) => commitLater(Effect.ignore(work));
 
-export const saveList = (user: string, key: string, data: unknown) =>
-  Effect.suspend(() =>
-    later(
-      write(
-        user,
-        keeping(),
-        Effect.gen(function* () {
-          const path = yield* listPath(user, key);
-          const list = JSON.stringify({ at: Date.now(), data });
-          yield* attempt(() => platform().files.write(path, list));
-        }),
-      ),
+export const saveList = Effect.fnUntraced(function* (user: string, key: string, data: unknown) {
+  yield* later(
+    write(
+      user,
+      yield* keeping,
+      Effect.gen(function* () {
+        const path = yield* listPath(user, key);
+        const files = yield* Files;
+        const at = yield* Clock.currentTimeMillis;
+        yield* files.write(path, JSON.stringify({ at, data }));
+      }),
     ),
   );
+});
 
 /**
  * A version kept here, by the account and the folder it was opened in too: another account's is
@@ -110,7 +101,8 @@ export const saveDocument = (kept: Kept, preview: DrivePreview, since: number) =
         const bytes = utf8Encode(JSON.stringify(preview));
         if (bytes.length > MAX_DOCUMENT) return;
         const path = `${DOCUMENTS}/${yield* keyOf(kept)}.json`;
-        yield* attempt(() => platform().files.write(path, bytes));
+        const files = yield* Files;
+        yield* files.write(path, bytes);
         yield* prune(DOCUMENTS);
       }),
     ),
@@ -119,9 +111,8 @@ export const saveDocument = (kept: Kept, preview: DrivePreview, since: number) =
 /** A version's file kept whole, for the app to draw from where it is (an image, a PDF). */
 export const keptFile = Effect.fnUntraced(function* (kept: Kept) {
   const name = `${yield* keyOf(kept)}.`;
-  const files = yield* attempt(() => platform().files.list(FILES)).pipe(
-    Effect.catch(() => Effect.succeed([])),
-  );
+  const storage = yield* Files;
+  const files = yield* storage.list(FILES).pipe(Effect.catch(() => Effect.succeed([])));
   // A write's `.next` is a file not yet whole.
   const found = files.find((f) => f.name.startsWith(name) && !f.name.endsWith(".next"));
   return found ? `${FILES}/${found.name}` : null;
@@ -135,45 +126,45 @@ export const keepFile = Effect.fnUntraced(function* (
   since: number,
 ) {
   const path = `${FILES}/${yield* keyOf(kept)}.${extension}`;
-  yield* write(
-    kept.user,
-    since,
-    attempt(() => platform().files.write(path, bytes)).pipe(
-      Effect.andThen(Effect.ignore(prune(FILES))),
+  const files = yield* Files;
+  yield* commit(
+    write(
+      kept.user,
+      since,
+      files.write(path, bytes).pipe(Effect.andThen(Effect.ignore(prune(FILES)))),
     ),
   );
   return path;
 });
 
 const prune = Effect.fnUntraced(function* (dir: string) {
-  const files = yield* attempt(() => platform().files.list(dir));
+  const storage = yield* Files;
+  const files = yield* storage.list(dir);
   let total = files.reduce((sum, f) => sum + f.size, 0);
   if (total <= MAX_DOCUMENTS) return;
   files.sort((a, b) => a.modifiedAt - b.modifiedAt);
   for (const f of files) {
     if (total <= MAX_DOCUMENTS) break;
-    yield* Effect.ignore(attempt(() => platform().files.remove(`${dir}/${f.name}`)));
+    yield* Effect.ignore(storage.remove(`${dir}/${f.name}`));
     total -= f.size;
   }
 });
 
-export const forgetAll = Effect.suspend(() => {
-  const host = storage();
+export const forgetAll = Effect.gen(function* () {
+  const host = yield* storage;
   host.generation++;
-  const { files } = platform();
-  return commit(
+  const files = yield* Files;
+  yield* commit(
     Semaphore.withPermit(
       host.lock,
       Effect.forEach(
         [LISTS, DOCUMENTS, FILES],
         (dir) =>
           Effect.gen(function* () {
-            const entries = yield* attempt(() => files.list(dir)).pipe(
-              Effect.catch(() => Effect.succeed([])),
-            );
+            const entries = yield* files.list(dir).pipe(Effect.catch(() => Effect.succeed([])));
             yield* Effect.forEach(
               entries,
-              (file) => Effect.ignore(attempt(() => files.remove(`${dir}/${file.name}`))),
+              (file) => Effect.ignore(files.remove(`${dir}/${file.name}`)),
               { concurrency: 4, discard: true },
             );
           }),

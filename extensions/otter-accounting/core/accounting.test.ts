@@ -1,4 +1,13 @@
-import { setPlatform, writesUnderway, type Platform } from "@otter/core/testing";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import { TestClock } from "effect/testing";
+import {
+  testHttpClient,
+  setTestHttpClient,
+  setTestHost,
+  writesUnderway,
+  type Platform,
+} from "@otter/core/testing";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { amendEntry, exportFile, openProof, proofFromMessage, saved } from "./accounting.ts";
@@ -30,16 +39,17 @@ vi.mock("@otter/core/extension-kit", async (original) => ({
 beforeEach(() => {
   user = "first";
   vi.clearAllMocks();
-  vi.stubGlobal("fetch", fetch);
-  setPlatform({
+  setTestHttpClient(testHttpClient(fetch));
+  setTestHost({
     files,
     userFiles,
     secrets: {
-      get: async () => JSON.stringify({ user, token: "fixture", expiresAt: Date.now() + 600_000 }),
+      get: async () =>
+        JSON.stringify({ user, token: "fixture", expiresAt: Date.parse("2099-01-01T00:00:00Z") }),
     },
   } as unknown as Platform);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => setTestHttpClient());
 
 it("rejects an empty attachment ID instead of saving the entire message as proof", async () => {
   const save = extension.operations["otterAccounting:proofFromMessage"];
@@ -72,9 +82,9 @@ it("does not submit a proof fetched for another user's mail", async () => {
 it("drops a mutation result decoded after an account switch", async () => {
   fetch.mockResolvedValueOnce(
     Object.assign(Response.json({}), {
-      json: async () => {
+      arrayBuffer: async () => {
         user = "other";
-        return { data: {}, batch: "batch" };
+        return Response.json({ data: {}, batch: "batch" }).arrayBuffer();
       },
     }),
   );
@@ -97,9 +107,9 @@ it("does not open a proof or offer to save an export after a switch during downl
   user = "first";
   fetch.mockResolvedValueOnce(
     Object.assign(new Response("export"), {
-      text: async () => {
+      arrayBuffer: async () => {
         user = "other";
-        return "private";
+        return new Response("private").arrayBuffer();
       },
     }),
   );
@@ -132,7 +142,7 @@ it("clears saved lists after already accepted writes finish", async () => {
   files.list
     .mockResolvedValueOnce([{ name: "private.json" }])
     .mockResolvedValueOnce([{ name: "private.json" }]);
-  Effect.runPromise(saveList(user, "workspaces", { data: [] }));
+  await Effect.runPromise(saveList(user, "workspaces", { data: [] }));
   await started;
   expect(writesUnderway()).toBe(true);
   user = "other";
@@ -174,16 +184,19 @@ it("reads totals larger than the per-entry limit without dropping the account", 
   ).resolves.toEqual(data);
 });
 
-it("does not queue a refused entry when the error body times out", async () => {
-  vi.useFakeTimers();
-  try {
-    fetch.mockResolvedValueOnce(
-      Object.assign(new Response(null, { status: 403 }), {
-        json: () => new Promise<never>(() => {}),
-      }),
-    );
-    const result = expect(
-      Effect.runPromise(
+it("does not queue a refused entry when the error body times out", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const reading = yield* Deferred.make<void>();
+      fetch.mockResolvedValueOnce(
+        Object.assign(new Response(null, { status: 403 }), {
+          arrayBuffer: () => {
+            Deferred.doneUnsafe(reading, Effect.void);
+            return new Promise<never>(() => {});
+          },
+        }),
+      );
+      const result = yield* Effect.forkChild(
         extension.operations["otterAccounting:addEntry"]({
           workspace: "one",
           input: {
@@ -194,13 +207,13 @@ it("does not queue a refused entry when the error body times out", async () => {
             key: "lunch123",
           },
         }),
-      ),
-    ).rejects.toThrow("Otter Accounting answered 403.");
-    await vi.advanceTimersByTimeAsync(60_001);
-    await result;
-    expect(files.write).not.toHaveBeenCalled();
-    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-  } finally {
-    vi.useRealTimers();
-  }
-});
+      );
+      yield* Deferred.await(reading);
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Effect.flip(Fiber.join(result))).toMatchObject({
+        message: "Otter Accounting answered 403.",
+      });
+      expect(files.write).not.toHaveBeenCalled();
+      expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    }).pipe(Effect.provide(TestClock.layer())),
+  ));

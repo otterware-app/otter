@@ -1,3 +1,4 @@
+let ask: typeof globalThis.fetch;
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Platform, SqlDatabase } from "@otter/core";
@@ -37,7 +38,6 @@ async function until(check: () => boolean | Promise<boolean>, what: string) {
 
 async function boot() {
   vi.resetModules();
-  vi.stubGlobal("fetch", async () => new Response("{}", { status: 401 }));
   const fake = await import("@otter/core/fake");
   const core = await import("@otter/core/testing");
   const sqlite = "node:sqlite";
@@ -49,6 +49,7 @@ async function boot() {
     throw new Error("Not in this test.");
   };
   const platform = await fake.withFakeServices({
+    request: async () => new Response("{}", { status: 401 }),
     kind: "web",
     appVersion: "test",
     log: () => {},
@@ -70,12 +71,14 @@ async function boot() {
   });
   vi.spyOn(console, "log").mockImplementation(() => {});
   const { webExtensions } = await import("./extensions");
+  ask = platform.request!;
+  platform.request = (input, init) => ask(input, init);
   const backend = await core.startCore(platform, webExtensions);
   shutdown = backend.shutdown;
   const { invoke } = backend;
   // Another device's change, straight to the made-up Google Calendar.
   const google = (path: string, init: RequestInit = {}) =>
-    fetch(`${EVENTS}${path}`, {
+    ask(`${EVENTS}${path}`, {
       ...init,
       headers: { Authorization: `Bearer demo:${EMAIL}`, "Content-Type": "application/json" },
     });
@@ -159,7 +162,7 @@ describe("the calendars, synced into core", { timeout: 60_000 }, () => {
       return range!.events!;
     };
     const graph = (path: string, init: RequestInit = {}) =>
-      fetch(`https://graph.microsoft.com/v1.0${path}`, {
+      ask(`https://graph.microsoft.com/v1.0${path}`, {
         ...init,
         headers: {
           Authorization: `Bearer outlook-demo:${contoso}`,
@@ -185,13 +188,13 @@ describe("the calendars, synced into core", { timeout: 60_000 }, () => {
 
   it("loses no change made elsewhere while one of the user's is on its way", async () => {
     const { invoke, google } = await boot();
-    const real = globalThis.fetch;
+    const real = ask;
     let release = () => {};
     const gate = new Promise<void>((resolve) => (release = resolve));
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    ask = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "PATCH") await gate;
       return real(input, init);
-    });
+    };
     const range = async (from: number, to: number) =>
       (
         await invoke<Range[]>("calendar:listEvents", {

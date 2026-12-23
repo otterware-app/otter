@@ -19,7 +19,8 @@ import { parseArgs } from "node:util";
 
 import { _electron as electron, type ElectronApplication, type Page } from "playwright-core";
 import { upsertMessageDetails } from "../extensions/mail/core/storage/mail-store.ts";
-import { claimPlatform } from "../packages/runtime/src/platform.ts";
+import { DatabaseProvider } from "../packages/runtime/src/services.ts";
+import type { SqlDatabase } from "../packages/runtime/src/platform.ts";
 
 import {
   desktopDir,
@@ -158,15 +159,13 @@ function growMailbox(userData: string, count: number): void {
     };
   });
   const database = new DatabaseSync(NodePath.join(userData, "mail-cache.db"));
-  const release = claimPlatform({
-    database: () => database,
-    broadcast: () => {},
-    log: () => {},
-  } as never);
   try {
-    Effect.runSync(upsertMessageDetails(MAILBOX, details));
+    Effect.runSync(
+      upsertMessageDetails(MAILBOX, details).pipe(
+        Effect.provideService(DatabaseProvider, Effect.succeed(database as unknown as SqlDatabase)),
+      ),
+    );
   } finally {
-    release();
     database.close();
   }
 }

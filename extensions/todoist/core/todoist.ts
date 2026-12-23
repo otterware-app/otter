@@ -1,8 +1,8 @@
+import * as Clock from "effect/Clock";
 import { OperationFailed, ProviderSignedOut } from "@otter/contracts/failures";
+import { HttpBody, HttpClientRequest } from "effect/http";
 import type { Scope } from "effect/Scope";
 import {
-  attempt,
-  evaluate,
   broadcast,
   selectedMessageLink,
   providerRefusal,
@@ -28,11 +28,12 @@ import {
   connection,
   replaceCredential,
   todoistAccessToken,
+  todoistClient,
 } from "./todoist-auth.ts";
 
 export { todoistStatus, signInTodoist as authorizeTodoist } from "./todoist-auth.ts";
 
-const API = "https://api.todoist.com/api/v1";
+const API = "/api/v1";
 
 const named = S.Struct({ id: S.String, name: S.String });
 const due = S.StructWithRest(
@@ -157,44 +158,28 @@ const request = Effect.fnUntraced(function* <T>(
   let readingBody = false;
   const ask = Effect.fnUntraced(
     function* (token: string): Effect.fn.Return<T, OperationFailed | ProviderFailure, Scope> {
-      const signal = yield* Effect.abortSignal;
-      const response = yield* attempt(() =>
-        fetch(`${API}${path}`, {
-          method: options.form === undefined ? "GET" : "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            ...(options.form === undefined
-              ? {}
-              : { "Content-Type": "application/x-www-form-urlencoded" }),
-          },
-          body: options.form,
-          signal,
-          redirect: "error",
-          credentials: "omit",
-        }),
-      ).pipe(Effect.mapError(() => new ProviderOffline({ message: unavailable })));
+      const client = yield* todoistClient;
+      const request = options.form
+        ? HttpClientRequest.post(API + path, { body: HttpBody.urlParams(options.form) })
+        : HttpClientRequest.get(API + path);
+      const response = yield* client
+        .execute(HttpClientRequest.bearerToken(request, token))
+        .pipe(Effect.mapError(() => new ProviderOffline({ message: unavailable })));
       yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
-      if (!response.ok) {
+      if (response.status < 200 || response.status >= 300) {
         const { status } = response;
         return yield* Effect.fail(
           providerRefusal(
             status,
             refusals[status] ?? `Todoist is unavailable (${status}). Try again shortly.`,
-            retryAt(response.headers.get("retry-after")),
+            retryAt(response.headers["retry-after"] ?? null, yield* Clock.currentTimeMillis),
           ),
         );
       }
       readingBody = true;
-      const body =
-        response.status === 204
-          ? ""
-          : yield* attempt(() => response.text()).pipe(Effect.mapError(unreadable));
+      const body = yield* response.json.pipe(Effect.mapError(unreadable));
       yield* assertConnection(owner).pipe(Effect.mapError(providerFailure));
-      const value = yield* evaluate((): unknown => (body ? JSON.parse(body) : undefined)).pipe(
-        Effect.flatMap(decode),
-        Effect.mapError(unreadable),
-      );
-      return value;
+      return yield* decode(body).pipe(Effect.mapError(unreadable));
     },
     Effect.scoped,
     Effect.timeoutOrElse({

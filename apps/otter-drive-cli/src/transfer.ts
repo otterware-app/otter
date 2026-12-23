@@ -16,37 +16,32 @@ export function publishFiles(
 ) {
   return publishVersion(id, version, {
     concurrency: 4,
-    post: (path, body, signal) => Effect.runPromise(client.post(path, body), { signal }),
+    post: (path, body) => client.post(path, body),
     transfer: (file, index) => {
       progress?.(`Uploading ${index + 1}/${version.files.length}: ${file.path}`);
       return {
         concurrency: 3,
         progress: (part, count) => progress?.(`  part ${part}/${count}`),
-        put: ({ url, start, end, signal }) =>
-          Effect.runPromise(
-            Effect.acquireUseRelease(
-              evaluate(() =>
-                start === end
-                  ? null
-                  : createReadStream(file.absolutePath, { start, end: end - 1, signal }),
-              ),
-              (stream) =>
-                client.request(url, {
-                  method: "PUT",
-                  headers: {
-                    "content-length": String(end - start),
-                    "content-type": file.contentType,
-                    "x-content-sha256": file.sha256,
-                  },
-                  body: stream ?? new Uint8Array(),
-                  duplex: "half",
-                }),
-              (stream) =>
-                Effect.sync(() => {
-                  stream?.destroy();
-                }),
+        put: ({ url, start, end }) =>
+          Effect.acquireUseRelease(
+            evaluate(() =>
+              start === end ? null : createReadStream(file.absolutePath, { start, end: end - 1 }),
             ),
-            { signal },
+            (stream) =>
+              client.request(url, {
+                method: "PUT",
+                headers: {
+                  "content-length": String(end - start),
+                  "content-type": file.contentType,
+                  "x-content-sha256": file.sha256,
+                },
+                body: stream ?? new Uint8Array(),
+                duplex: "half",
+              }),
+            (stream) =>
+              Effect.sync(() => {
+                stream?.destroy();
+              }),
           ),
       };
     },

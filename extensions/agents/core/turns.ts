@@ -1,11 +1,12 @@
+import { measureEffect } from "@otter/shared/error-reports";
 import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import { getOtterUser, onOtterAccountChange } from "@otter/runtime/identity/otter-account";
 import { supervised, subscribe } from "@otter/runtime/background";
-import { attempt, evaluate } from "@otter/runtime/effects";
-import { measure } from "@otter/shared/error-reports";
+import { evaluate } from "@otter/runtime/effects";
+import { bindCallback } from "@otter/runtime/scope";
 import { broadcast } from "@otter/runtime/events";
 import { logger } from "@otter/runtime/logger";
 import { answerToolApproval } from "./tools/index.ts";
@@ -104,19 +105,18 @@ export const makeTurns = Effect.gen(function* () {
     const follow = (signal: AbortSignal) =>
       Effect.gen(function* () {
         const done = yield* Deferred.make<void>();
-        const onEvent: Emit = (event) => {
+        const onEvent: Emit = bindCallback((event) => {
           if (getOtterUser()?.id !== account || signal.aborted) return;
           emit(event);
           if (Deferred.isDoneUnsafe(done) || event.requestId !== requestId) return;
           if (event.type === "error") reportTurnError(kind, event.message);
           if (event.type === "done" || event.type === "error")
             Deferred.doneUnsafe(done, Effect.void);
-        };
+        });
         const current = () =>
           !signal.aborted && getOtterUser()?.id === account && !Deferred.isDoneUnsafe(done);
         // Following can end before the provider finishes its own cleanup.
-        const send = Effect.forkDetach(run(onEvent), { startImmediately: true }).pipe(
-          Effect.flatMap(Fiber.join),
+        const send = Fiber.join(launch(run(onEvent))).pipe(
           Effect.andThen(endsWhenSettled ? Effect.void : Effect.never),
           Effect.catchTag("TurnRefused", ({ error }) =>
             Effect.sync(() => {
@@ -147,13 +147,11 @@ export const makeTurns = Effect.gen(function* () {
     launch(
       supervised(
         "Agents.turn",
-        attempt((signal) =>
-          measure(
-            `${kind} turn`,
-            "agent.turn",
-            () => Effect.runPromise(follow(signal), { signal }),
-            { agent: kind },
-          ),
+        measureEffect(
+          `${kind} turn`,
+          "agent.turn",
+          Effect.scoped(Effect.flatMap(Effect.abortSignal, follow)),
+          { agent: kind },
         ),
       ),
     );

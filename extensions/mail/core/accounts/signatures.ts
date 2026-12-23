@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import { validAliasMailboxes } from "@otter/contracts";
 import { captureMailActivity } from "../activity.ts";
 import { refreshProfiles } from "@otter/runtime/connections/google-profile";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { evaluate } from "@otter/runtime/effects";
 import { serialBy } from "@otter/runtime/serial";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
@@ -25,7 +25,7 @@ import { parseAliasMailboxes } from "./alias-mailboxes.ts";
 import { accountEdited } from "@otter/runtime/connections/linked-accounts";
 import type { MailAccount } from "@otter/contracts/mail-model";
 
-const signatureWrites = backendCache(() => serialBy<MailboxSession>());
+const signatureWrites = backendState(() => serialBy<MailboxSession>());
 
 export const saveSignature = (
   account: MailAccount,
@@ -40,7 +40,7 @@ const editSignature = (
   fromRefresh: boolean,
 ) => {
   const session = mailboxSession(account.id);
-  return signatureWrites()(
+  return signatureWrites.current()(
     session,
     Effect.gen(function* () {
       yield* evaluate(() => {

@@ -1,9 +1,13 @@
+import { backendState, captureBackend, currentService } from "../scope.ts";
+import { Device, GoogleSignIn, Secrets, deviceInfo } from "../services.ts";
+import { forkForBackend } from "../background.ts";
+import { sdkFetch } from "../http.ts";
+import type { HttpMethod } from "effect/http";
 import {
   AccountChanged,
   isSignedOut,
   OperationFailed,
   ProviderSignedOut,
-  type ProviderFailure,
 } from "@otter/contracts/failures";
 import {
   providerRefusal,
@@ -18,7 +22,6 @@ import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
-import { backendCache, captureBackend } from "../cache.ts";
 import { attempt, evaluate } from "../effects.ts";
 import { commit } from "../writes.ts";
 import { setState, state } from "./account-store.ts";
@@ -33,7 +36,6 @@ import type { OtterDevice } from "@otter/contracts";
 import type { MeResponse, RelayUser } from "@otter/contracts/relay";
 
 import { logger } from "../logger.ts";
-import { platform } from "../platform.ts";
 
 export const SESSION_SECRET = "otter-session";
 
@@ -103,7 +105,7 @@ const readMe = (token?: string) =>
   request("GET", "/v1/me", { token }).pipe(Effect.flatMap(readMeResponse));
 
 type PrepareAccount = (user: string | null, discard?: boolean) => Effect.Effect<void, Error>;
-const sessions = backendCache(() => ({
+const sessions = backendState(() => ({
   current: null as Session | null,
   login: Symbol(),
   attempt: Symbol(),
@@ -113,11 +115,11 @@ const sessions = backendCache(() => ({
 }));
 function beginSignIn() {
   const started = Symbol();
-  sessions().attempt = started;
+  sessions.current().attempt = started;
   return started;
 }
 const writeSession = (work: Effect.Effect<void, Error>) =>
-  commit(Semaphore.withPermit(sessions().writes, work));
+  commit(Semaphore.withPermit(sessions.current().writes, work));
 const account = observers("session");
 const flags = observers("flags");
 const drive = observers("drive");
@@ -131,7 +133,7 @@ export function getOtterAccountFlags(): {
   flags: Record<string, boolean | string>;
   entitlements: ReadonlySet<string>;
 } {
-  const identity = sessions();
+  const identity = sessions.current();
   const from = identity.current?.entitlements;
   if (identity.entitlements.from !== from) identity.entitlements = { from, set: new Set(from) };
   return { flags: identity.current?.flags ?? {}, entitlements: identity.entitlements.set };
@@ -142,7 +144,7 @@ const fromMe = ({ user, flags, entitlements }: MeResponse) => ({ user, flags, en
 export const followMe = Effect.fnUntraced(function* (
   me: MeResponse,
 ): Effect.fn.Return<void, Error> {
-  const current = sessions().current;
+  const current = (yield* sessions).current;
   if (!current || current.user.id !== me.user.id) return;
   if (
     JSON.stringify([current.flags, current.entitlements]) ===
@@ -151,11 +153,10 @@ export const followMe = Effect.fnUntraced(function* (
     return;
   yield* writeSession(
     Effect.gen(function* () {
-      const identity = sessions();
+      const identity = yield* sessions;
       if (identity.current?.user !== current.user) return;
       const updated = { ...current, flags: me.flags, entitlements: me.entitlements };
-      if (!usesCookie())
-        yield* attempt(() => platform().secrets.set(SESSION_SECRET, JSON.stringify(updated)));
+      if (!usesCookie()) yield* (yield* Secrets).set(SESSION_SECRET, JSON.stringify(updated));
       identity.current = updated;
       flags.notify();
     }),
@@ -166,13 +167,13 @@ export const refreshOtterAccount = Effect.fnUntraced(function* (): Effect.fn.Ret
   MeResponse,
   Error
 > {
-  const raw = yield* relayRequest<unknown>("GET", "/v1/me");
+  const raw = yield* relayRequest("GET", "/v1/me");
   const me = yield* readMeResponse(raw);
   yield* followMe(me);
   return me;
 });
 
-const usesCookie = () => platform().relaySession === "cookie";
+const usesCookie = () => deviceInfo().relaySession === "cookie";
 
 // Record expiry before notifying listeners. Keychain deletion can fail while iOS is locked.
 const markSessionEnded = Effect.gen(function* () {
@@ -182,10 +183,10 @@ const markSessionEnded = Effect.gen(function* () {
 const persist = Effect.fnUntraced(function* (session: Session | null) {
   if (usesCookie()) return;
   if (session) {
-    yield* attempt(() => platform().secrets.set(SESSION_SECRET, JSON.stringify(session)));
+    yield* (yield* Secrets).set(SESSION_SECRET, JSON.stringify(session));
   } else {
     yield* markSessionEnded;
-    const outcome = yield* Effect.result(attempt(() => platform().secrets.delete(SESSION_SECRET)));
+    const outcome = yield* Effect.result((yield* Secrets).delete(SESSION_SECRET));
     if (outcome._tag === "Failure") {
       const error = outcome.failure;
       logger.failure("otter-account", "Couldn't remove the ended session", error);
@@ -196,10 +197,13 @@ const persist = Effect.fnUntraced(function* (session: Session | null) {
 });
 
 function setSession(next: Session | null, expected: symbol, end?: "expired" | "sign-out") {
-  const identity = sessions();
+  const identity = sessions.current();
   return writeSession(
     Effect.gen(function* () {
-      if (identity !== sessions() || expected !== (next ? identity.attempt : identity.login)) {
+      if (
+        identity !== (yield* sessions) ||
+        expected !== (next ? identity.attempt : identity.login)
+      ) {
         if (next) return yield* Effect.fail(new AccountChanged());
         return;
       }
@@ -235,7 +239,7 @@ function setSession(next: Session | null, expected: symbol, end?: "expired" | "s
 }
 
 export function forgetSession() {
-  const identity = sessions();
+  const identity = sessions.current();
   identity.attempt = Symbol();
   identity.login = Symbol();
   identity.current = null;
@@ -250,16 +254,16 @@ const savedSession = Effect.fnUntraced(function* (): Effect.fn.Return<Session | 
     yield* persist(null);
     return null;
   }
-  const saved = yield* attempt(() => platform().secrets.get(SESSION_SECRET));
+  const saved = yield* (yield* Secrets).get(SESSION_SECRET);
   if (!saved) return null;
-  if (platform().kind !== "mobile" || saved.startsWith("{"))
+  if ((yield* Device).kind !== "mobile" || saved.startsWith("{"))
     return yield* readSessionData(yield* evaluate(() => JSON.parse(saved)));
   // Swift Otter Agents stored only the bearer token. Look up its account before rewriting it.
   const outcome = yield* Effect.result(
     Effect.gen(function* () {
       const me = yield* readMe(saved);
       const next = { token: saved, ...fromMe(me) };
-      yield* attempt(() => platform().secrets.set(SESSION_SECRET, JSON.stringify(next)));
+      yield* (yield* Secrets).set(SESSION_SECRET, JSON.stringify(next));
       return next;
     }),
   );
@@ -273,7 +277,7 @@ const savedSession = Effect.fnUntraced(function* (): Effect.fn.Return<Session | 
 export const loadOtterAccount = Effect.fnUntraced(function* (
   prepare?: PrepareAccount,
 ): Effect.fn.Return<void, Error> {
-  const identity = sessions();
+  const identity = yield* sessions;
   beginSignIn();
   identity.prepare = prepare;
   const saved = yield* savedSession().pipe(Effect.catch(() => Effect.succeed(null)));
@@ -281,33 +285,33 @@ export const loadOtterAccount = Effect.fnUntraced(function* (
   if (prepare) yield* prepare(next?.user.id ?? null);
   identity.login = Symbol();
   identity.current = next;
-  if (platform().kind === "mobile") yield* Effect.forkDetach(retryPhoneSignOuts());
+  if ((yield* Device).kind === "mobile") yield* forkForBackend(retryPhoneSignOuts());
 });
 
 export function getOtterUser(): RelayUser | null {
-  return sessions().current?.user ?? null;
+  return sessions.current().current?.user ?? null;
 }
 
 export function getSessionToken(): string | null {
-  return sessions().current?.token ?? null;
+  return sessions.current().current?.token ?? null;
 }
 
-export const relayRequest = Effect.fnUntraced(function* <T = null>(
-  method: string,
+export const relayRequest = Effect.fnUntraced(function* (
+  method: HttpMethod.HttpMethod,
   route: string,
   body?: unknown,
   signal?: AbortSignal,
-): Effect.fn.Return<T, OperationFailed | ProviderFailure | AccountChanged> {
-  const { current, login } = sessions();
+) {
+  const { current, login } = yield* sessions;
   if (!current)
     return yield* Effect.fail(
       new ProviderSignedOut({ status: 401, message: OTTER_SIGNED_OUT_MESSAGE }),
     );
   const active = captureBackend();
-  const value = yield* request<T>(method, route, { body, token: current.token, signal }).pipe(
+  const value = yield* request(method, route, { body, token: current.token, signal }).pipe(
     Effect.catchTag("ProviderSignedOut", (err) =>
       Effect.gen(function* () {
-        if (!signal?.aborted && active() && sessions().current?.user === current.user) {
+        if (!signal?.aborted && active() && (yield* sessions).current?.user === current.user) {
           logger.warn("otter-account", "The relay ended this session; signing out");
           yield* setSession(null, login, "expired").pipe(
             Effect.mapError((error) => new OperationFailed({ message: error.message })),
@@ -317,17 +321,18 @@ export const relayRequest = Effect.fnUntraced(function* <T = null>(
       }),
     ),
   );
-  if (!active() || sessions().current?.user !== current.user)
+  if (!active() || (yield* sessions).current?.user !== current.user)
     return yield* Effect.fail(new AccountChanged());
   return value;
 });
 
-function createClient(token: string | null) {
-  const { relayUrl, deviceName, appVersion } = platform();
+function createClient(token: string | null, fetch: typeof globalThis.fetch) {
+  const { relayUrl, deviceName, appVersion } = deviceInfo();
   return createAuthClient({
     baseURL: relayUrl,
     basePath: "/v1/auth",
     fetchOptions: {
+      customFetchImpl: fetch,
       credentials: usesCookie() ? "include" : "omit",
       auth: { type: "Bearer", token: () => token ?? undefined },
       ...(deviceName
@@ -341,35 +346,43 @@ function createClient(token: string | null) {
   });
 }
 
-const clients = backendCache(() => new WeakMap<RelayUser, ReturnType<typeof createClient>>());
-function auth() {
-  const session = sessions().current;
-  if (!session) return createClient(null);
-  const cached = clients().get(session.user);
+const clients = backendState(() => new WeakMap<RelayUser, ReturnType<typeof createClient>>());
+const auth = Effect.gen(function* () {
+  const session = (yield* sessions).current;
+  if (!session) return createClient(null, yield* sdkFetch);
+  const cached = (yield* clients).get(session.user);
   if (cached) return cached;
-  const client = createClient(session.token);
-  clients().set(session.user, client);
+  const client = createClient(session.token, yield* sdkFetch);
+  (yield* clients).set(session.user, client);
   return client;
-}
+});
 
 const unwrap = Effect.fnUntraced(function* <T>(
-  call: () => Promise<
+  call: (
+    client: ReturnType<typeof createClient>,
+  ) => Promise<
     { data: T; error: null } | { data: null; error: { status: number; message?: string } }
   >,
   started?: symbol,
 ): Effect.fn.Return<T, Error> {
   const active = captureBackend();
-  const { current, login } = sessions();
+  const { current, login } = yield* sessions;
   const previous = current?.user;
-  const { data, error } = yield* attempt(call).pipe(
+  const client = yield* auth;
+  const { data, error } = yield* attempt(() => call(client)).pipe(
     Effect.mapError((error) => connectionFailure(error)),
   );
-  if (started && started !== sessions().attempt)
+  if (started && started !== (yield* sessions).attempt)
     return yield* Effect.fail(new SignInCancelledError());
-  if (!active() || previous !== sessions().current?.user)
+  if (!active() || previous !== (yield* sessions).current?.user)
     return yield* Effect.fail(new AccountChanged());
   if (error) {
-    if (!started && error.status === 401 && previous && previous === sessions().current?.user)
+    if (
+      !started &&
+      error.status === 401 &&
+      previous &&
+      previous === (yield* sessions).current?.user
+    )
       yield* setSession(null, login, "expired");
     return yield* Effect.fail(
       providerRefusal(error.status, error.message || `The relay answered ${error.status}.`, null),
@@ -379,23 +392,23 @@ const unwrap = Effect.fnUntraced(function* <T>(
 }, Effect.mapError(requestFailure));
 
 function signedIn(): void {
-  if (!sessions().current)
+  if (!sessions.current().current)
     throw new ProviderSignedOut({ status: 401, message: OTTER_SIGNED_OUT_MESSAGE });
 }
 
 export function cancelSignIn() {
   beginSignIn();
-  platform().google.cancelSignIn();
+  currentService(GoogleSignIn).cancelSignIn();
 }
 
-export const signIn = Effect.fnUntraced(function* (authorize: () => Promise<string>) {
+export const signIn = Effect.fnUntraced(function* (authorize: () => Effect.Effect<string, Error>) {
   const started = beginSignIn();
-  const idToken = yield* attempt(() => authorize());
-  if (started !== sessions().attempt) return yield* Effect.fail(new SignInCancelledError());
+  const idToken = yield* authorize();
+  if (started !== (yield* sessions).attempt) return yield* Effect.fail(new SignInCancelledError());
   let token: string | null = null;
   const data = yield* unwrap(
-    () =>
-      auth().signIn.social(
+    (client) =>
+      client.signIn.social(
         { provider: "google", idToken: { token: idToken } },
         { onSuccess: (ctx) => void (token = ctx.response.headers.get("set-auth-token")) },
       ),
@@ -429,13 +442,13 @@ export const signInWithSession = Effect.fnUntraced(function* (
 
 export const clearOtterSession = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
   beginSignIn();
-  yield* setSession(null, sessions().login);
+  yield* setSession(null, (yield* sessions).login);
 });
 
 export const signInRedirect = Effect.fnUntraced(function* (callbackURL: string) {
   const started = beginSignIn();
   const data = yield* unwrap(
-    () => auth().signIn.social({ provider: "google", callbackURL, disableRedirect: true }),
+    (client) => client.signIn.social({ provider: "google", callbackURL, disableRedirect: true }),
     started,
   );
   if (!data || !("url" in data) || !data.url)
@@ -445,12 +458,12 @@ export const signInRedirect = Effect.fnUntraced(function* (callbackURL: string) 
 
 export const signOut = Effect.fnUntraced(function* () {
   beginSignIn();
-  const { current, login } = sessions();
+  const { current, login } = yield* sessions;
   if (!current) return yield* setSession(null, login, "sign-out");
   const remote =
-    platform().kind === "mobile" && current.token
+    (yield* Device).kind === "mobile" && current.token
       ? endPhoneSession(current.token)
-      : attempt(() => auth().signOut());
+      : Effect.flatMap(auth, (client) => attempt(() => client.signOut()));
   yield* commit(
     remote.pipe(
       Effect.catch((error) =>
@@ -485,7 +498,7 @@ function deviceName(userAgent: string | null | undefined): string {
 export const listDevices = Effect.fnUntraced(function* (): Effect.fn.Return<OtterDevice[], Error> {
   yield* evaluate(() => signedIn());
   const [sessions, current] = yield* Effect.all(
-    [unwrap(() => auth().listSessions()), unwrap(() => auth().getSession())],
+    [unwrap((client) => client.listSessions()), unwrap((client) => client.getSession())],
     { concurrency: 2 },
   );
   return (sessions ?? [])
@@ -502,15 +515,15 @@ export const signOutDevice = Effect.fnUntraced(function* (
   token: string,
 ): Effect.fn.Return<void, Error> {
   yield* evaluate(() => signedIn());
-  yield* unwrap(() => auth().revokeSession({ token }));
+  yield* unwrap((client) => client.revokeSession({ token }));
 });
 
 export const deleteOtterAccount = Effect.fnUntraced(function* (): Effect.fn.Return<void, Error> {
   yield* evaluate(() => signedIn());
   beginSignIn();
-  const started = sessions().login;
+  const started = (yield* sessions).login;
   yield* commit(
-    unwrap(() => auth().deleteUser({})).pipe(
+    unwrap((client) => client.deleteUser({})).pipe(
       Effect.andThen(() => setSession(null, started, "sign-out")),
     ),
   );

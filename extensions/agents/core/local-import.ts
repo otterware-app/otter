@@ -1,16 +1,15 @@
 import { recordKey } from "@otter/contracts/formats";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/runtime/effects";
 import * as S from "effect/Schema";
 import { storedChat, storedTurn } from "./chats.ts";
 import type { AgentMutation } from "@otter/contracts/agent-sync";
 
 import { utf8Decode } from "@otter/shared/bytes";
-import { captureBackend } from "@otter/runtime/cache";
+import { captureBackend } from "@otter/runtime/scope";
 import { registeredAgents } from "@otter/runtime/extensions";
 import { logger } from "@otter/runtime/logger";
-import { platform } from "@otter/runtime/platform";
+import { Files, Secrets } from "@otter/runtime/services";
 import {
   accountDb,
   canImportLocalAgents,
@@ -65,6 +64,7 @@ const agentMutations = Effect.fnUntraced(function* (
   current: () => boolean,
 ): Effect.fn.Return<AgentMutation[], Error> {
   const device = yield* deviceId;
+  const secrets = yield* Secrets;
   const mutations: AgentMutation[] = [];
 
   for (const [addedAt, agent] of stored.agents.entries()) {
@@ -86,9 +86,9 @@ const agentMutations = Effect.fnUntraced(function* (
       mutations.push({ op: "agent.device", id: agent.id, device, settings: mine });
     for (const name of type?.secrets ?? []) {
       if (type?.deviceSecrets?.includes(name)) continue;
-      const value = yield* attempt(() => platform().secrets.get(`agent:${agent.id}:${name}`)).pipe(
-        Effect.catch(() => Effect.succeed(null)),
-      );
+      const value = yield* secrets
+        .get(`agent:${agent.id}:${name}`)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
       if (!current()) return [];
       if (value) mutations.push({ op: "secret.set", agent: agent.id, name, value });
     }
@@ -126,7 +126,8 @@ export const importLocalAgentData = Effect.fnUntraced(function* (): Effect.fn.Re
   const current = () => active() && owner === getOtterUser();
   if (!current() || !((yield* ownsAccountData) && (yield* canImportLocalAgents))) return;
   const sql = yield* accountDb;
-  const file = yield* attempt(() => platform().files.read(AGENTS_FILE));
+  const files = yield* Files;
+  const file = yield* files.read(AGENTS_FILE);
   if (!current()) return;
   if (!file && !(yield* hasTable("chats"))) return yield* finishLocalAgentImport;
   const stored = file && (yield* readSettings(utf8Decode(file)));
@@ -152,6 +153,6 @@ export const importLocalAgentData = Effect.fnUntraced(function* (): Effect.fn.Re
       yield* sql`DROP TABLE IF EXISTS chat_state`;
     }),
   );
-  yield* attempt(() => platform().files.remove(AGENTS_FILE));
+  yield* files.remove(AGENTS_FILE);
   if (current()) yield* finishLocalAgentImport;
 }, undisturbed);

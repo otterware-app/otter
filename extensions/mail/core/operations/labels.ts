@@ -30,7 +30,7 @@ export const labels = {
     Effect.gen(function* () {
       const accountId = yield* requiredMailbox(p?.accountId);
       const owner = mailActivity(accountId);
-      mailSync.syncAccount(accountId);
+      yield* mailSync.syncAccount(accountId);
       const alias = asString(p?.alias);
       if (alias) {
         const scope = yield* aliasScope(accountId, alias);

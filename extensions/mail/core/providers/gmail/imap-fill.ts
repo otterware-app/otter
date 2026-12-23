@@ -1,8 +1,8 @@
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
+import { evaluate } from "@otter/runtime/effects";
 
-import { platform } from "@otter/runtime/platform";
+import { Google } from "@otter/runtime/services";
 import {
   connectImap,
   decodeMailboxName,
@@ -41,7 +41,7 @@ export const fillOverImap = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, Error> {
   const account = yield* getAccount(accountId);
   yield* evaluate(ctx.assertActive);
-  const accessToken = yield* attempt(() => platform().google.getAccessToken(accountId));
+  const accessToken = yield* (yield* Google).getAccessToken(accountId);
   yield* evaluate(ctx.assertActive);
   const connect = connectImap({
     host: "imap.gmail.com",

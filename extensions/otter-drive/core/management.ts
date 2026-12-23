@@ -4,7 +4,7 @@ import { driveStorageResponseSchema, storageBackendResponseSchema } from "@otter
 import type { StorageChange } from "../shared/operations.ts";
 import * as answers from "./answers.ts";
 import { signedIn, API } from "./account.ts";
-import { ask, request } from "./transport.ts";
+import { ask, request, type Write } from "./transport.ts";
 import { forget } from "./cache.ts";
 import { ref } from "./documents.ts";
 
@@ -13,8 +13,8 @@ import { ref } from "./documents.ts";
 // rather than reach its documents, so a drive that's off here is managed too.
 const readStorage = S.decodeUnknownEffect(driveStorageResponseSchema);
 const readBackend = S.decodeUnknownEffect(storageBackendResponseSchema);
-const post = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
-const patch = (body: unknown): RequestInit => ({ method: "PATCH", body: JSON.stringify(body) });
+const post = (body: unknown): Write => ({ method: "POST", json: body });
+const patch = (body: unknown): Write => ({ method: "PATCH", json: body });
 
 const named = (name: string) => {
   const clean = name.trim().slice(0, 80);
@@ -67,8 +67,7 @@ export const storage = Effect.fnUntraced(function* (id: string) {
 export const changeStorage = Effect.fnUntraced(function* (id: string, change: StorageChange) {
   const auth = yield* signedIn;
   const base = `${API}/folders/${ref(id)}/storage`;
-  const send = (path: string, init: RequestInit) =>
-    Effect.as(request(path, { init, auth }), undefined);
+  const send = (path: string, init: Write) => Effect.as(request(path, { init, auth }), undefined);
   switch (change.action) {
     case "connect":
       return (yield* ask(readBackend, base, { init: post(change.input), auth })).data;

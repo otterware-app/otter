@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Option from "effect/Option";
 import { recordKey } from "@otter/contracts/formats";
 import * as S from "effect/Schema";
@@ -11,13 +12,13 @@ import * as Semaphore from "effect/Semaphore";
 
 import { createEntrySchema, type CreateEntry } from "@otter/contracts/accounting";
 import {
-  attempt,
-  backendCache,
+  Files,
+  backendState,
   getOtterUser,
   localState,
-  platform,
   readJson,
   commit,
+  commitLater,
   sha256Hex,
 } from "@otter/core/extension-kit";
 
@@ -31,47 +32,48 @@ const SHAPE = 3;
 const listPath = (user: string, key: string) =>
   sha256Hex(`${SHAPE}\n${user}\n${key}`).pipe(Effect.map((hash) => `${LISTS}/${hash}.json`));
 
-const cache = backendCache(() => ({ files: platform().files, lock: Semaphore.makeUnsafe(1) }));
+const cache = backendState(() => Semaphore.makeUnsafe(1));
 
 export const savedList = Effect.fnUntraced(function* (user: string, key: string) {
-  const owner = cache();
+  const owner = yield* cache;
   const path = yield* listPath(user, key);
-  if (owner !== cache() || getOtterUser()?.id !== user) return null;
+  if (owner !== (yield* cache) || getOtterUser()?.id !== user) return null;
   return yield* readJson<unknown>(path);
 });
 
 // Finish accepted writes before clearing the old account's lists.
-function updateLists(item?: { user: string; key: string; data: unknown }) {
-  const host = cache();
-  return commit(
-    Semaphore.withPermit(
-      host.lock,
-      Effect.gen(function* () {
-        if (host !== cache()) return;
-        if (item) {
-          const { user } = item;
-          const path = yield* listPath(user, item.key);
-          if (host !== cache() || getOtterUser()?.id !== user) return;
-          yield* attempt(() =>
-            host.files.write(path, JSON.stringify({ at: Date.now(), data: item.data })),
-          );
-        }
-        const files = yield* attempt(() => host.files.list(LISTS));
-        const keep = item ? MAX_LISTS : 0;
-        if (files.length <= keep) return;
-        if (keep) files.sort((a, b) => a.modifiedAt - b.modifiedAt);
-        for (const file of files.slice(0, files.length - keep))
-          yield* attempt(() => host.files.remove(`${LISTS}/${file.name}`)).pipe(Effect.ignore);
-      }),
-    ),
-  ).pipe(Effect.ignore);
-}
+const updateLists = Effect.fnUntraced(function* (item?: {
+  user: string;
+  key: string;
+  data: unknown;
+}) {
+  const host = yield* cache;
+  const write = Semaphore.withPermit(
+    host,
+    Effect.gen(function* () {
+      if (host !== (yield* cache)) return;
+      const storage = yield* Files;
+      if (item) {
+        const { user } = item;
+        const path = yield* listPath(user, item.key);
+        if (host !== (yield* cache) || getOtterUser()?.id !== user) return;
+        const at = yield* Clock.currentTimeMillis;
+        yield* storage.write(path, JSON.stringify({ at, data: item.data }));
+      }
+      const files = yield* storage.list(LISTS);
+      const keep = item ? MAX_LISTS : 0;
+      if (files.length <= keep) return;
+      if (keep) files.sort((a, b) => a.modifiedAt - b.modifiedAt);
+      for (const file of files.slice(0, files.length - keep))
+        yield* Effect.ignore(storage.remove(`${LISTS}/${file.name}`));
+    }),
+  );
+  if (item) return yield* commitLater(Effect.ignore(write));
+  yield* Effect.ignore(commit(write));
+});
 
 export function saveList(user: string, key: string, data: unknown) {
-  return updateLists({ user, key, data }).pipe(
-    Effect.forkDetach({ startImmediately: true }),
-    Effect.asVoid,
-  );
+  return updateLists({ user, key, data });
 }
 
 export const forgetLists = () => updateLists();

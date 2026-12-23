@@ -6,6 +6,7 @@ import * as Deferred from "effect/Deferred";
 import { read, type Request } from "./gateway.ts";
 
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import type * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
 import {
@@ -241,7 +242,7 @@ export function createTalks(activity: AgentActivity) {
       gateway: g,
       sessionKey,
       emit,
-      heardAt: Date.now(),
+      heardAt: yield* Clock.currentTimeMillis,
       turnId: null,
       marks: new Set(),
       held: new Map(),
@@ -250,9 +251,9 @@ export function createTalks(activity: AgentActivity) {
     });
     watchdog ??= activity.run(
       Effect.forever(
-        Effect.sync(() => {
+        Effect.map(Clock.currentTimeMillis, (now) => {
           for (const [id, talk] of talks)
-            if (Date.now() - talk.heardAt > SILENT_MS) {
+            if (now - talk.heardAt > SILENT_MS) {
               logger.info("agent", "openclaw talk went quiet", { talkId: id });
               activity.run(endTalk(id));
             }
@@ -301,12 +302,12 @@ export function createTalks(activity: AgentActivity) {
   ): Effect.fn.Return<void> {
     const talk = talks.get(talkId);
     if (!talk) return;
-    talk.heardAt = Date.now();
+    talk.heardAt = yield* Clock.currentTimeMillis;
     yield* relay(
       talkId,
       talk,
       "talk.session.appendAudio",
-      { audioBase64: audio, timestamp: Date.now() },
+      { audioBase64: audio, timestamp: talk.heardAt },
       { timeoutMs: AUDIO_ACK_MS },
     );
   });

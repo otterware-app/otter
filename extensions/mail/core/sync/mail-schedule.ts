@@ -1,9 +1,10 @@
+import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import { undisturbed } from "@otter/runtime/sql-client";
 import { recordKey } from "@otter/contracts/formats";
 import * as FiberSet from "effect/FiberSet";
 import { periodic, subscribe, supervised } from "@otter/runtime/background";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import * as S from "effect/Schema";
@@ -13,7 +14,7 @@ import { landLabelChange, type MailSchedule } from "@otter/contracts";
 import { imapMailboxKey, type ImapSettings } from "@otter/contracts/mail";
 import { broadcast } from "@otter/runtime/events";
 import { UserError } from "@otter/runtime/logger";
-import { platform } from "@otter/runtime/platform";
+import { Device } from "@otter/runtime/services";
 
 import { getDb, atomic } from "../storage/database.ts";
 import { capabilitiesOf, providerFor } from "../providers/index.ts";
@@ -56,16 +57,16 @@ const changed = Effect.fnUntraced(function* () {
   yield* updateDockBadge();
 });
 
-export function futureTime(value: unknown): number {
+export const futureTime = Effect.fnUntraced(function* (value: unknown) {
   if (
     typeof value !== "number" ||
     !Number.isFinite(new Date(value).getTime()) ||
-    value <= Date.now()
+    value <= (yield* Clock.currentTimeMillis)
   ) {
-    throw new Error("Choose a date and time in the future.");
+    return yield* Effect.fail(new UserError("Choose a date and time in the future."));
   }
   return value;
-}
+});
 
 const snoozed = S.mutable(S.Array(S.String));
 const readSnoozed = S.decodeUnknownEffect(
@@ -191,8 +192,8 @@ export const scheduleSend = Effect.fnUntraced(function* (
   draftId?: string,
   ...submission: [context?: SubmissionContext]
 ) {
+  yield* futureTime(dueAt);
   const { owner, provider } = yield* evaluate(() => {
-    futureTime(dueAt);
     assertMailboxActive(accountId);
     return { owner: mailboxSession(accountId), provider: providerFor(accountId) };
   }).pipe(Effect.mapError(mailFailure));
@@ -223,7 +224,7 @@ export const holdForReview = Effect.fnUntraced(function* (
 ) {
   const sql = yield* getDb;
   yield* sql`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload,error,serverId)
-      VALUES (${crypto.randomUUID()}, ${accountId}, 'send', ${Date.now()}, 'failed', ${mail.subject}, ${mail.threadId ?? null}, ${JSON.stringify({ ...mail, draftId })}, ${new SendUncertain().message}, ${serverId ?? null})`;
+      VALUES (${crypto.randomUUID()}, ${accountId}, 'send', ${yield* Clock.currentTimeMillis}, 'failed', ${mail.subject}, ${mail.threadId ?? null}, ${JSON.stringify({ ...mail, draftId })}, ${new SendUncertain().message}, ${serverId ?? null})`;
   yield* changed();
 }, undisturbed);
 
@@ -239,8 +240,8 @@ export const snoozeThread = Effect.fn("Mail.snoozeThread")(function* (
   threadId: string,
   dueAt: number,
 ) {
+  yield* futureTime(dueAt);
   const owner = yield* evaluate(() => {
-    futureTime(dueAt);
     assertMailboxActive(accountId);
     return mailboxSession(accountId);
   });
@@ -477,7 +478,7 @@ export const removeAccountSchedules = Effect.fnUntraced(function* (
   if (notify) yield* changed();
 }, undisturbed);
 
-const lock = backendCache(() => Semaphore.makeUnsafe(1));
+const lock = backendState(() => Semaphore.makeUnsafe(1));
 
 const runSchedule = Effect.fn("Mail.runSchedule")(function* (
   entry: MailSchedule,
@@ -524,8 +525,9 @@ const tick = Effect.gen(function* () {
   if (!mailAvailable()) return;
   const due = yield* undisturbed(
     Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
       return (yield* listSchedules())
-        .filter((item) => item.state === "pending" && item.dueAt <= Date.now())
+        .filter((item) => item.state === "pending" && item.dueAt <= now)
         .map((item) => ({ item, owner: mailboxSession(item.accountId) }));
     }),
   );
@@ -582,7 +584,7 @@ const tick = Effect.gen(function* () {
 });
 
 export const processDue = Effect.suspend(() =>
-  tick.pipe(lock().withPermitsIfAvailable(1), Effect.asVoid),
+  tick.pipe(lock.current().withPermitsIfAvailable(1), Effect.asVoid),
 );
 
 export const recoverSchedules = Effect.fnUntraced(function* () {
@@ -591,9 +593,10 @@ export const recoverSchedules = Effect.fnUntraced(function* () {
 }, undisturbed);
 
 export const startMailSchedule = Effect.gen(function* () {
+  const device = yield* Device;
   const resume = yield* FiberSet.makeRuntime();
   yield* subscribe(() =>
-    platform().onResume(() => {
+    device.onResume(() => {
       resume(supervised("Mail.resume", processDue));
     }),
   );

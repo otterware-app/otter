@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 /**
  * The made-up services `pnpm dev:fake` and `pnpm dev:desktop:fake` open on: a pretend Gmail (with
  * its Calendar), Outlook and Todoist that answer the app's own requests from seeded mailboxes
@@ -11,21 +12,21 @@
 import type { Platform } from "@otter/runtime/platform";
 import { SESSION_SECRET } from "@otter/runtime/identity/otter-account";
 import { installFakeDrive } from "./drive.ts";
-import { demoGoogleAuth, installFakeGmail } from "./gmail.ts";
-import { demoMicrosoftAuth, installFakeOutlook } from "./outlook.ts";
+import { installFakeGmail } from "./gmail.ts";
+import { installFakeOutlook } from "./outlook.ts";
 import {
   DEMO_ID_TOKEN,
   DEMO_USER,
   FAKE_RELAY_URL,
   installFakeRelay,
-  startSignedIn,
+  FakeRelaySocket,
 } from "./relay.ts";
 
 export { FAKE_RELAY_URL };
 export { withFakeAgents } from "./agent.ts";
 /** For tests that drive one service alone. */
-export { demoMicrosoftAuth, installFakeDrive, installFakeOutlook };
-export { largeGmailAccountId, stageLargeGmailChanges } from "./gmail.ts";
+export { installFakeDrive, installFakeOutlook };
+export { largeGmailAccountId } from "./gmail.ts";
 
 /**
  * Wraps `fetch` with the fakes and returns `platform` signed in to them. `gmailMessages` adds that
@@ -34,14 +35,17 @@ export { largeGmailAccountId, stageLargeGmailChanges } from "./gmail.ts";
 export async function withFakeServices(
   platform: Platform,
   { gmailMessages = 0 }: { gmailMessages?: number } = {},
-): Promise<Platform> {
-  await installFakeGmail(platform.files, { messages: gmailMessages });
-  await installFakeOutlook(platform.files);
-  await installFakeDrive(platform.files);
-  await installFakeRelay(platform.files);
+) {
+  const gmail = await installFakeGmail(
+    platform.files,
+    { messages: gmailMessages },
+    platform.request,
+  );
+  const outlook = await installFakeOutlook(platform.files, gmail.request);
+  const drive = await installFakeDrive(platform.files, outlook.request);
+  const request = await installFakeRelay(platform, drive);
   // A browser's session is its cookie: the made-up relay answers who it is, and stays signed out.
   if (platform.relaySession !== "cookie") {
-    startSignedIn();
     if (!(await platform.secrets.get(SESSION_SECRET)))
       await platform.secrets.set(
         SESSION_SECRET,
@@ -50,8 +54,11 @@ export async function withFakeServices(
   }
   return {
     ...platform,
-    google: { ...demoGoogleAuth(), signInForIdToken: async () => DEMO_ID_TOKEN },
-    microsoft: demoMicrosoftAuth(),
+    request,
+    google: { ...gmail.google, signInForIdToken: () => Effect.succeed(DEMO_ID_TOKEN) },
+    microsoft: outlook.microsoft,
+    stageLargeGmailChanges: gmail.stageLargeGmailChanges,
+    openRelaySocket: () => new FakeRelaySocket(),
     relayUrl: FAKE_RELAY_URL,
     connect: () => Promise.reject(new Error("The made-up mailbox can't connect to mail servers.")),
   };

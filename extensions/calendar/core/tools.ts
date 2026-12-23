@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import type { CalendarEvent, EventInput, RsvpResponse } from "@otter/contracts/calendar";
@@ -171,7 +172,7 @@ export const calendarTools: AgentTool[] = [
             );
         const fromArg = optStr(args, "from");
         const toArg = optStr(args, "to");
-        const from = fromArg ? instant(fromArg, "from") : new Date();
+        const from = fromArg ? instant(fromArg, "from") : new Date(yield* Clock.currentTimeMillis);
         const to = toArg ? instant(toArg, "to") : new Date(from.getTime() + 7 * 86_400_000);
         const limit = optInt(args, "limit", 250) ?? 50;
         const query = optStr(args, "query");

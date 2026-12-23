@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import { evaluate } from "@otter/runtime/effects";
@@ -39,8 +40,11 @@ export const renewWatch = Effect.fnUntraced(function* (
 ): Effect.fn.Return<boolean, Error> {
   const owner = mailActivity(accountId);
   const watch = yield* readWatch(accountId);
-  if (watch?.topic === topic && Date.now() - watch.renewedAt < RENEW_AFTER_MS) {
-    return watch.expiration > Date.now();
+  if (
+    watch?.topic === topic &&
+    (yield* Clock.currentTimeMillis) - watch.renewedAt < RENEW_AFTER_MS
+  ) {
+    return watch.expiration > (yield* Clock.currentTimeMillis);
   }
   const result = yield* Effect.result(
     Effect.gen(function* () {
@@ -54,7 +58,12 @@ export const renewWatch = Effect.fnUntraced(function* (
           const expiration = Number(response.expiration ?? 0);
           yield* mailStore.setKv(
             watchKey(accountId),
-            JSON.stringify({ ...watch, topic, renewedAt: Date.now(), expiration } satisfies Watch),
+            JSON.stringify({
+              ...watch,
+              topic,
+              renewedAt: yield* Clock.currentTimeMillis,
+              expiration,
+            } satisfies Watch),
           );
           logger.info("gmail-watch", "Watching", {
             accountId,

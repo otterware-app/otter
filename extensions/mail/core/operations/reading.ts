@@ -45,7 +45,7 @@ const keepCached = Effect.fn("Mail.keepCachedThread")(function* (
   failure: Error,
 ) {
   if (!thread.cached.length) return yield* Effect.fail(failure);
-  syncNow(thread.accountId);
+  yield* syncNow(thread.accountId);
   return thread.cached;
 });
 
@@ -69,7 +69,7 @@ const fetchThread = Effect.fn("Mail.fetchThread")(function* (
       ),
     );
     yield* updateDockBadge();
-    syncNow(accountId);
+    yield* syncNow(accountId);
   }
   return yield* readFor(session, cachedThread(accountId, threadId, alias));
 });
@@ -97,7 +97,7 @@ const fetchMessageOfThread = Effect.fn("Mail.fetchMessageOfThread")(function* (
     ),
   );
   yield* updateDockBadge();
-  syncNow(accountId);
+  yield* syncNow(accountId);
   const itsOwnThread = yield* readFor(
     session,
     cachedThread(accountId, detail.threadId || detail.id, alias),
@@ -199,7 +199,7 @@ export const reading = {
         cached.length === 0 ||
         (messageId !== undefined && !cached.some((message) => message.id === messageId));
       if (!incomplete && !(fullThread && provider.getThread)) {
-        if (fullThread) syncNow(accountId);
+        if (fullThread) yield* syncNow(accountId);
         return cached;
       }
 
@@ -214,7 +214,7 @@ export const reading = {
       };
       if (provider.getThread) return yield* fetchThread(thread, provider.getThread.bind(provider));
       if (messageId) return yield* fetchMessageOfThread(thread, messageId);
-      syncNow(accountId);
+      yield* syncNow(accountId);
       return cached;
     }),
 } satisfies Partial<Operations<MailOperations>>;

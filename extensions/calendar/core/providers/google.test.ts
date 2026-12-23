@@ -1,7 +1,9 @@
+import { setTestHttpClient, testHttpClient } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
 import { createEvent, listCalendars, listEvents, respondToEvent, updateEvent } from "./google.ts";
 
 const ME = "me@example.com";
@@ -13,22 +15,24 @@ let replies: { status?: number; body: unknown }[];
 beforeEach(() => {
   calls = [];
   replies = [];
-  setPlatform({
-    google: { getAccessToken: async () => "token" },
+  setTestHost({
+    google: { getAccessToken: () => Effect.succeed("token") },
   } as unknown as Platform);
-  vi.stubGlobal("fetch", async (url: string, init: { method?: string; body?: string } = {}) => {
-    calls.push({
-      method: init.method ?? "GET",
-      url: new URL(url),
-      body: init.body ? JSON.parse(init.body) : null,
-    });
-    const reply = replies.shift() ?? { body: {} };
-    return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
-  });
+  setTestHttpClient(
+    testHttpClient(async (url, init = {}) => {
+      calls.push({
+        method: init.method ?? "GET",
+        url: new URL(String(url)),
+        body: init.body ? JSON.parse(String(init.body)) : null,
+      });
+      const reply = replies.shift() ?? { body: {} };
+      return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
+    }),
+  );
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
+  setTestHttpClient();
 });
 
 const event = {
@@ -47,12 +51,13 @@ const event = {
 describe("Google Calendar events", () => {
   it("refreshes an expired token once and retries", async () => {
     const tokens: { forceRefresh?: boolean }[] = [];
-    setPlatform({
+    setTestHost({
       google: {
-        getAccessToken: async (_: string, opts: { forceRefresh?: boolean } = {}) => {
-          tokens.push(opts);
-          return "token";
-        },
+        getAccessToken: (_: string, opts: { forceRefresh?: boolean } = {}) =>
+          Effect.sync(() => {
+            tokens.push(opts);
+            return "token";
+          }),
       },
     } as unknown as Platform);
     replies.push({ status: 401, body: {} }, { body: { items: [event] } });
@@ -309,7 +314,7 @@ describe("Google Calendar events", () => {
 
 it("keeps a lost write confirmation separate from an offline read", async () => {
   const fetch = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
-  vi.stubGlobal("fetch", fetch);
+  setTestHttpClient(testHttpClient(fetch));
   await expect(Effect.runPromise(listCalendars(ME))).rejects.toMatchObject({
     _tag: "ProviderOffline",
     message: "fetch failed",

@@ -57,7 +57,7 @@ const refreshPush = Effect.fn("Mail.watch")(function* (pushTopic: string) {
       }),
     { concurrency: 4 },
   );
-  if (owner.current() && realtime().state === "live")
+  if (owner.current() && (yield* realtime).state === "live")
     setPushedAccounts(pushed.flatMap((session) => (session?.current() ? [session.accountId] : [])));
 });
 
@@ -80,13 +80,13 @@ export const mailResource: AccountResource = {
       if (!owner.current()) return;
       const account = accounts.find((a) => a.email.toLowerCase() === email.toLowerCase());
       if (account && resourceEnabled(account, "mail"))
-        syncAccount(account.id, { force: true, trigger: "push" });
+        yield* syncAccount(account.id, { force: true, trigger: "push" });
     }),
   onRelayRefresh: refreshPush,
   onRelayOffline: () => setPushedAccounts([]),
   onSignIn: (account, check) =>
     Effect.gen(function* () {
-      syncAccount(account.id, { force: true });
+      yield* syncAccount(account.id, { force: true });
       if (account.sharedVia) return;
       if (account.provider === "outlook")
         yield* background("Mail.profiles", refreshMailProfiles(check));

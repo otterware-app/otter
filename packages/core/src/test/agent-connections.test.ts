@@ -1,6 +1,6 @@
+import { testClock, mockHttp } from "@otter/runtime/testing";
 import * as S from "effect/Schema";
 import { storedMutation } from "@otter/runtime/identity/outbox";
-import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
@@ -21,17 +21,17 @@ const readMutation = S.decodeUnknownSync(storedMutation);
 const user = (id: string) => ({ id, email: `${id}@example.test`, name: null, picture: null });
 const cleanups: (() => void | Promise<void>)[] = [];
 
+let time: Awaited<ReturnType<typeof testClock>>;
+
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  vi.useRealTimers();
 });
 
 async function fixture(count = 1) {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-  });
+  time = await testClock();
+  cleanups.push(time.close);
   const sockets: string[] = [];
   vi.stubGlobal(
     "WebSocket",
@@ -47,7 +47,7 @@ async function fixture(count = 1) {
   );
   const requests: { host: string; path: string; auth: string | null }[] = [];
   const intercept = vi.fn<(url: URL) => Promise<Response | void>>();
-  vi.stubGlobal("fetch", async (input: string | Request, init?: RequestInit) => {
+  mockHttp(async (input: string | Request, init?: RequestInit) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     const auth = request.headers.get("authorization");
@@ -102,10 +102,13 @@ async function fixture(count = 1) {
     },
   } as unknown as Platform;
   const create = vi.spyOn(hermesAgent, "create");
-  const core = await startCore(host, [hermes, openclaw, varys], { modules: [] });
+  const core = await startCore(host, [hermes, openclaw, varys], {
+    modules: [],
+    context: time.context,
+  });
   cleanups.push(core.shutdown);
   const seed = async (id: string, name = id) => {
-    await Effect.runPromise(
+    await time.run(
       mutate([
         {
           op: "agent.set",
@@ -118,7 +121,7 @@ async function fixture(count = 1) {
         { op: "secret.set", agent: id, name: "key", value: `key-${name}` },
       ]),
     );
-    await Effect.runPromise(agentOf(id));
+    await time.run(agentOf(id));
   };
   for (let n = 1; n <= count; n++) await seed(String(n));
   const queued = () =>
@@ -168,7 +171,7 @@ it.each(["reconnected", "removed", "restarted", "edited"])(
     if (change === "removed") await core.invoke("agent:remove", { provider: "5" });
     if (change === "restarted") await restart("5");
     if (change === "edited")
-      await Effect.runPromise(
+      await time.run(
         mutate([{ op: "agent.set", id: "5", kind: "hermes", settings: { model: "changed" } }]),
       );
     const made = create.mock.calls.length;
@@ -231,9 +234,9 @@ it.each(["a", "b"])(
     });
     const listing = list();
     await blocked.promise;
-    await Effect.runPromise(signInWithSession(account));
+    await time.run(signInWithSession(account));
     if (account === "b") await seed("5", "replacement");
-    await vi.advanceTimersByTimeAsync(1);
+    await time.adjust(1);
     requests.length = 0;
     release.resolve();
     expect(await listing).toEqual([]);
@@ -258,25 +261,25 @@ it.each(["restart", "other account", "same account", "edited", "newer key", "lat
       /agent changed/i,
     );
     await probing.promise;
-    await vi.advanceTimersByTimeAsync(0);
+    await time.adjust(0);
     if (change === "other account") {
-      await Effect.runPromise(signInWithSession("b"));
+      await time.run(signInWithSession("b"));
       await seed("1", "other");
-    } else if (change === "same account") await Effect.runPromise(signInWithSession("a"));
+    } else if (change === "same account") await time.run(signInWithSession("a"));
     else if (change === "edited")
-      await Effect.runPromise(
+      await time.run(
         mutate([{ op: "agent.set", id: "1", kind: "hermes", settings: { model: "changed" } }]),
       );
     else if (change === "newer key") await connect();
     else await restart("1");
-    await vi.advanceTimersByTimeAsync(0);
-    const previous = Effect.runSync(getAgentEntry("1"));
+    await time.adjust(0);
+    const previous = time.sync(getAgentEntry("1"));
     const key = secrets.get("agent:1:key");
     const outbox = queued();
     requests.length = 0;
     release.resolve();
     await stale;
-    expect(Effect.runSync(getAgentEntry("1"))).toEqual(previous);
+    expect(time.sync(getAgentEntry("1"))).toEqual(previous);
     expect(secrets.get("agent:1:key")).toBe(key);
     expect(queued()).toEqual(outbox);
     expect(requests).toEqual([]);
@@ -288,7 +291,7 @@ it("keeps the previous URL and masks a key that could not be persisted", async (
   const before = queued();
   vi.spyOn(host.secrets, "set").mockRejectedValueOnce(new Error("locked"));
   await expect(connect()).rejects.toThrow(/locked/);
-  expect(Effect.runSync(getAgentEntry("1"))?.settings).toMatchObject({
+  expect(time.sync(getAgentEntry("1"))?.settings).toMatchObject({
     baseUrl: "https://1.test/v1",
   });
   expect(queued()).toEqual(before);
@@ -300,10 +303,10 @@ it("keeps the previous URL and masks a key that could not be persisted", async (
 
 it("does not give a new Hermes key to a caller holding the old endpoint", async () => {
   const { connect, requests } = await fixture();
-  const before = await Effect.runPromise(agentOf("1"));
+  const before = await time.run(agentOf("1"));
   await connect();
   requests.length = 0;
-  await Effect.runPromise(before.provider.schedules!.list(before.settings));
+  await time.run(before.provider.schedules!.list(before.settings));
   expect(requests.filter(({ host }) => host === "1.test")).toEqual([]);
 });
 
@@ -323,7 +326,7 @@ it("keeps a credential unreadable if the provider stops during persistence", asy
   const outbox = queued();
   release.resolve();
   await expect(pending).rejects.toThrow(/agent changed/i);
-  expect(Effect.runSync(getAgentEntry("1"))?.settings).toMatchObject({
+  expect(time.sync(getAgentEntry("1"))?.settings).toMatchObject({
     baseUrl: "https://1.test/v1",
   });
   expect(queued()).toEqual(outbox);
@@ -333,7 +336,7 @@ it("keeps a credential unreadable if the provider stops during persistence", asy
 
 it("replaces OpenClaw credentials with a device-only setup code and clears the old token", async () => {
   const { core, secrets, queued } = await fixture(0);
-  await Effect.runPromise(
+  await time.run(
     mutate([
       { op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" },
       { op: "secret.set", agent: "gateway", name: "token", value: "old" },
@@ -342,7 +345,7 @@ it("replaces OpenClaw credentials with a device-only setup code and clears the o
   secrets.set("agent:gateway:device-token", "paired");
   const code = btoa(JSON.stringify({ url: "wss://new.test", bootstrapToken: "device-only" }));
   await core.invoke("agent:connectOpenClaw", { agent: "gateway", code });
-  expect(Effect.runSync(getAgentEntry("gateway"))?.settings).toMatchObject({
+  expect(time.sync(getAgentEntry("gateway"))?.settings).toMatchObject({
     url: "wss://new.test",
   });
   expect(secrets.has("agent:gateway:token")).toBe(false);
@@ -355,9 +358,7 @@ it.each(["restart", "failed write"])(
   "rejects an interrupted OpenClaw setup after %s",
   async (change) => {
     const { core, host, sockets, queued, restart } = await fixture(0);
-    await Effect.runPromise(
-      mutate([{ op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" }]),
-    );
+    await time.run(mutate([{ op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" }]));
     const writing = gate();
     const release = gate();
     vi.spyOn(host.secrets, "set").mockImplementationOnce(async () => {
@@ -375,7 +376,7 @@ it.each(["restart", "failed write"])(
     const outbox = queued();
     release.resolve();
     await expect(pending).rejects.toThrow(change === "restart" ? /agent changed/i : /locked/);
-    expect(Effect.runSync(getAgentEntry("gateway"))?.settings).not.toHaveProperty("url");
+    expect(time.sync(getAgentEntry("gateway"))?.settings).not.toHaveProperty("url");
     expect(queued()).toEqual(outbox);
     expect(sockets).not.toContain("wss://new.test");
   },
@@ -385,9 +386,7 @@ it.each(["restart", "failed write", "paired"])(
   "keeps a varys grant with its device and provider after %s",
   async (change) => {
     const { core, host, intercept, requests, secrets, queued, restart } = await fixture(0);
-    await Effect.runPromise(
-      mutate([{ op: "agent.set", id: "grant", kind: "varys", name: "Grant" }]),
-    );
+    await time.run(mutate([{ op: "agent.set", id: "grant", kind: "varys", name: "Grant" }]));
     const pairing = gate();
     const release = gate();
     intercept.mockImplementation(async ({ pathname }) => {
@@ -408,7 +407,7 @@ it.each(["restart", "failed write", "paired"])(
     release.resolve();
     if (change === "paired") {
       await pending;
-      expect(Effect.runSync(getAgentEntry("grant"))?.settings).toMatchObject({
+      expect(time.sync(getAgentEntry("grant"))?.settings).toMatchObject({
         address: "https://varys.test",
         agentId: "agent-1",
         relayChannel: "new-channel",
@@ -421,7 +420,7 @@ it.each(["restart", "failed write", "paired"])(
         auth: "Bearer private-grant",
       });
       await core.invoke("agent:disconnectVarys", { agent: "grant" });
-      expect(Effect.runSync(getAgentEntry("grant"))?.settings).toMatchObject({
+      expect(time.sync(getAgentEntry("grant"))?.settings).toMatchObject({
         address: "",
         agentId: "",
         relayChannel: "",
@@ -429,7 +428,7 @@ it.each(["restart", "failed write", "paired"])(
       expect(secrets.has("agent:grant:token")).toBe(false);
     } else {
       await expect(pending).rejects.toThrow(change === "restart" ? /agent changed/i : /locked/);
-      expect(Effect.runSync(getAgentEntry("grant"))?.settings).not.toHaveProperty("address");
+      expect(time.sync(getAgentEntry("grant"))?.settings).not.toHaveProperty("address");
       expect(secrets.has("agent:grant:token")).toBe(false);
       expect(queued()).toEqual(outbox);
       expect(requests.some(({ path }) => path === "/v1/agent-channels")).toBe(false);
@@ -442,7 +441,7 @@ it.each(["restart", "reconnect", "same account", "other account", "late error"])
   async (change) => {
     const { core, host, connect, seed, restart, secrets, queued } = await fixture();
     if (change === "reconnect") await connect("1", "first");
-    const { provider } = await Effect.runPromise(agentOf("1"));
+    const { provider } = await time.run(agentOf("1"));
     const removing = gate();
     const release = gate();
     provider.remove = answering(async () => {
@@ -455,21 +454,21 @@ it.each(["restart", "reconnect", "same account", "other account", "late error"])
     );
     await removing.promise;
     if (change === "reconnect") await connect();
-    else if (change === "same account") await Effect.runPromise(signInWithSession("a"));
+    else if (change === "same account") await time.run(signInWithSession("a"));
     else if (change === "other account") {
-      await Effect.runPromise(signInWithSession("b"));
+      await time.run(signInWithSession("b"));
       await seed("1", "other");
     } else await restart("1");
-    await vi.advanceTimersByTimeAsync(0);
-    const replacement = await Effect.runPromise(agentOf("1"));
-    const previous = Effect.runSync(getAgentEntry("1"));
+    await time.adjust(0);
+    const replacement = await time.run(agentOf("1"));
+    const previous = time.sync(getAgentEntry("1"));
     const key = secrets.get("agent:1:key");
     const outbox = queued();
     vi.mocked(host.broadcast).mockClear();
     release.resolve();
     await pending;
-    expect((await Effect.runPromise(agentOf("1"))).provider).toBe(replacement.provider);
-    expect(Effect.runSync(getAgentEntry("1"))).toEqual(previous);
+    expect((await time.run(agentOf("1"))).provider).toBe(replacement.provider);
+    expect(time.sync(getAgentEntry("1"))).toEqual(previous);
     expect(secrets.get("agent:1:key")).toBe(key);
     expect(queued()).toEqual(outbox);
     expect(host.broadcast).not.toHaveBeenCalledWith("agent:providersChanged", expect.anything());
@@ -478,16 +477,14 @@ it.each(["restart", "reconnect", "same account", "other account", "late error"])
 
 it("forgets legacy device credentials with the removal and no extra outbox entries", async () => {
   const { core, secrets, queued, host } = await fixture(0);
-  await Effect.runPromise(
-    mutate([{ op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" }]),
-  );
+  await time.run(mutate([{ op: "agent.set", id: "gateway", kind: "openclaw", name: "Gateway" }]));
   const names = ["token", "device-token", "device-key", "bootstrap-token"];
   for (const name of names) secrets.set(`agent:gateway:${name}`, "legacy");
   const deleted = vi.spyOn(host.secrets, "delete");
   const removing = core.invoke("agent:remove", { provider: "gateway" });
-  await vi.advanceTimersByTimeAsync(1);
+  await time.adjust(1);
   await removing;
-  expect(Effect.runSync(getAgentEntry("gateway"))).toBeUndefined();
+  expect(time.sync(getAgentEntry("gateway"))).toBeUndefined();
   for (const name of names) expect(secrets.has(`agent:gateway:${name}`)).toBe(false);
   expect(deleted).toHaveBeenCalledTimes(names.length);
   expect(queued().map((mutation) => mutation.op)).toEqual(["agent.set", "agent.remove"]);
@@ -508,11 +505,11 @@ it("keeps a replacement connection when the old removal is inside a keychain del
   await deleting.promise;
   await restart("1");
   const pending = connect();
-  await vi.advanceTimersByTimeAsync(1);
+  await time.adjust(1);
   release.resolve();
-  await vi.advanceTimersByTimeAsync(1);
+  await time.adjust(1);
   await Promise.all([removed, pending]);
-  expect(Effect.runSync(getAgentEntry("1"))?.settings).toMatchObject({
+  expect(time.sync(getAgentEntry("1"))?.settings).toMatchObject({
     baseUrl: "https://new.test/v1",
   });
   expect(secrets.get("agent:1:key")).toBe("replacement");
@@ -524,7 +521,7 @@ it("does not continue a remote removal in a new account with the same agent ids"
   await core.invoke("agent:providers");
   const removing = gate();
   const release = gate();
-  const { provider } = await Effect.runPromise(agentOf("1"));
+  const { provider } = await time.run(agentOf("1"));
   provider.remove = answering(async () => {
     removing.resolve();
     await release.promise;
@@ -541,22 +538,22 @@ it("does not continue a remote removal in a new account with the same agent ids"
         ],
       });
   });
-  const sync = Effect.runPromise(syncAccountData());
-  await vi.advanceTimersByTimeAsync(1);
+  const sync = time.run(syncAccountData());
+  await time.adjust(1);
   await sync;
   await removing.promise;
-  await Effect.runPromise(signInWithSession("b"));
+  await time.run(signInWithSession("b"));
   await seed("1", "other");
   await seed("2", "another");
-  await vi.advanceTimersByTimeAsync(1);
-  const first = await Effect.runPromise(agentOf("1"));
-  const second = await Effect.runPromise(agentOf("2"));
+  await time.adjust(1);
+  const first = await time.run(agentOf("1"));
+  const second = await time.run(agentOf("2"));
   const outbox = queued();
   vi.mocked(host.broadcast).mockClear();
   release.resolve();
-  await vi.advanceTimersByTimeAsync(1);
-  expect((await Effect.runPromise(agentOf("1"))).provider).toBe(first.provider);
-  expect((await Effect.runPromise(agentOf("2"))).provider).toBe(second.provider);
+  await time.adjust(1);
+  expect((await time.run(agentOf("1"))).provider).toBe(first.provider);
+  expect((await time.run(agentOf("2"))).provider).toBe(second.provider);
   expect(secrets.get("agent:1:key")).toBe("key-other");
   expect(secrets.get("agent:2:key")).toBe("key-another");
   expect(queued()).toEqual(outbox);
@@ -567,7 +564,7 @@ it.each(["edit", "sign-in"])(
   "does not publish a slow settings view after a newer %s",
   async (change) => {
     const { core, host, queued } = await fixture();
-    const { provider } = await Effect.runPromise(agentOf("1"));
+    const { provider } = await time.run(agentOf("1"));
     const reading = gate();
     const release = gate();
     vi.spyOn(provider, "settingsView").mockImplementationOnce(
@@ -581,8 +578,8 @@ it.each(["edit", "sign-in"])(
     await reading.promise;
     if (change === "edit")
       await core.invoke("agent:updateSettings", { "1": { reasoningEffort: "high" } });
-    else await Effect.runPromise(signInWithSession("a"));
-    await vi.advanceTimersByTimeAsync(1);
+    else await time.run(signInWithSession("a"));
+    await time.adjust(1);
     vi.mocked(host.broadcast).mockClear();
     release.resolve();
     if (change === "sign-in") {
@@ -590,7 +587,7 @@ it.each(["edit", "sign-in"])(
       expect(host.broadcast).not.toHaveBeenCalledWith("agent:providersChanged", expect.anything());
     } else {
       const settings = { model: "chosen", reasoningEffort: "high" };
-      expect(Effect.runSync(getAgentEntry("1"))?.settings).toMatchObject(settings);
+      expect(time.sync(getAgentEntry("1"))?.settings).toMatchObject(settings);
       expect(await first).toMatchObject({ providers: [{ settings }] });
       expect(queued().slice(-2)).toEqual([
         { op: "agent.set", id: "1", kind: "hermes", settings: { model: "chosen" } },

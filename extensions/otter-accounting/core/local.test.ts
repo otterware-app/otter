@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { setTestHost, type Platform } from "@otter/core/testing";
 
 import { keepWaiting, stopWaiting, waiting, type Waiting } from "./local.ts";
 
@@ -9,14 +9,14 @@ function setup(stored?: unknown[]) {
     read: async () => (stored ? new TextEncoder().encode(JSON.stringify(stored)) : null),
     write: vi.fn(async (_name: string, _data: string) => {}),
   };
-  setPlatform({ files } as unknown as Platform);
+  setTestHost({ files } as unknown as Platform);
   return files;
 }
 function entry(user: string, key: string): Waiting {
   return {
     user,
     workspace: "one",
-    at: Date.now(),
+    at: Date.parse("2026-03-03T12:00:00Z"),
     input: {
       key,
       accountId: "account",

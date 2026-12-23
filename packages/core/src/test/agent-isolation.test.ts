@@ -1,3 +1,4 @@
+import { testClock, mockHttp, mockTransport } from "@otter/runtime/testing";
 import { readSyncRequest } from "../fake/relay.ts";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
@@ -43,16 +44,16 @@ const legacy = new TextEncoder().encode(
   }),
 );
 
+let time: Awaited<ReturnType<typeof testClock>>;
+
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
-  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 async function fixture(beforeSignOut?: () => Promise<void>) {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-  });
+  time = await testClock();
+  cleanups.push(time.close);
   vi.stubGlobal(
     "WebSocket",
     class {
@@ -63,7 +64,7 @@ async function fixture(beforeSignOut?: () => Promise<void>) {
     },
   );
   const exchanges: AgentSyncRequest[] = [];
-  vi.stubGlobal("fetch", async (input: string | Request, init?: RequestInit) => {
+  mockHttp(async (input: string | Request, init?: RequestInit) => {
     const request = new Request(input, init);
     switch (new URL(request.url).pathname) {
       case "/v1/me":
@@ -139,12 +140,12 @@ async function fixture(beforeSignOut?: () => Promise<void>) {
     },
   };
   const open = async () => {
-    const core = await startCore(host, [extension], { modules: [] });
+    const core = await startCore(host, [extension], { modules: [], context: time.context });
     cleanups.push(core.shutdown);
     return core;
   };
   const core = await open();
-  await Effect.runPromise(
+  await time.run(
     mutate([
       { op: "agent.set", id: "first", name: "Private agent", kind: "fixture", addedAt: 1 },
       { op: "select", id: "first" },
@@ -190,7 +191,7 @@ it("reads and adopts partial synced chats without rewriting their missing fields
   expect(await core.invoke("chats:list", { owner })).toMatchObject({ chats: [chat] });
   expect(await core.invoke("chats:get", { id: "old", owner })).toEqual({ ...chat, turns });
   expect(queued()).toEqual(pending);
-  await Effect.runPromise(
+  await time.run(
     mutate([
       { op: "chat.set", chat: { id: "other", title: "Later", provider: "first", createdAt: 2 } },
     ]),
@@ -205,7 +206,7 @@ it("reads and adopts partial synced chats without rewriting their missing fields
 
 it("lists each configured gateway without opening a new provider or reading its secret", async () => {
   const { core, host, create } = await fixture();
-  await Effect.runPromise(
+  await time.run(
     mutate([{ op: "agent.set", id: "second", name: "Second", kind: "fixture", addedAt: 2 }]),
   );
   const owner = accountDataId();
@@ -238,15 +239,15 @@ it("lists each configured gateway without opening a new provider or reading its 
 
 it("isolates an expired account before the next account's realtime connection opens", async () => {
   const { core, create, broadcast, secrets, exchanges, queued } = await fixture();
-  await Effect.runPromise(syncAccountData());
-  await Effect.runPromise(mutate([{ op: "chat.set", chat: { id: "old", title: "Unsent" } }]));
-  await expect(Effect.runPromise(relayRequest("GET", "/expired"))).rejects.toMatchObject({
+  await time.run(syncAccountData());
+  await time.run(mutate([{ op: "chat.set", chat: { id: "old", title: "Unsent" } }]));
+  await expect(time.run(relayRequest("GET", "/expired"))).rejects.toMatchObject({
     status: 401,
   });
   await expectEmpty(core);
   expect(create.mock.results[0]!.value.shutdown).toHaveBeenCalledOnce();
   broadcast.mockClear();
-  await Effect.runPromise(signInWithSession("b"));
+  await time.run(signInWithSession("b"));
   expect(await core.invoke("otter:getState")).toMatchObject({
     user: user("b"),
     realtime: "connecting",
@@ -257,7 +258,7 @@ it("isolates an expired account before the next account's realtime connection op
   expect(queued()).toEqual([]);
   expect(secrets.has("agent:first:key")).toBe(false);
   expect(exchanges).toHaveLength(1);
-  await Effect.runPromise(syncAccountData());
+  await time.run(syncAccountData());
   expect(exchanges.at(-1)).toMatchObject({ mutations: [], since: 0 });
   expect(exchanges.at(-1)!.client).not.toBe(exchanges[0]!.client);
 });
@@ -274,7 +275,7 @@ it.each(["expired", "signed out"])(
       await remove(name);
     };
     if (end === "expired") {
-      await expect(Effect.runPromise(relayRequest("GET", "/expired"))).rejects.toMatchObject({
+      await expect(time.run(relayRequest("GET", "/expired"))).rejects.toMatchObject({
         status: 401,
       });
     } else {
@@ -291,7 +292,7 @@ it.each(["expired", "signed out"])(
     const recovered = await open();
     expect(getOtterUser()).toBeNull();
     expect(secrets.has(SESSION_SECRET)).toBe(false);
-    await Effect.runPromise(signInWithSession("a"));
+    await time.run(signInWithSession("a"));
     if (end === "expired") {
       expect(accountDataId()).toBe(id);
       expect(queued()).toEqual(pending);
@@ -312,24 +313,22 @@ it.each(["expired", "signed out"])(
 it("keeps local edits, secrets and exchange identity when the same account reconnects", async () => {
   const { core, create, secrets, exchanges, queued } = await fixture();
   secrets.set("agent:first:pairing", "device-only");
-  await Effect.runPromise(syncAccountData());
-  const device = Effect.runSync(deviceId);
-  await Effect.runPromise(mutate([{ op: "chat.set", chat: { id: "old", title: "Unsent" } }]));
+  await time.run(syncAccountData());
+  const device = time.sync(deviceId);
+  await time.run(mutate([{ op: "chat.set", chat: { id: "old", title: "Unsent" } }]));
   const pending = queued();
-  await expect(Effect.runPromise(relayRequest("GET", "/expired"))).rejects.toMatchObject({
+  await expect(time.run(relayRequest("GET", "/expired"))).rejects.toMatchObject({
     status: 401,
   });
   await expectEmpty(core);
-  await Effect.runPromise(signInWithSession("a"));
+  await time.run(signInWithSession("a"));
   expect(await core.invoke("chats:get", { id: "old" })).toMatchObject({ title: "Unsent" });
   expect(await core.invoke("agent:providers")).toMatchObject({ selected: "first" });
   expect(queued()).toEqual(expect.arrayContaining(pending));
   expect(secrets.get("agent:first:key")).toBe("private");
-  expect(await Effect.runPromise(create.mock.calls.at(-1)![0].secrets.get("pairing"))).toBe(
-    "device-only",
-  );
-  expect(Effect.runSync(deviceId)).toBe(device);
-  await Effect.runPromise(syncAccountData());
+  expect(await time.run(create.mock.calls.at(-1)![0].secrets.get("pairing"))).toBe("device-only");
+  expect(time.sync(deviceId)).toBe(device);
+  await time.run(syncAccountData());
   expect(exchanges.at(-1)).toMatchObject({ client: exchanges[0]!.client, since: 1 });
   expect(JSON.stringify(exchanges)).not.toContain("device-only");
 });
@@ -338,7 +337,7 @@ it.each(["bearer", "cookie"] as const)(
   "checks the saved owner on %s startup even if the previous account never exchanged",
   async (mode) => {
     const { core, open, host, secrets, create, queued } = await fixture();
-    const device = Effect.runSync(deviceId);
+    const device = time.sync(deviceId);
     await core.shutdown();
     host.relaySession = mode;
     if (mode === "cookie") host.kind = "web";
@@ -348,7 +347,7 @@ it.each(["bearer", "cookie"] as const)(
     await expectEmpty(reopened);
     expect(create).toHaveBeenCalledOnce();
     expect(queued()).toEqual([]);
-    expect(Effect.runSync(deviceId)).toBe(device);
+    expect(time.sync(deviceId)).toBe(device);
   },
 );
 
@@ -358,17 +357,15 @@ it("keeps installed pairings private when a different account reuses an agent id
   secrets.set("agent:first:pairing", "previous-device");
   secrets.set(SESSION_SECRET, session("b"));
   const reopened = await open();
-  await Effect.runPromise(mutate([{ op: "agent.set", id: "first", name: "New", kind: "fixture" }]));
+  await time.run(mutate([{ op: "agent.set", id: "first", name: "New", kind: "fixture" }]));
   await reopened.invoke("agent:providers");
   const context = create.mock.calls.at(-1)![0];
-  expect(await Effect.runPromise(context.secrets.get("pairing"))).toBe("");
+  expect(await time.run(context.secrets.get("pairing"))).toBe("");
   vi.spyOn(host.secrets, "set").mockRejectedValueOnce(new Error("locked"));
-  await expect(Effect.runPromise(context.secrets.set("pairing", "new-device"))).rejects.toThrow(
-    "locked",
-  );
-  expect(await Effect.runPromise(context.secrets.get("pairing"))).toBe("");
-  await Effect.runPromise(context.secrets.set("pairing", "new-device"));
-  expect(await Effect.runPromise(context.secrets.get("pairing"))).toBe("new-device");
+  await expect(time.run(context.secrets.set("pairing", "new-device"))).rejects.toThrow("locked");
+  expect(await time.run(context.secrets.get("pairing"))).toBe("");
+  await time.run(context.secrets.set("pairing", "new-device"));
+  expect(await time.run(context.secrets.get("pairing"))).toBe("new-device");
 });
 
 it("isolates throwing account observers and never notifies them in a replacement backend", async () => {
@@ -384,7 +381,7 @@ it("isolates throwing account observers and never notifies them in a replacement
   expect(healthy).toHaveBeenCalledOnce();
   await core.shutdown();
   await open();
-  await Effect.runPromise(signInWithSession("b"));
+  await time.run(signInWithSession("b"));
   expect(healthy).toHaveBeenCalledOnce();
   expect(broken).toHaveBeenCalledOnce();
 });
@@ -419,7 +416,7 @@ it("clears the outbox on explicit sign-out even if the relay expires that sessio
   });
   const signingOut = core.invoke("otter:signOut");
   await sent.promise;
-  await expect(Effect.runPromise(relayRequest("GET", "/expired"))).rejects.toMatchObject({
+  await expect(time.run(relayRequest("GET", "/expired"))).rejects.toMatchObject({
     status: 401,
   });
   finish.resolve();
@@ -437,7 +434,7 @@ it("doesn't let a delayed sign-out clear a newer session and its edits", async (
   });
   const signingOut = core.invoke("otter:signOut");
   await sent.promise;
-  await Effect.runPromise(signInWithSession("b"));
+  await time.run(signInWithSession("b"));
   await core.invoke("agent:add", { kind: "fixture" });
   const pending = queued();
   finish.resolve();
@@ -454,8 +451,8 @@ it("detaches a stopped provider's callbacks even if the new account uses the sam
   provider.watch = watch;
   await core.invoke("agent:watch", { provider: "first", sessions: [] });
   const [, , started, read] = watch.mock.calls[0]!;
-  await Effect.runPromise(signInWithSession("b"));
-  await Effect.runPromise(
+  await time.run(signInWithSession("b"));
+  await time.run(
     mutate([
       { op: "agent.set", id: "first", name: "New agent", kind: "fixture" },
       { op: "secret.set", agent: "first", name: "key", value: "new" },
@@ -466,9 +463,9 @@ it("detaches a stopped provider's callbacks even if the new account uses the sam
   started({ sessionId: "previous", requestId: "previous" });
   read?.("previous", "1");
   context.recheck();
-  expect(await Effect.runPromise(context.secrets.get("key"))).toBe("");
-  await Effect.runPromise(context.secrets.set("key", "old"));
-  await Effect.runPromise(context.secrets.delete("key"));
+  expect(await time.run(context.secrets.get("key"))).toBe("");
+  await time.run(context.secrets.set("key", "old"));
+  await time.run(context.secrets.delete("key"));
   expect(secrets.get("agent:first:key")).toBe("new");
   expect(queued()).toEqual(pending);
   expect(broadcast).not.toHaveBeenCalled();
@@ -492,7 +489,7 @@ it("drops a previous account's scheduled tasks and doesn't start its queued prov
   }
   const pending = core.invoke("agent:scheduled");
   await listing.promise;
-  await Effect.runPromise(signInWithSession("b"));
+  await time.run(signInWithSession("b"));
   finish.resolve();
   const tasks = await pending;
   expect(create).toHaveBeenCalledTimes(5);
@@ -519,14 +516,14 @@ it.each(["key", "pairing"])(
       }
       await set(keychain, value);
     };
-    const pending = Effect.runPromise(create.mock.calls[0]![0].secrets.set(name, "pending"));
+    const pending = time.run(create.mock.calls[0]![0].secrets.set(name, "pending"));
     await writing.promise;
     if (name === "pairing") expect(JSON.stringify(queued())).not.toContain("pending");
-    const switching = Effect.runPromise(signInWithSession("b"));
+    const switching = time.run(signInWithSession("b"));
     await detached.promise;
     await expectEmpty(core);
     finish.resolve();
-    await vi.advanceTimersByTimeAsync(1);
+    await time.adjust(1);
     await Promise.all([pending, switching]);
     expect(getOtterUser()).toEqual(user("b"));
     expect(secrets.has(key)).toBe(false);
@@ -547,21 +544,21 @@ it("abandons a legacy import whose keychain read finishes under another account"
     await finish.promise;
     return "legacy-key";
   };
-  const importing = Effect.runPromise(importLocalAgentData());
+  const importing = time.run(importLocalAgentData());
   await reading.promise;
   await core.invoke("otter:signOut");
-  await Effect.runPromise(signInWithSession("b"));
+  await time.run(signInWithSession("b"));
   finish.resolve();
   await importing;
   await expectEmpty(core);
   expect(queued()).toEqual([]);
   await core.shutdown();
   const reopened = await open();
-  await vi.advanceTimersByTimeAsync(200);
+  await time.adjust(200);
   await expectEmpty(reopened);
   expect(host.files.remove).not.toHaveBeenCalled();
-  await Effect.runPromise(signInWithSession("a"));
-  await vi.advanceTimersByTimeAsync(0);
+  await time.run(signInWithSession("a"));
+  await time.adjust(0);
   expect(await reopened.invoke("agent:providers")).toMatchObject({ providers: [{ id: "legacy" }] });
   expect(host.files.remove).toHaveBeenCalledWith("agents.json");
 });
@@ -571,7 +568,7 @@ it("doesn't start a delayed legacy import for a signed-out account", async () =>
   host.files.read = async (name) => (name === "agents.json" ? legacy : null);
   host.files.remove = vi.fn(async () => {});
   await core.invoke("otter:signOut");
-  await vi.advanceTimersByTimeAsync(200);
+  await time.adjust(200);
   expect(queued()).toEqual([]);
   expect(host.files.remove).not.toHaveBeenCalled();
 });
@@ -585,7 +582,7 @@ it("discards a delayed file read after reopening the backend on the same host", 
     return legacy;
   };
   host.files.remove = vi.fn(async () => {});
-  const importing = Effect.runPromise(importLocalAgentData());
+  const importing = time.run(importLocalAgentData());
   await core.shutdown();
   const reopened = await open();
   const pending = queued();
@@ -605,7 +602,7 @@ it("keeps the previous login and unsent edits when saving the next session fails
     if (name === SESSION_SECRET) throw new Error("locked");
     await write(name, value);
   };
-  await expect(Effect.runPromise(signInWithSession("b"))).rejects.toThrow("locked");
+  await expect(time.run(signInWithSession("b"))).rejects.toThrow("locked");
   expect(getOtterUser()).toEqual(user("a"));
   expect(accountDataId()).toBe(first);
   expect(queued()).toEqual(changes);
@@ -627,7 +624,7 @@ it("cancels a sign-in while its session is being stored without discarding local
     }
     await write(name, value);
   };
-  const pending = Effect.runPromise(signInWithSession("b"));
+  const pending = time.run(signInWithSession("b"));
   await writing.promise;
   cancelSignIn();
   finish.resolve();
@@ -643,13 +640,13 @@ it("ties the renderer owner to a copy, keeping it only for recovery on expiry", 
   const first = accountDataId();
   expect(first).toBeTruthy();
   await expect(core.invoke("otter:getState")).resolves.toMatchObject({ accountDataId: first });
-  await expect(Effect.runPromise(relayRequest("GET", "/expired"))).rejects.toMatchObject({
+  await expect(time.run(relayRequest("GET", "/expired"))).rejects.toMatchObject({
     status: 401,
   });
   expect(accountDataId()).toBe(first);
-  await Effect.runPromise(signInWithSession("a"));
+  await time.run(signInWithSession("a"));
   expect(accountDataId()).toBe(first);
-  await expect(Effect.runPromise(relayRequest("GET", "/expired"))).rejects.toMatchObject({
+  await expect(time.run(relayRequest("GET", "/expired"))).rejects.toMatchObject({
     status: 401,
   });
   broadcast.mockClear();
@@ -659,19 +656,20 @@ it("ties the renderer owner to a copy, keeping it only for recovery on expiry", 
     "otter:state",
     expect.objectContaining({ user: null, accountDataId: undefined }),
   );
-  await Effect.runPromise(signInWithSession("a"));
+  await time.run(signInWithSession("a"));
   expect(accountDataId()).not.toBe(first);
 });
 
 it("discards an older Google flow before it can exchange the wrong token", async () => {
   const { core, host, queued } = await fixture();
   const google = gate();
-  host.google.signInForIdToken = async () => {
-    await google.promise;
-    return "stale-google-token";
-  };
+  host.google.signInForIdToken = () =>
+    Effect.as(
+      Effect.promise(() => google.promise),
+      "stale-google-token",
+    );
   const old = core.invoke("otter:signIn");
-  await Effect.runPromise(signInWithSession("b"));
+  await time.run(signInWithSession("b"));
   await core.invoke("agent:add", { kind: "fixture" });
   const pending = queued();
   const finish = vi.fn(async () =>
@@ -682,7 +680,7 @@ it("discards an older Google flow before it can exchange the wrong token", async
       { headers: { "set-auth-token": "stale-relay-token" } },
     ),
   );
-  vi.stubGlobal("fetch", finish);
+  mockHttp(finish);
   google.resolve();
   await expect(old).resolves.toBeNull();
   expect(finish).not.toHaveBeenCalled();
@@ -708,7 +706,7 @@ it("finishes a local sign-out and keychain cleanup before shutdown releases the 
   await deleting.promise;
   const closed = vi.fn();
   const stopping = core.shutdown().then(closed);
-  await vi.advanceTimersByTimeAsync(1);
+  await time.adjust(1);
   const completedEarly = closed.mock.calls.length;
   release.resolve();
   await Promise.all([stopping, out]);
@@ -731,36 +729,32 @@ it("waits for accepted device key writes and records their success across restar
     await save(name, value);
   };
   const key = "secret/first/pairing";
-  const pending = Effect.runPromise(
-    commitSecrets(
-      new Map([[key, "saved-pairing"]]),
-      () => true,
-      () => Effect.undefined,
-    ),
+  const pending = time.run(
+    commitSecrets(new Map([[key, "saved-pairing"]]), Effect.succeed(true), () => Effect.undefined),
   );
   await started.promise;
   const closed = vi.fn();
   const stopping = core.shutdown().then(closed);
-  await vi.advanceTimersByTimeAsync(1);
+  await time.adjust(1);
   const completedEarly = closed.mock.calls.length;
   release.resolve();
   await Promise.all([pending, stopping]);
   expect(completedEarly).toBe(0);
   await open();
-  await expect(Effect.runPromise(readAgentSecret(key, () => true))).resolves.toBe("saved-pairing");
+  await expect(time.run(readAgentSecret(key, Effect.succeed(true)))).resolves.toBe("saved-pairing");
 });
 
 it("never delivers a previous session's channel token after an account switch", async () => {
   await fixture();
   const response = gate();
-  const fetcher = globalThis.fetch;
-  vi.stubGlobal("fetch", async (input: string | Request, init?: RequestInit) => {
+  const fetcher = mockTransport();
+  mockHttp(async (input: string | Request, init?: RequestInit) => {
     if (!String(input).endsWith("/v1/agent-channels")) return fetcher(input, init);
     await response.promise;
     return Response.json({ token: "only-for-a", channel: { id: "old" } });
   });
-  const result = Effect.runPromise(makeAgentChannel("local"));
-  await Effect.runPromise(signInWithSession("b"));
+  const result = time.run(makeAgentChannel("local"));
+  await time.run(signInWithSession("b"));
   response.resolve();
   await expect(result).rejects.toThrow("The Otter account changed.");
 });
@@ -768,29 +762,21 @@ it("never delivers a previous session's channel token after an account switch", 
 it("removing an agent also removes its device-only pairing", async () => {
   const { secrets, queued } = await fixture();
   const key = "secret/first/pairing";
-  await Effect.runPromise(
-    commitSecrets(
-      new Map([[key, "device-only"]]),
-      () => true,
-      () => Effect.undefined,
-    ),
+  await time.run(
+    commitSecrets(new Map([[key, "device-only"]]), Effect.succeed(true), () => Effect.undefined),
   );
   expect(secrets.get("agent:first:pairing")).toBe("device-only");
-  await Effect.runPromise(mutate([{ op: "agent.remove", id: "first" }]));
+  await time.run(mutate([{ op: "agent.remove", id: "first" }]));
   expect(secrets.has("agent:first:pairing")).toBe(false);
-  expect(await Effect.runPromise(readAgentSecret(key, () => true))).toBe("");
+  expect(await time.run(readAgentSecret(key, Effect.succeed(true)))).toBe("");
   expect(JSON.stringify(queued())).not.toContain("device-only");
 });
 
 it("a late keychain read cannot return the key from before a credential rotation", async () => {
   const { host } = await fixture();
   const key = "secret/first/pairing";
-  await Effect.runPromise(
-    commitSecrets(
-      new Map([[key, "old"]]),
-      () => true,
-      () => Effect.undefined,
-    ),
+  await time.run(
+    commitSecrets(new Map([[key, "old"]]), Effect.succeed(true), () => Effect.undefined),
   );
   const started = gate();
   const finish = gate();
@@ -803,18 +789,14 @@ it("a late keychain read cannot return the key from before a credential rotation
     }
     return value;
   };
-  const old = Effect.runPromise(readAgentSecret(key, () => true));
+  const old = time.run(readAgentSecret(key, Effect.succeed(true)));
   await started.promise;
-  await Effect.runPromise(
-    commitSecrets(
-      new Map([[key, "new"]]),
-      () => true,
-      () => Effect.undefined,
-    ),
+  await time.run(
+    commitSecrets(new Map([[key, "new"]]), Effect.succeed(true), () => Effect.undefined),
   );
   finish.resolve();
   expect(await old).toBe("");
-  expect(await Effect.runPromise(readAgentSecret(key, () => true))).toBe("new");
+  expect(await time.run(readAgentSecret(key, Effect.succeed(true)))).toBe("new");
 });
 
 it("stops a disabled provider immediately and keeps its settings for a fresh activation", async () => {

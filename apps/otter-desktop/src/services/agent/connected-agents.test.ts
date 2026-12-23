@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 
 import { agentTokenHash } from "@otter/contracts/agent-tokens";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { setTestHost, testClock } from "@otter/core/testing";
 import {
   addAgent,
   agentCaller,
@@ -19,7 +19,7 @@ function host(data: string | null = null) {
       data = value;
     }),
   };
-  setPlatform({ files } as unknown as Platform);
+  setTestHost({ files });
   return { files, data: () => data };
 }
 
@@ -156,4 +156,25 @@ it("retains unfamiliar fields on disk without exposing them or granting unknown 
     access: "read-only",
     privateField: "local",
   });
+});
+
+it("records first use and waits more than a minute before recording the same token again", async ({
+  onTestFinished,
+}) => {
+  const { files } = host();
+  const time = await testClock();
+  onTestFinished(time.close);
+  const token = await time.run(addAgent("Editor", "safe"));
+  await time.run(agentCaller(token));
+  await time.run(closeAgentCallers);
+  expect(await time.run(listAgents)).toMatchObject([{ createdAt: 0, lastUsedAt: 0 }]);
+  await time.adjust(60_000);
+  await time.run(agentCaller(token));
+  await time.run(closeAgentCallers);
+  expect(files.write).toHaveBeenCalledTimes(2);
+  await time.adjust(1);
+  await time.run(agentCaller(token));
+  await time.run(closeAgentCallers);
+  expect(await time.run(listAgents)).toMatchObject([{ createdAt: 0, lastUsedAt: 60_001 }]);
+  expect(files.write).toHaveBeenCalledTimes(3);
 });

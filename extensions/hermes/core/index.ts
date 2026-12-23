@@ -10,6 +10,7 @@ import {
   type ExtensionOperations,
 } from "@otter/core/extension-kit";
 import type { HermesCalls } from "../shared/operations.ts";
+import { hermesClient } from "./http.ts";
 import { manifest } from "../manifest.ts";
 import {
   fetchHermesModels,
@@ -31,10 +32,11 @@ const operations = {
         return yield* Effect.fail(new Error("Base URL and API key are both required."));
       const connection = yield* extensionAgent(agent, hermesAgent);
       const base = yield* evaluate(() => normalizeHermesBaseUrl(baseUrl));
+      const ready = yield* hermesClient(base, apiKey);
       const [models, sessions] = yield* Effect.all(
         [
-          connection.run(() => fetchHermesModels(base, apiKey)),
-          connection.run(() => probeHermesSessions(base, apiKey)),
+          connection.run(() => fetchHermesModels(ready)),
+          connection.run(() => probeHermesSessions(ready)),
         ],
         { concurrency: 2 },
       );

@@ -1,3 +1,6 @@
+import * as Effect from "effect/Effect";
+import * as Random from "effect/Random";
+
 export const safeName = (name: string) =>
   name
     .replace(/[\\/]+/g, "-")
@@ -6,7 +9,7 @@ export const safeName = (name: string) =>
     .slice(0, 200);
 
 /** A slug from the title, with a short random tail so two saves never collide. */
-export function slugFor(title: string): string {
+export const slugFor = Effect.fnUntraced(function* (title: string) {
   const base = title
     .normalize("NFKD")
     .toLowerCase()
@@ -14,11 +17,9 @@ export function slugFor(title: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 60)
     .replace(/-+$/, "");
-  const tail = Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) =>
-    (b % 36).toString(36),
-  ).join("");
-  return `${base || "email"}-${tail}`;
-}
+  const tail = yield* Random.nextIntBetween(0, 36 ** 3, { halfOpen: true });
+  return `${base || "email"}-${tail.toString(36).padStart(3, "0")}`;
+});
 
 const escape = (text: string) =>
   text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);

@@ -29,13 +29,16 @@ import {
   type ProviderFailure,
 } from "@otter/contracts/failures";
 
-export function gatewayRefusal(error: {
-  message: string;
-  code?: string;
-  retryable?: boolean;
-  retryAfterMs?: number;
-  details?: unknown;
-}): ProviderFailure {
+export function gatewayRefusal(
+  error: {
+    message: string;
+    code?: string;
+    retryable?: boolean;
+    retryAfterMs?: number;
+    details?: unknown;
+  },
+  now: number,
+): ProviderFailure {
   const code = gatewayCode(error) || error.code;
   const fields = { code, message: error.message };
   switch (code) {
@@ -54,7 +57,7 @@ export function gatewayRefusal(error: {
       const ms = error.retryAfterMs;
       return new ProviderRateLimited({
         ...fields,
-        retryAt: ms !== undefined && Number.isFinite(ms) ? Date.now() + Math.max(0, ms) : null,
+        retryAt: ms !== undefined && Number.isFinite(ms) ? now + Math.max(0, ms) : null,
       });
     }
     case "CRON_JOB_NOT_FOUND":

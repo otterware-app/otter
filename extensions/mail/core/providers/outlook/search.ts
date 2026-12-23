@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 /**
  * Listing and searching on the server: pages of message ids for a label
  * (lists page past the cache while the backfill fills it), and search with
@@ -114,7 +115,7 @@ function parse(q: string): { ops: Operator[]; text: string } {
   return { ops, text };
 }
 
-function kql(accountId: string, op: Operator): string | null {
+function kql(accountId: string, op: Operator, now: number): string | null {
   const value = op.value;
   switch (op.key) {
     case "from":
@@ -136,7 +137,7 @@ function kql(accountId: string, op: Operator): string | null {
     case "older_than": {
       const age = /^(\d+)([dwmy])$/i.exec(value);
       if (!age) return null;
-      const cutoff = Date.now() - Number(age[1]) * AGE_DAYS[age[2].toLowerCase()] * DAY_MS;
+      const cutoff = now - Number(age[1]) * AGE_DAYS[age[2].toLowerCase()] * DAY_MS;
       return `received${op.key === "newer_than" ? ">=" : "<"}${day(cutoff)}`;
     }
     default:
@@ -162,11 +163,12 @@ function searchUrl(
   wanted: Wanted[],
   folder: string | null,
   maxResults: number,
+  now: number,
 ): string {
   const terms = [
     ...text.split(" ").filter(Boolean).map(term),
     ...ops.flatMap((op) => {
-      const t = kql(accountId, op);
+      const t = kql(accountId, op, now);
       return t ? [op.negated ? `NOT ${t}` : t] : [];
     }),
   ];
@@ -200,7 +202,9 @@ export const search = Effect.fnUntraced(function* (
     accountId,
     wanted.filter(({ op }) => !op.negated).map(({ label }) => label),
   );
-  const url = pageToken || searchUrl(accountId, parsed, wanted, folder, maxResults);
+  const url =
+    pageToken ||
+    searchUrl(accountId, parsed, wanted, folder, maxResults, yield* Clock.currentTimeMillis);
   const page = yield* askGraph(listing, accountId, url);
   let refs = (page.value ?? [])
     .filter((message) => {

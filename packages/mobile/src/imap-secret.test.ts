@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as accountStore from "@otter/runtime/connections/account-store";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const keychain = vi.hoisted(() => new Map<string, string>());
@@ -31,7 +32,7 @@ const secrets = keychainSecrets(service);
 beforeEach(async () => {
   keychain.clear();
   vi.clearAllMocks();
-  setPlatform({
+  setTestHost({
     files: { read: async () => null, write: async () => {} },
     secrets,
   } as unknown as Platform);

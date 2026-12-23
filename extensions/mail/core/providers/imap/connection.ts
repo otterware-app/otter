@@ -15,7 +15,7 @@ import { openImap as connectImap } from "../../protocols/imap/client.ts";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
@@ -25,7 +25,9 @@ import type { ImapSettings } from "@otter/contracts";
 
 import { mailActivity, duringActivity } from "../../activity.ts";
 import { evaluate } from "@otter/runtime/effects";
-import { platform } from "@otter/runtime/platform";
+import { Device } from "@otter/runtime/services";
+import * as FiberSet from "effect/FiberSet";
+import { subscribe } from "@otter/runtime/background";
 import { CurrentLane, requestSlots } from "@otter/runtime/connections/requests";
 import {
   ImapClient,
@@ -50,6 +52,7 @@ export type ImapAccess = { settings: ImapSettings; password: string; current(): 
 type Connection = {
   client: ImapClient | null;
   scope?: Scope.Closeable;
+  lifetime: Scope.Closeable;
   slots: ReturnType<typeof requestSlots>;
   /** Settles once the command under way has used its answer. */
   command?: Deferred.Deferred<void>;
@@ -58,10 +61,7 @@ type Connection = {
   idle?: Fiber.Fiber<void>;
 };
 
-const sockets = backendCache(() => ({
-  connections: new Map<string, Connection>(),
-  stopResume: undefined as (() => void) | undefined,
-}));
+const sockets = backendState(() => new Map<string, Connection>());
 
 export const failedServer = new WeakMap<object, { host: string; user: string }>();
 
@@ -145,49 +145,41 @@ export const openImap = Effect.fnUntraced(function* (accountId: string) {
   );
 }, Effect.mapError(imapFailure));
 
-function drop(connection: Connection) {
+const drop = Effect.fnUntraced(function* (connection: Connection) {
   const scope = connection.scope;
   connection.client = null;
   connection.scope = undefined;
-  if (scope) Effect.runSync(Scope.close(scope, Exit.void));
-}
+  if (scope) yield* Scope.close(scope, Exit.void);
+});
 
-/** After the device slept, a kept connection's socket is likely dead: the next command opens a new one. */
-function closeIdleConnections(connections: Map<string, Connection>): void {
-  for (const connection of connections.values()) {
-    if (connection.slots.busy || !connection.client) continue;
-    connection.idle?.interruptUnsafe();
-    drop(connection);
-  }
-}
-
-function connectionFor(accountId: string): Connection {
-  const active = sockets();
-  const { connections } = active;
-  active.stopResume ??= platform().onResume(() => closeIdleConnections(connections));
-  let connection = connections.get(accountId);
-  if (!connection) {
-    connection = {
-      client: null,
-      slots: requestSlots(1),
-      closed: false,
-    };
-    connections.set(accountId, connection);
-  }
+const connectionFor = Effect.fnUntraced(function* (accountId: string) {
+  const connections = yield* sockets;
+  const prior = connections.get(accountId);
+  if (prior) return prior;
+  const device = yield* Device;
+  const lifetime = yield* Scope.make();
+  const connection: Connection = { client: null, lifetime, slots: requestSlots(1), closed: false };
+  const run = yield* FiberSet.makeRuntime().pipe(Scope.provide(lifetime));
+  yield* subscribe(() =>
+    device.onResume(() => {
+      if (connection.slots.busy || !connection.client) return;
+      connection.idle?.interruptUnsafe();
+      run(drop(connection));
+    }),
+  ).pipe(
+    Scope.provide(lifetime),
+    Effect.onError(() => Scope.close(lifetime, Exit.void)),
+  );
+  connections.set(accountId, connection);
   return connection;
-}
+});
 
-function release(accountId: string, connection: Connection) {
-  if (connection.closed) return;
-  connection.slots.release();
-  if (connection.slots.busy) return;
+const closeWhenIdle = Effect.fnUntraced(function* (accountId: string, connection: Connection) {
+  if (connection.closed || connection.slots.busy) return;
   connection.idle?.interruptUnsafe();
-  if (connection.retire) {
-    Effect.runFork(closeImap(accountId));
-    return;
-  }
+  if (connection.retire) return yield* closeImap(accountId);
   if (!connection.client) return;
-  connection.idle = Effect.runFork(
+  connection.idle = yield* Effect.forkIn(
     Effect.gen(function* () {
       yield* Effect.sleep(IDLE_CLOSE_MS);
       if (connection.slots.busy || !connection.client) return;
@@ -199,8 +191,10 @@ function release(accountId: string, connection: Connection) {
         .logout()
         .pipe(Effect.ensuring(scope ? Scope.close(scope, Exit.void) : Effect.void));
     }),
+    connection.lifetime,
+    { startImmediately: true },
   );
-}
+});
 
 const isConnectionFailure = (err: unknown) =>
   isMailProtocolError(err) && (err.kind === "network" || err.kind === "timeout");
@@ -220,7 +214,7 @@ export const useImapClient = Effect.fnUntraced(function* <A>(
   const lane = yield* CurrentLane;
   yield* evaluate(() => assertMailboxActive(accountId)).pipe(Effect.mapError(imapFailure));
   const owner = captureMailbox(accountId);
-  const connection = connectionFor(accountId);
+  const connection = yield* connectionFor(accountId).pipe(Effect.mapError(imapFailure));
   const assertActive = evaluate(() => {
     owner.assertActive();
     assertMailboxActive(accountId);
@@ -229,7 +223,7 @@ export const useImapClient = Effect.fnUntraced(function* <A>(
 
   const open = Effect.gen(function* () {
     yield* assertActive;
-    drop(connection);
+    yield* drop(connection);
     const scope = yield* Scope.make();
     const client = yield* openImap(accountId).pipe(
       Scope.provide(scope),
@@ -263,11 +257,7 @@ export const useImapClient = Effect.fnUntraced(function* <A>(
     if (!reused) yield* open;
     opened?.mark("signedIn");
     return yield* run.pipe(
-      Effect.tapError(() =>
-        Effect.sync(() => {
-          if (!connection.client?.isOpen) drop(connection);
-        }),
-      ),
+      Effect.tapError(() => (connection.client?.isOpen ? Effect.void : drop(connection))),
       Effect.retry({
         schedule: Schedule.recurs(1),
         while: (error) =>
@@ -286,11 +276,19 @@ export const useImapClient = Effect.fnUntraced(function* <A>(
   // Closing the socket is what stops a command that was sent.
   const turn = Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
-      yield* restore(connection.slots.take(opened, lane, () => release(accountId, connection)));
+      yield* restore(connection.slots.take(opened, lane)).pipe(
+        Effect.onInterrupt(() => closeWhenIdle(accountId, connection)),
+      );
       connection.idle?.interruptUnsafe();
       return yield* restore(session.pipe(Effect.catch(explain))).pipe(
-        Effect.onInterrupt(() => Effect.sync(() => drop(connection))),
-        Effect.ensuring(Effect.sync(() => release(accountId, connection))),
+        Effect.onInterrupt(() => drop(connection)),
+        Effect.ensuring(
+          Effect.suspend(() => {
+            if (connection.closed) return Effect.void;
+            connection.slots.release();
+            return closeWhenIdle(accountId, connection);
+          }),
+        ),
       );
     }),
   );
@@ -363,38 +361,34 @@ export const inFolder = <T>(
   );
 
 // Do not tear down the command socket under a write the server may have accepted.
-export function suspendImap(accountId: string) {
-  const connection = sockets().connections.get(accountId);
+export const suspendImap = Effect.fnUntraced(function* (accountId: string) {
+  const connection = (yield* sockets).get(accountId);
   if (!connection) return;
   if (connection.slots.busy) connection.retire = true;
-  else Effect.runFork(closeImap(accountId));
-}
+  else yield* closeImap(accountId);
+});
 
-export function suspendImapConnections() {
-  for (const id of sockets().connections.keys()) suspendImap(id);
-}
+export const suspendImapConnections = Effect.gen(function* () {
+  for (const id of (yield* sockets).keys()) yield* suspendImap(id);
+});
 
 export const closeImap = Effect.fnUntraced(function* (accountId: string) {
-  const active = sockets();
-  const { connections } = active;
+  const connections = yield* sockets;
   const connection = connections.get(accountId);
   if (!connection) return;
   connections.delete(accountId);
   connection.closed = true;
   connection.idle?.interruptUnsafe();
   connection.slots.cancel(accountId);
-  drop(connection);
-  if (connections.size === 0) {
-    active.stopResume?.();
-    active.stopResume = undefined;
-  }
+  yield* Scope.close(connection.lifetime, Exit.void);
+  yield* drop(connection);
   // An accepted command can still be applying its result to SQLite as the socket closes.
   if (connection.command) yield* Deferred.await(connection.command);
 });
 
 export function closeImapConnections() {
   return Effect.suspend(() =>
-    Effect.forEach([...sockets().connections.keys()], closeImap, {
+    Effect.forEach([...sockets.current().keys()], closeImap, {
       concurrency: "unbounded",
       discard: true,
     }),

@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import { recordKey } from "@otter/contracts/formats";
@@ -42,17 +43,18 @@ export const renewSubscription = Effect.fnUntraced(function* (
 ): Effect.fn.Return<boolean, Error> {
   const owner = mailActivity(accountId);
   const current = yield* readSubscription(accountId);
-  if (current && current.expiration - Date.now() > RENEW_BEFORE_MS) return true;
+  if (current && current.expiration - (yield* Clock.currentTimeMillis) > RENEW_BEFORE_MS)
+    return true;
   const result = yield* Effect.result(
     Effect.gen(function* () {
       const response = yield* Effect.uninterruptible(
-        relayRequest<unknown>("POST", "/v1/outlook/watch", {
+        relayRequest("POST", "/v1/outlook/watch", {
           email: accountId,
         }),
       );
       const target = yield* evaluate(() => decodeDestination(response));
       yield* evaluate(owner.assertActive);
-      const expiration = Date.now() + LIFETIME_MS;
+      const expiration = (yield* Clock.currentTimeMillis) + LIFETIME_MS;
       const expirationDateTime = new Date(expiration).toISOString();
       let id: string | null = null;
       if (current?.notificationUrl === target.notificationUrl) {

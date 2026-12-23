@@ -13,7 +13,7 @@ import {
   REMOTE_TOOL_INSTRUCTIONS,
   agentSettings,
   hostsTools,
-  platform,
+  Device,
   logger,
   type AgentTool,
   type ToolCaller,
@@ -127,7 +127,7 @@ export function createToolHost(
 
   const lendTools = Effect.fnUntraced(function* (g: Gateway) {
     if (!g.methods.includes(TOOLS_NEXT) || !holdsAll(g.scopes)) return;
-    if (!(yield* hostsTools) && platform().kind === "mobile") return;
+    if (!(yield* hostsTools) && (yield* Device).kind === "mobile") return;
     const caller: ToolCaller = {
       mode: () => "approval-required",
       turn: () => null,

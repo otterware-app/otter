@@ -122,8 +122,8 @@ export const varysAgent = {
 } satisfies AgentType<VarysSettings>;
 
 export function createVarys(agent: AgentContext): VarysProvider {
-  const connection = varysConnection(agent);
   const activity = agentActivity();
+  const connection = varysConnection(agent, activity);
   const catalog = varysModels();
   const turns = newTurns();
   const deliveries = newDeliveries(turns);
@@ -470,7 +470,9 @@ export function createVarys(agent: AgentContext): VarysProvider {
       return Effect.gen(function* () {
         const owner = getOtterUser();
         const version = connection.version;
-        const current = () => owner === getOtterUser() && version === connection.version;
+        const current = Effect.sync(
+          () => owner === getOtterUser() && version === connection.version,
+        );
         yield* revokeGrant(
           current,
           yield* connection.client(settings).pipe(Effect.orElseSucceed(() => null)),
@@ -481,8 +483,8 @@ export function createVarys(agent: AgentContext): VarysProvider {
 
     shutdown() {
       detach();
-      activity.close();
       connection.close();
+      activity.close();
     },
   };
   return provider;

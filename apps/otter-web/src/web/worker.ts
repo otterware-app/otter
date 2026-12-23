@@ -2,8 +2,20 @@
 
 import { defect } from "@otter/contracts/rpc/transport";
 import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import { HttpBody, HttpClient, HttpClientResponse } from "effect/http";
 import { parseDemoMailboxes } from "@otter/contracts/demo";
-import { addDemoAgents, addDemoMailboxes, type Core, startCore, type Platform } from "@otter/core";
+import {
+  addDemoAgents,
+  addDemoMailboxes,
+  bindCallback,
+  type Core,
+  hostLayer,
+  httpClient,
+  relayClient,
+  startCore,
+  type Platform,
+} from "@otter/core";
 import { serializeError, type ReportTags } from "@otter/shared/error-reports";
 
 import { webExtensions } from "./extensions";
@@ -41,8 +53,9 @@ const page: Page = {
   effect: (effect, origin) => post({ type: "effect", origin, ...effect }),
   broadcast: (channel, params) => post({ type: "event", channel, params }),
   onResume(listener) {
-    resumeListeners.add(listener);
-    return () => resumeListeners.delete(listener);
+    const resume = bindCallback(listener);
+    resumeListeners.add(resume);
+    return () => resumeListeners.delete(resume);
   },
   report(level, scope, message, data) {
     if (level === "debug") return;
@@ -63,7 +76,31 @@ self.addEventListener("messageerror", () =>
   post({ type: "failed", error: "Otter couldn't read a background request." }),
 );
 
-const readMe = S.decodeUnknownSync(S.Struct({ user: S.Struct({ email: S.String }) }));
+const readMe = HttpClientResponse.schemaBodyJson(S.Struct({ user: S.Struct({ email: S.String }) }));
+
+const demoFile = Effect.fnUntraced(function* (name: "demo-mailboxes" | "demo-agents") {
+  const client = HttpClient.withScope(yield* httpClient);
+  const response = yield* client.get(new URL("/__dev/" + name, self.location.href));
+  return yield* response.text;
+}, Effect.scoped);
+
+const demoSession = Effect.fnUntraced(function* (relayUrl: string) {
+  const json = yield* demoFile("demo-mailboxes");
+  const email = parseDemoMailboxes(json)[0]?.email;
+  const client = yield* relayClient(relayUrl, "cookie");
+  const me = yield* client.get("/v1/me");
+  const signedIn = me.status >= 200 && me.status < 300 && (yield* readMe(me)).user.email === email;
+  if (email && !signedIn) {
+    const response = yield* client.post("/v1/dev/session", {
+      body: yield* HttpBody.json({ email }),
+    });
+    if (response.status < 200 || response.status >= 300)
+      return yield* Effect.fail(
+        new Error(`The relay couldn't sign in ${email} (${response.status}).`),
+      );
+  }
+  return json;
+}, Effect.scoped);
 
 /**
  * `pnpm dev:demo`: this browser is signed in to the demo's Otter account (its
@@ -71,23 +108,15 @@ const readMe = S.decodeUnknownSync(S.Struct({ user: S.Struct({ email: S.String }
  * added before the page asks for any.
  */
 async function startDemo(platform: Platform): Promise<Core> {
-  const json = await (await fetch("/__dev/demo-mailboxes")).text();
-  const email = parseDemoMailboxes(json)[0]?.email;
-  const me = await fetch(`${platform.relayUrl}/v1/me`, { credentials: "include" });
-  const signedIn = me.ok && readMe(await me.json()).user.email === email;
-  if (email && !signedIn) {
-    const response = await fetch(`${platform.relayUrl}/v1/dev/session`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
-    });
-    if (!response.ok) throw new Error(`The relay couldn't sign in ${email} (${response.status}).`);
-  }
-  const core = await startCore(platform, webExtensions);
-  await addDemoMailboxes(json).catch((err: unknown) => console.error("Demo mailboxes:", err));
-  const agents = await (await fetch(new URL("/__dev/demo-agents", self.location.href))).text();
-  void addDemoAgents(core, agents).catch((err: unknown) => console.error("Demo agents:", err));
+  const json = await Effect.runPromise(demoSession(platform.relayUrl));
+  const core = await startCore(hostLayer(platform), webExtensions);
+  await core
+    .runPromise(addDemoMailboxes(json))
+    .catch((err: unknown) => console.error("Demo mailboxes:", err));
+  const agents = await core.runPromise(demoFile("demo-agents"));
+  void core
+    .runPromise(addDemoAgents(core, agents))
+    .catch((err: unknown) => console.error("Demo agents:", err));
   return core;
 }
 
@@ -96,15 +125,15 @@ async function startDemo(platform: Platform): Promise<Core> {
  * gateways (`--agents`): then the agents are real and connect to them.
  */
 async function startFake(platform: Platform): Promise<Core> {
-  const agents = import.meta.env.DEV
-    ? await (await fetch(new URL("/__dev/demo-agents", self.location.href))).text()
-    : "{}";
+  const agents = import.meta.env.DEV ? await Effect.runPromise(demoFile("demo-agents")) : "{}";
   if (agents === "{}") {
     const { withFakeAgents } = await import("@otter/core/fake");
-    return startCore(platform, withFakeAgents(webExtensions));
+    return startCore(hostLayer(platform), withFakeAgents(webExtensions));
   }
-  const core = await startCore(platform, webExtensions);
-  void addDemoAgents(core, agents).catch((err: unknown) => console.error("Demo agents:", err));
+  const core = await startCore(hostLayer(platform), webExtensions);
+  void core
+    .runPromise(addDemoAgents(core, agents))
+    .catch((err: unknown) => console.error("Demo agents:", err));
   return core;
 }
 
@@ -113,7 +142,7 @@ const ready = webPlatform(page).then(
     ? startDemo
     : __DEMO__
       ? startFake
-      : (platform) => startCore(platform, webExtensions),
+      : (platform) => startCore(hostLayer(platform), webExtensions),
 );
 
 self.addEventListener("message", (event: MessageEvent<ToWorker>) => {

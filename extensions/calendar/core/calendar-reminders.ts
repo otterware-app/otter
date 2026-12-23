@@ -6,11 +6,12 @@ import * as FiberHandle from "effect/FiberHandle";
 import { undisturbed } from "@otter/runtime/sql-client";
 import { onShutdown, periodic, subscribe, supervised } from "@otter/runtime/background";
 import { accountDataId, captureAccount } from "@otter/runtime/account-copy";
-import { captureBackend } from "@otter/runtime/cache";
+import { captureBackend } from "@otter/runtime/scope";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { calendarRuntime, calendarSession, clearReminders } from "./session.ts";
 import { logger } from "@otter/runtime/logger";
-import { platform } from "@otter/runtime/platform";
+import { Notifications } from "@otter/runtime/services";
+import * as Clock from "effect/Clock";
 import { calendarProvider } from "./providers/index.ts";
 import type { UpcomingEvent } from "@otter/contracts";
 import type { CalendarEvent } from "./providers/provider.ts";
@@ -34,7 +35,7 @@ const FURTHEST_MS = 28 * 86_400_000;
 
 export const startCalendarReminders = Effect.gen(function* () {
   const active = captureBackend();
-  const runtime = calendarRuntime();
+  const runtime = yield* calendarRuntime;
   const check = checkReminders();
   const refresh = yield* FiberHandle.makeRuntime<never>();
   const request = (delay = 0) => {
@@ -91,10 +92,11 @@ function source(account: MailAccount, owner: () => boolean) {
 }
 
 export const checkReminders = Effect.fnUntraced(function* (
-  now = Date.now(),
+  time?: number,
 ): Effect.fn.Return<void, Error> {
-  const runtime = calendarRuntime();
+  const runtime = yield* calendarRuntime;
   if (runtime.stopped || !isUserExtensionEnabled(manifest)) return;
+  const now = time ?? (yield* Clock.currentTimeMillis);
   const { reminders } = runtime;
   const owner = captureAccount();
   const generation = ++reminders.generation;
@@ -123,7 +125,9 @@ export const checkReminders = Effect.fnUntraced(function* (
       for (const target of sources) {
         if (target.current()) yield* checkAccount(target, now, shown, reminding, upcoming);
       }
-      platform().showUpcoming?.([...upcoming.values()].sort((a, b) => a.startMs - b.startMs));
+      yield* (yield* Notifications).showUpcoming(
+        [...upcoming.values()].sort((a, b) => a.startMs - b.startMs),
+      );
     }).pipe(undisturbed);
   }).pipe(
     Effect.catch((err) =>
@@ -162,7 +166,7 @@ const checkAccount = Effect.fnUntraced(function* (
     )).filter((event) => event.status !== "cancelled" && event.response !== "declined");
     for (const event of events) {
       addUpcoming(upcoming, accountId, calendar.id, event, now);
-      if (reminding) scheduleReminders(target, calendar, event, now);
+      if (reminding) yield* scheduleReminders(target, calendar, event, now);
     }
   }
 });
@@ -191,14 +195,14 @@ function reminderMinutes(event: CalendarEvent, calendar: SyncedCalendar): number
   return event.reminders ?? calendarDefault ?? [];
 }
 
-function scheduleReminders(
+const scheduleReminders = Effect.fnUntraced(function* (
   target: Target,
   calendar: SyncedCalendar,
   event: CalendarEvent,
   now: number,
 ) {
   const timers = target.session.reminders;
-  const { fired } = calendarRuntime().reminders;
+  const { fired } = (yield* calendarRuntime).reminders;
   const { startMs } = calendarStore.timesOf(event);
   const times = reminderMinutes(event, calendar).map((minutes) => ({
     key: `${startMs}:${minutes}:${event.title}`,
@@ -207,22 +211,24 @@ function scheduleReminders(
   for (const { key, at } of times) {
     const dueBeforeNextCheck = at > now - LATE_MS && at <= now + CHECK_MS + 60_000;
     if (!dueBeforeNextCheck || fired.has(key) || timers.has(key)) continue;
-    const fire = () => {
+    const fire = Effect.gen(function* () {
       if (timers.get(key) !== timer) return;
       timers.delete(key);
       if (!target.current() || fired.has(key)) return;
       fired.set(key, at);
-      const firedAt = Date.now();
+      const firedAt = yield* Clock.currentTimeMillis;
       const tooLate = firedAt - at > LATE_MS;
       const laterOneIsDue = times.some((other) => other.at > at && other.at <= firedAt);
-      if (!tooLate && !laterOneIsDue) remind(target.account, calendar.id, event, startMs);
-    };
-    const timer: Fiber.Fiber<void> = Effect.runFork(
-      Effect.sync(fire).pipe(Effect.delay(Math.max(0, at - Date.now()))),
+      if (!tooLate && !laterOneIsDue)
+        yield* remind(target.account, calendar.id, event, startMs, firedAt);
+    });
+    const timer: Fiber.Fiber<void> = yield* Effect.forkIn(
+      Effect.delay(fire, Math.max(0, at - (yield* Clock.currentTimeMillis))),
+      (yield* calendarRuntime).scope,
     );
     timers.set(key, timer);
   }
-}
+});
 
 const DAY_MS = 86_400_000;
 
@@ -252,14 +258,15 @@ export function whenText(startMs: number, allDay: boolean, now: number): string 
   return `${day} at ${time}`;
 }
 
-function remind(
+const remind = Effect.fnUntraced(function* (
   account: MailAccount,
   calendarId: string,
   event: CalendarEvent,
   startMs: number,
-): void {
-  const when = whenText(startMs, event.allDay, Date.now());
-  platform().notify({
+  now: number,
+) {
+  const when = whenText(startMs, event.allDay, now);
+  yield* (yield* Notifications).notify({
     category: "calendar",
     title: `Calendar · ${accountLabel(account)}`,
     subtitle: event.title || "Untitled event",
@@ -267,4 +274,4 @@ function remind(
     event: { accountId: account.id, calendarId, id: event.id, startMs },
     ...(event.meetingLink ? { join: event.meetingLink } : {}),
   });
-}
+});

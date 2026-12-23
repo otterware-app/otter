@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { undisturbed } from "@otter/runtime/sql-client";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import * as Effect from "effect/Effect";
@@ -6,7 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
 import { supervised } from "@otter/runtime/background";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { broadcast } from "@otter/runtime/events";
 import { jobsByKey } from "@otter/runtime/jobs";
 import { findProvider, isSignedIn } from "../providers/index.ts";
@@ -33,31 +34,31 @@ function mailbox(accountId: string) {
 
 type Paging = ReturnType<typeof mailbox>;
 type LiveSource = Source & { state: Paging };
-const mailboxes = backendCache(() => new Map<string, Paging>());
+const mailboxes = backendState(() => new Map<string, Paging>());
 
 function paging(accountId: string) {
-  const prior = mailboxes().get(accountId);
+  const prior = mailboxes.current().get(accountId);
   if (prior?.owner.current()) return prior;
   if (prior) forgetLiveCursors(accountId);
   const state = mailbox(accountId);
-  mailboxes().set(accountId, state);
+  mailboxes.current().set(accountId, state);
   return state;
 }
 
 function current(state: Paging) {
-  return state.owner.current() && mailboxes().get(state.owner.accountId) === state;
+  return state.owner.current() && mailboxes.current().get(state.owner.accountId) === state;
 }
 
 export function forgetLiveCursors(accountId: string) {
-  const state = mailboxes().get(accountId);
+  const state = mailboxes.current().get(accountId);
   if (!state) return;
-  mailboxes().delete(accountId);
+  mailboxes.current().delete(accountId);
   state.fills.cancelAll();
   state.unread.cancelAll();
 }
 
 export function stopPaging() {
-  for (const id of mailboxes().keys()) forgetLiveCursors(id);
+  for (const id of mailboxes.current().keys()) forgetLiveCursors(id);
 }
 
 const needsLive = Effect.fnUntraced(function* ({ accountId, labelId, state }: LiveSource) {
@@ -99,22 +100,26 @@ const fillPage = Effect.fn("Mail.fillPage")(function* ({ accountId, labelId, sta
   });
 });
 
-function fill(source: LiveSource) {
-  if (!current(source.state)) return Effect.succeed(false);
-  const fiber = source.state.fills.start(source.labelId, fillPage(source));
-  return Effect.map(Fiber.await(fiber), Exit.isSuccess);
-}
+const fill = Effect.fnUntraced(function* (source: LiveSource) {
+  if (!current(source.state)) return false;
+  const fiber = yield* source.state.fills.start(
+    source.labelId,
+    fillPage(source),
+    source.state.owner.scope,
+  );
+  return Exit.isSuccess(yield* Fiber.await(fiber));
+});
 
 export const pageWithLiveFill = Effect.fn("Mail.pageWithLiveFill")(function* (
   sources: Source[],
   maxResults: number,
   read: () => Effect.Effect<{ messages: MessageSummary[]; hasMore: boolean }, Error>,
 ) {
-  const deadline = Date.now() + LIVE_BUDGET_MS;
+  const deadline = (yield* Clock.currentTimeMillis) + LIVE_BUDGET_MS;
   const readers = sources.map((source) => ({ ...source, state: paging(source.accountId) }));
   let page = yield* read();
   while (!page.hasMore && page.messages.length < maxResults) {
-    const left = deadline - Date.now();
+    const left = deadline - (yield* Clock.currentTimeMillis);
     const pending = yield* Effect.filter(readers, needsLive);
     if (left <= 0 || !pending.length) break;
     const fills = yield* Effect.forEach(pending, fill, { concurrency: 4 }).pipe(
@@ -139,8 +144,9 @@ const reconcile = Effect.fn("Mail.reconcileUnread")(function* (state: Paging, la
   if (!expected || (yield* store.countUnreadForLabel(accountId, labelId)) >= expected) return;
   if (hasPendingLabelWrites(accountId)) return;
   const last = state.checked.get(labelId);
-  if (last !== undefined && Date.now() - last < RECONCILE_COOLDOWN_MS) return;
-  state.checked.set(labelId, Date.now());
+  const now = yield* Clock.currentTimeMillis;
+  if (last !== undefined && now - last < RECONCILE_COOLDOWN_MS) return;
+  state.checked.set(labelId, now);
   const { ids } = yield* provider.listIds(accountId, {
     labelIds: [labelId, "UNREAD"],
     maxResults: Math.min(expected, 100),
@@ -158,7 +164,11 @@ const reconcile = Effect.fn("Mail.reconcileUnread")(function* (state: Paging, la
   );
 });
 
-export function reconcileUnread(accountId: string, labelId: string) {
+export const reconcileUnread = Effect.fnUntraced(function* (accountId: string, labelId: string) {
   const state = paging(accountId);
-  state.unread.start(labelId, supervised("Mail.reconcileUnread", reconcile(state, labelId)));
-}
+  yield* state.unread.start(
+    labelId,
+    supervised("Mail.reconcileUnread", reconcile(state, labelId)),
+    state.owner.scope,
+  );
+});

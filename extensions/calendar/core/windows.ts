@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import type { CalendarRange } from "@otter/contracts/calendar";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -28,7 +29,7 @@ function startOfMonth(ms: number, months: number): number {
   return new Date(date.getFullYear(), date.getMonth() + months, 1).getTime();
 }
 
-const defaultWindow = (now = Date.now()) => ({
+const defaultWindow = (now: number) => ({
   fromMs: startOfMonth(now, -3),
   toMs: startOfMonth(now, 13),
 });
@@ -92,7 +93,7 @@ const cover = Effect.fnUntraced(function* (
 ): Effect.fn.Return<boolean, CalendarSyncFailure> {
   const { accountId } = session;
   const state = calendarState(session, calendarId);
-  const { covering } = calendarRuntime();
+  const { covering, scope } = yield* calendarRuntime;
   for (;;) {
     yield* calendarValue(session.assertActive);
     const current = yield* store.windowOf(accountId, calendarId);
@@ -102,7 +103,7 @@ const cover = Effect.fnUntraced(function* (
       yield* Fiber.await(pending);
       continue;
     }
-    const base = current ?? defaultWindow();
+    const base = current ?? defaultWindow(yield* Clock.currentTimeMillis);
     const wanted = {
       fromMs: fromMs < base.fromMs ? startOfMonth(fromMs, -1) : base.fromMs,
       toMs: toMs > base.toMs ? startOfMonth(toMs, 2) : base.toMs,
@@ -114,7 +115,7 @@ const cover = Effect.fnUntraced(function* (
       state.failure = undefined;
       changed(session);
     }).pipe(Effect.withSpan("Calendar.cover"), Effect.provideService(CurrentLane, lane));
-    const exit = yield* Fiber.await(covering.start(state, load));
+    const exit = yield* Fiber.await(yield* covering.start(state, load, scope));
     yield* calendarValue(session.assertActive);
     yield* exit;
     return true;
@@ -188,7 +189,7 @@ export const syncCalendar = Effect.fnUntraced(function* (
   calendarId: string,
 ): Effect.fn.Return<boolean, CalendarSyncFailure> {
   const { accountId } = session;
-  const today = defaultWindow();
+  const today = defaultWindow(yield* Clock.currentTimeMillis);
   if (yield* cover(session, calendarId, today.fromMs, today.toMs)) return true;
   yield* calendarValue(session.assertActive);
   const window = yield* store.windowOf(accountId, calendarId);

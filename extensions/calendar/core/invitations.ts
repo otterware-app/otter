@@ -49,7 +49,7 @@ export function invitations(accountId: string, target?: Destination) {
         return yield* Effect.fail(
           new OperationFailed({ message: "This invitation isn't in your calendar." }),
         );
-      syncAccountSoon(source, 0);
+      yield* syncAccountSoon(source, 0);
     }, Effect.uninterruptible),
     added: Effect.fnUntraced(function* (uid: string) {
       yield* calendarValue(assertActive);
@@ -71,7 +71,7 @@ export function invitations(accountId: string, target?: Destination) {
         ? yield* events.create({ ...target, calendarId: target.calendarId, input })
         : yield* provider.createEvent(target.accountId, input, false);
       yield* calendarValue(assertActive);
-      if (!target.calendarId) syncAccountSoon(destination, 0);
+      if (!target.calendarId) yield* syncAccountSoon(destination, 0);
       const added: Added = { ...target, eventId: created.id, htmlLink: created.htmlLink };
       yield* setKv(addedKey(uid), JSON.stringify(added));
     }, Effect.uninterruptible),

@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
-import * as Queue from "effect/Queue";
+import * as Clock from "effect/Clock";
+import * as Latch from "effect/Latch";
 import type * as Fiber from "effect/Fiber";
 /**
  * What Hermes has for you that no message of yours asked for, as runs of the agent's own
@@ -78,7 +79,7 @@ export type Deliveries = {
   runs: Runs;
   watching: Watching | null;
   poll?: Fiber.Fiber<never>;
-  updates: Queue.Queue<void>;
+  updates: Latch.Latch;
   checkedAt: number;
   /** Sessions already shown, or with nothing to show. */
   seen: Set<string>;
@@ -92,8 +93,8 @@ export const newDeliveries = (agent: AgentContext, runs: Runs): Deliveries => ({
   agent,
   runs,
   watching: null,
-  updates: Effect.runSync(Queue.dropping<void>(1)),
-  checkedAt: 0,
+  updates: Latch.makeUnsafe(),
+  checkedAt: -Infinity,
   seen: new Set(),
   readAt: new Map(),
   ownTo: new Map(),
@@ -125,7 +126,7 @@ const newChats = Effect.fnUntraced(function* (
   sessions: readonly RawSession[],
   deliveryOf: (session: RawSession) => ChatDelivery | null,
 ) {
-  const since = Date.now() - BACKLOG_MS;
+  const since = (yield* Clock.currentTimeMillis) - BACKLOG_MS;
   for (const session of sessions) {
     if (!d.watching) return;
     const id = String(session.id ?? "");
@@ -220,7 +221,7 @@ function showNewRows(
     w.started({
       sessionId: id,
       requestId: `${DELIVERED}${id}@${(added[0].id ?? 1) - 1}`,
-      deliveredAt: toMillis(added.at(-1)?.timestamp) || Date.now(),
+      deliveredAt: toMillis(added.at(-1)?.timestamp) || d.runs.activity.now(),
       delivery: { kind: "message", from: "Hermes" },
     });
   }
@@ -271,8 +272,8 @@ const checkDeliveries = Effect.fn("Hermes.checkDeliveries")(function* (d: Delive
 
 function check(d: Deliveries) {
   if (!d.watching) return;
-  d.checkedAt = Date.now();
-  Queue.offerUnsafe(d.updates, undefined);
+  d.checkedAt = d.runs.activity.now();
+  d.updates.openUnsafe();
 }
 
 // Relay hints during a check need one follow-up, even if several arrive at once.
@@ -284,7 +285,8 @@ function watch(d: Deliveries) {
       );
       return yield* Effect.forever(
         Effect.gen(function* () {
-          yield* Queue.take(d.updates);
+          yield* d.updates.await;
+          yield* d.updates.close;
           yield* checkDeliveries(d).pipe(
             Effect.catch(() =>
               Effect.sync(() => logger.info("agent", "hermes deliveries unavailable")),
@@ -304,7 +306,7 @@ export function watchDeliveries(
 ): void {
   d.watching = { sessions: new Map(sessions.map((s) => [s.id, { ...s }])), started, read };
   d.poll ??= d.runs.activity.run(watch(d));
-  if (Date.now() - d.checkedAt > RECHECK_MS) check(d);
+  if (d.runs.activity.now() - d.checkedAt > RECHECK_MS) check(d);
 }
 
 /** Otter's relay says Hermes delivered something: look now. */
@@ -314,7 +316,7 @@ export function deliveredNow(d: Deliveries): void {
 
 export function stopWatching(d: Deliveries): void {
   d.watching = null;
-  d.checkedAt = 0;
+  d.checkedAt = -Infinity;
   d.poll?.interruptUnsafe();
   d.poll = undefined;
 }

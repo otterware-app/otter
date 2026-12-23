@@ -1,3 +1,4 @@
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { expect, it, vi } from "vite-plus/test";
@@ -11,29 +12,34 @@ const remote = {
 };
 
 it("commits in part order when parallel chunks finish out of order", async () => {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const gate = Deferred.makeUnsafe<void>();
   const ranges: number[][] = [];
   const complete = vi.fn();
+  const progress = vi.fn();
   await Effect.runPromise(
     uploadBytes(remote, 8, {
       concurrency: 2,
-      put: async ({ url, start, end }) => {
-        const partNumber = Number(new URL(url).searchParams.get("part"));
-        ranges.push([start, end]);
-        if (partNumber === 1) await gate;
-        if (partNumber === 3) release();
-        return { data: { partNumber, etag: "part-" + partNumber } };
-      },
-      complete: async (url, parts) => complete(url, parts),
+      progress,
+      put: ({ url, start, end }) =>
+        Effect.gen(function* () {
+          const partNumber = Number(new URL(url).searchParams.get("part"));
+          ranges.push([start, end]);
+          if (partNumber === 1) yield* Deferred.await(gate);
+          if (partNumber === 3) yield* Deferred.succeed(gate, undefined);
+          return { data: { partNumber, etag: "part-" + partNumber } };
+        }),
+      complete: (url, parts) => Effect.sync(() => complete(url, parts)),
     }),
   );
   expect(ranges).toEqual([
     [0, 3],
     [3, 6],
     [6, 8],
+  ]);
+  expect(progress.mock.calls.toSorted()).toEqual([
+    [1, 3],
+    [2, 3],
+    [3, 3],
   ]);
   expect(complete).toHaveBeenCalledWith(
     remote.uploadUrl + "/complete",
@@ -46,7 +52,7 @@ it("refuses a receipt for the wrong part and never calls complete", async () => 
   await expect(
     Effect.runPromise(
       uploadBytes(remote, 3, {
-        put: async () => ({ data: { partNumber: 2, etag: "wrong" } }),
+        put: () => Effect.succeed({ data: { partNumber: 2, etag: "wrong" } }),
         complete,
       }),
     ),
@@ -58,17 +64,19 @@ it("aborts in-flight parts and discards the draft on interruption", async () => 
   const controller = new AbortController();
   const signals: AbortSignal[] = [];
   const complete = vi.fn();
-  const discard = vi.fn(async () => {});
+  const discard = vi.fn(() => Effect.void);
   const published = Effect.runPromiseExit(
     publishDraft(
-      async () => "draft",
+      Effect.succeed("draft"),
       () =>
         uploadBytes(remote, 9, {
           concurrency: 2,
-          put: ({ signal }) =>
-            new Promise((_, reject) => {
+          put: () =>
+            Effect.promise((signal) => {
               signals.push(signal);
-              signal.addEventListener("abort", () => reject(signal.reason));
+              return new Promise<never>((_, reject) =>
+                signal.addEventListener("abort", () => reject(signal.reason)),
+              );
             }),
           complete,
         }),
@@ -92,15 +100,10 @@ it("interrupts a sibling transfer on a failed part without masking the error", a
     Effect.runPromise(
       uploadBytes(remote, 9, {
         concurrency: 2,
-        put: async ({ start, signal }) => {
-          if (start) throw failed;
-          return new Promise((_, reject) =>
-            signal.addEventListener("abort", () => {
-              cancelled();
-              reject(signal.reason);
-            }),
-          );
-        },
+        put: ({ start }) =>
+          start
+            ? Effect.fail(failed)
+            : Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(cancelled))),
         complete,
       }),
     ),
@@ -130,10 +133,12 @@ it.each([
   { reason: "an empty upload URL", files: [first, { ...second, uploadUrl: "" }] },
   { reason: "a reused upload URL", files: [first, { ...second, uploadUrl: first.uploadUrl }] },
 ])("rejects a session with $reason before sending any bytes", async ({ files }) => {
-  const post = vi.fn(async () => ({
-    data: { id: "session", artifactId: "artifact", expiresAt: "2030-01-01T00:00:00Z", files },
-  }));
-  const put = vi.fn(async () => {});
+  const post = vi.fn(() =>
+    Effect.succeed({
+      data: { id: "session", artifactId: "artifact", expiresAt: "2030-01-01T00:00:00Z", files },
+    }),
+  );
+  const put = vi.fn(() => Effect.void);
   await expect(
     Effect.runPromise(
       publishVersion("artifact", version, {
@@ -157,12 +162,12 @@ it("refuses an empty multipart file without sending or completing any parts", as
 });
 
 it("discards only failed drafts and preserves the publish error if cleanup fails", async () => {
-  const discard = vi.fn().mockRejectedValue(new Error("unavailable"));
+  const discard = vi.fn(() => Effect.fail(new Error("unavailable")));
   const publish = vi
     .fn()
     .mockReturnValueOnce(Effect.succeed("published"))
     .mockReturnValueOnce(Effect.fail(new Error("upload failed")));
-  const send = () => Effect.runPromise(publishDraft(async () => "draft", publish, discard));
+  const send = () => Effect.runPromise(publishDraft(Effect.succeed("draft"), publish, discard));
   expect(await send()).toBe("published");
   expect(discard).not.toHaveBeenCalled();
   await expect(send()).rejects.toThrow("upload failed");

@@ -1,7 +1,8 @@
+import { mockHttp, mockTransport } from "@otter/runtime/testing";
 import { gate } from "@otter/runtime/testing";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { DEMO_OUTLOOK_ACCOUNT } from "@otter/shared/demo-mailboxes";
-import { demoMicrosoftAuth, installFakeOutlook } from "../fake/outlook.ts";
+import { installFakeOutlook } from "../fake/outlook.ts";
 import { boot, work } from "./connection-host.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -14,11 +15,11 @@ it("discovers, syncs and sends through one Microsoft connection, and removes onl
     {},
     ["mail"],
   );
-  await installFakeOutlook(platform.files);
-  const auth = demoMicrosoftAuth();
+  const { request, microsoft: auth } = await installFakeOutlook(platform.files, mockTransport());
+  mockHttp(request);
   const remove = vi.spyOn(auth, "removeTokens");
   const token = vi.spyOn(auth, "getAccessToken");
-  platform.microsoft = auth;
+  Object.assign(platform.microsoft!, auth);
   const connection = { provider: "microsoft", id: accountId, owner: null };
   const discover = () => backend.invoke("gmail:listSharedMailboxes", { accountId });
   const add = (email: string, userId?: string) =>
@@ -83,7 +84,7 @@ it("keeps address-only consent separate and discards checks that outlive the con
   const { backend } = await boot([{ ...work, sharedMail: "address" }], [], {}, ["mail"]);
   const started = gate();
   const inbox = gate();
-  vi.stubGlobal("fetch", async (input: string) => {
+  mockHttp(async (input: string) => {
     if (String(input).includes("/users/team%40contoso.example/mailFolders/inbox")) {
       started.resolve();
       await inbox.promise;

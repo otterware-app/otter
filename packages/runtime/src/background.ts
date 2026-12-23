@@ -37,6 +37,15 @@ export const BackendScope = Context.Reference<Scope.Scope | undefined>("otter/Ba
   defaultValue: () => undefined,
 });
 
+export function forkForBackend<A, E, R>(
+  work: Effect.Effect<A, E, R>,
+  options?: { startImmediately?: boolean },
+) {
+  return Effect.flatMap(BackendScope, (scope) =>
+    scope ? Effect.forkIn(work, scope, options) : Effect.forkDetach(work, options),
+  );
+}
+
 /** Requests may finish before a refresh. Standalone callers wait when they have no backend scope. */
 export function background<A, E>(name: string, work: Effect.Effect<A, E>) {
   return Effect.flatMap(BackendScope, (scope) => {

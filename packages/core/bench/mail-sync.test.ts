@@ -1,4 +1,4 @@
-import * as Effect from "effect/Effect";
+import type { Core } from "../src/core.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { loadavg, tmpdir } from "node:os";
@@ -188,8 +188,8 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
     `syncs ${MESSAGES} messages, then ${CHANGES} changes`,
     { timeout: 4 * 3_600_000 },
     async () => {
-      const { stageLargeGmailChanges, withFakeServices } = await import("../src/fake/index.ts");
-      const { startCore } = await import("../src/index.ts");
+      const { withFakeServices } = await import("../src/fake/index.ts");
+      const { startCore, hostLayer } = await import("../src/index.ts");
       const mailSync = await import("@otter/extension-mail/core/sync/mail-sync");
       const store = await import("@otter/extension-mail/core/storage/mail-store");
       const unused = () => {
@@ -224,11 +224,12 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
           },
           { gmailMessages: MESSAGES },
         );
-      const status = () => Effect.runPromise(mailSync.getSyncStatus(seed.email));
+      let core!: Core;
+      const status = () => core.runPromise(mailSync.getSyncStatus(seed.email));
       const settled = async () =>
         (await status()).fullSyncDone &&
         !(await status()).syncing &&
-        (await Effect.runPromise(store.getKv(`spamTrashBackfilled:${seed.email}`))) === "1";
+        (await core.runPromise(store.getKv(`spamTrashBackfilled:${seed.email}`))) === "1";
 
       const profileEnabled = process.env.OTTER_BENCH_PROFILE === "1";
       const session = profileEnabled ? new Session() : null;
@@ -269,7 +270,7 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
       const listReads: { initial: number[]; steady: number[] } = { initial: [], steady: [] };
       async function readInbox(reads: number[], offset: number) {
         const startedAt = now();
-        const page = await Effect.runPromise(
+        const page = await core.runPromise(
           store.getThreadsPage(seed.email, "INBOX", offset, PAGE_SIZE),
         );
         reads.push(now() - startedAt);
@@ -296,13 +297,15 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
         throw new Error("Timed out waiting for sync");
       }
 
+      let stageLargeGmailChanges: Awaited<ReturnType<typeof fixture>>["stageLargeGmailChanges"];
       const firstSync = await measure(async (startedAt) => {
         const fixtureSampler = lagSampler();
         const { microsoft: _outlook, ...gmailOnly } = await fixture();
+        stageLargeGmailChanges = gmailOnly.stageLargeGmailChanges;
         const coreStartedAt = now();
         const { longest: _samples, ...lag } = fixtureSampler.stop();
         fixtureStartup = { durationMs: round(coreStartedAt - startedAt), ...lag };
-        const core = await startCore(gmailOnly, [], { modules: ["mail"] });
+        core = await startCore(hostLayer(gmailOnly, ["mail"]));
         onTestFinished(() => core.shutdown());
         await scrollUntil(listReads.initial, settled, () => {
           const shownAt = now();
@@ -311,7 +314,7 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
         });
         expect(firstRowsMs).toBeGreaterThan(0);
       });
-      const cached = await Effect.runPromise(store.countAllMessages(seed.email));
+      const cached = await core.runPromise(store.countAllMessages(seed.email));
       const pages = (pragma: string) => Number(database.prepare(`PRAGMA ${pragma}`).get()![pragma]);
       const databaseMB = round((pages("page_count") * pages("page_size")) / 1_048_576);
       expect(cached).toBeGreaterThanOrEqual(MESSAGES);
@@ -322,14 +325,14 @@ describe.skipIf(!process.env.OTTER_BENCH)("Gmail sync on one thread", () => {
       });
       const before = (await status()).revision;
       const steadyState = await measure(async () => {
-        mailSync.syncAccount(seed.email, { force: true, trigger: "push" });
+        await core.runPromise(mailSync.syncAccount(seed.email, { force: true, trigger: "push" }));
         await scrollUntil(
           listReads.steady,
           async () => (await status()).revision > before && !(await status()).syncing,
         );
       });
       expect((await status()).error).toBeNull();
-      expect(await Effect.runPromise(store.countAllMessages(seed.email))).toBe(expectedCount);
+      expect(await core.runPromise(store.countAllMessages(seed.email))).toBe(expectedCount);
 
       const results = {
         messages: MESSAGES,

@@ -1,3 +1,4 @@
+import * as FiberSet from "effect/FiberSet";
 import * as Effect from "effect/Effect";
 import { watchExtension } from "@otter/runtime/extensions";
 import { registerResource } from "@otter/runtime/connections/resources";
@@ -21,12 +22,15 @@ export const openCalendar = Effect.gen(function* () {
   if (!runs("calendar")) return;
   const stop = openCalendarSync();
   yield* Effect.addFinalizer(() => stop);
+  const run = yield* FiberSet.makeRuntime();
   yield* subscribe(() =>
-    onUiPreferencesChanged((next) => followCalendarsOff(next["calendar:off"])),
+    onUiPreferencesChanged((next) =>
+      run(supervised("Calendar.preferences", followCalendarsOff(next["calendar:off"]))),
+    ),
   );
   yield* subscribe(() =>
     onExtensionChange(manifest, (enabled) => {
-      if (!enabled) pauseCalendars();
+      if (!enabled) run(supervised("Calendar.pause", pauseCalendars));
     }),
   );
   return { operations: calendar, start: Effect.asVoid(watchExtension(manifest, start)) };

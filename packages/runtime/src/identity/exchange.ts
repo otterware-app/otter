@@ -73,7 +73,7 @@ export const exchange = Effect.fn("Identity.exchange")(function* (
     const mutations = yield* openBatch(queued);
     if (!(yield* current)) return;
     const reply = yield* Effect.result(
-      relayRequest<unknown>("POST", "/v1/agent-sync", { client, since, mutations }),
+      relayRequest("POST", "/v1/agent-sync", { client, since, mutations }),
     );
     if (!(yield* current)) return;
     if (reply._tag === "Failure") {

@@ -1,5 +1,6 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import { attempt, getOtterUser, platform, utf8Decode } from "@otter/core/extension-kit";
+import { attempt, Device, Files, getOtterUser, utf8Decode } from "@otter/core/extension-kit";
 import { DEFAULT_API_URL } from "@otter/contracts/drive";
 import type { DrivePreview } from "../shared/operations.ts";
 import * as answers from "./answers.ts";
@@ -71,14 +72,16 @@ const openFromDrive = Effect.fnUntraced(function* (
   versionNumber: number | undefined,
 ) {
   if (known && readsContent(known)) return yield* draw(document, known, "");
-  const keepsKnown = known !== null && keepsVersion(known, "");
-  const keptKnown = keepsKnown ? yield* keep(document, known) : null;
+  const { uri } = yield* Files;
+  const keepsKnown = uri && known && keepsVersion(known, "");
+  const keptKnown = keepsKnown ? yield* keep(document, known, uri) : null;
   if (keptKnown) return keptKnown;
 
-  const page = yield* drivePage(document, known, versionNumber);
+  const listed = known && listedPage(document, known, yield* Clock.currentTimeMillis);
+  const page = listed ?? (yield* askForPage(document, versionNumber));
   const keptPage =
-    !keepsKnown && keepsVersion(page.version, page.contentType)
-      ? yield* keep(document, page.version)
+    uri && !keepsKnown && keepsVersion(page.version, page.contentType)
+      ? yield* keep(document, page.version, uri)
       : null;
   return keptPage ?? drawnByDrive(page) ?? (yield* draw(document, page.version, page.contentType));
 });
@@ -118,19 +121,14 @@ function drawnByDrive({ url, expiresAt, contentType, version }: answers.Page): D
   return null;
 }
 
-function drivePage(
-  document: OpenDocument,
-  known: VersionFile | null,
-  versionNumber: number | undefined,
-) {
-  const listed = known && listedPage(document, known);
-  return listed ? Effect.succeed(listed) : askForPage(document, versionNumber);
-}
-
-function listedPage({ auth, id }: OpenDocument, version: VersionFile): answers.Page | null {
+function listedPage(
+  { auth, id }: OpenDocument,
+  version: VersionFile,
+  now: number,
+): answers.Page | null {
   const link = auth.cache.links.get(id);
   if (link?.version !== version.number) return null;
-  const lastsAMinute = Date.parse(link.expiresAt) > Date.now() + 60_000;
+  const lastsAMinute = Date.parse(link.expiresAt) > now + 60_000;
   return lastsAMinute ? { ...link, version } : null;
 }
 
@@ -156,7 +154,7 @@ const draw = Effect.fnUntraced(function* (
   version: VersionFile,
   listedType: string,
 ) {
-  const since = local.keeping();
+  const since = yield* local.keeping;
   const { type, bytes } = yield* contentOf(document, version);
   const shown = yield* attempt(() => drawContent(bytes, listedType || type, version.entryPath));
   yield* local.saveDocument(keptVersion(document, version.number), shown, since);
@@ -205,14 +203,12 @@ export const keeps = (
   contentType: string,
   byteSize: number,
 ) =>
-  platform().files.uri !== undefined &&
-  byteSize <= MAX_KEPT &&
-  (kind === "image" || (kind === "frame" && isPdf(entryPath, contentType)));
+  byteSize <= MAX_KEPT && (kind === "image" || (kind === "frame" && isPdf(entryPath, contentType)));
 
 export const kept = Effect.fnUntraced(function* (version: local.Kept) {
   const shown = yield* local.savedDocument(version);
   if (shown) return shown;
-  const uri = platform().files.uri;
+  const { uri } = yield* Files;
   const file = uri ? yield* local.keptFile(version) : null;
   return file && uri ? fileAt(uri(file), file.endsWith(".pdf")) : null;
 });
@@ -226,9 +222,13 @@ const fileAt = (url: string, pdf: boolean): DrivePreview => ({
  * Keeps the version's file and gives where it is, or null when it isn't what it said: a "PDF"
  * that isn't one stays on Drive's host, as the app's web view would read any file it's given.
  */
-const keep = Effect.fnUntraced(function* (document: OpenDocument, version: VersionFile) {
+const keep = Effect.fnUntraced(function* (
+  document: OpenDocument,
+  version: VersionFile,
+  uri: (path: string) => string,
+) {
   const { entryPath } = version;
-  const since = local.keeping();
+  const since = yield* local.keeping;
   const { type, bytes } = yield* contentOf(document, version);
   const pdf = isPdf(entryPath, type);
   if (pdf && utf8Decode(bytes.subarray(0, 5)) !== "%PDF-") return null;
@@ -238,7 +238,7 @@ const keep = Effect.fnUntraced(function* (document: OpenDocument, version: Versi
     bytes,
     since,
   );
-  return fileAt(platform().files.uri!(path), pdf);
+  return fileAt(uri(path), pdf);
 });
 
 function imageExtension(entryPath: string) {
@@ -256,7 +256,7 @@ export const stream = Effect.fnUntraced(function* (
   folderId?: string,
   versionNumber?: number,
 ) {
-  if (platform().kind !== "mobile")
+  if ((yield* Device).kind !== "mobile")
     return yield* Effect.fail(new Error("Only the iPhone app plays videos itself."));
   const { auth, folder, raw } = yield* documentAccess(id, folderId);
   const number = versionNumber ?? raw.currentVersion?.number;

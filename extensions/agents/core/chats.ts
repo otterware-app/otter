@@ -6,7 +6,6 @@ import * as G from "effect/SchemaGetter";
 import * as FiberSet from "effect/FiberSet";
 import { subscribe } from "@otter/runtime/background";
 import { chatMetadata } from "@otter/contracts/rpc/agents";
-import type { ChatDevice as Device } from "@otter/contracts/agent-operations";
 import { chatKey, turnKey, type AgentMutation, type ChatRecord } from "@otter/contracts/agent-sync";
 import {
   LOCAL_AGENT_KINDS,
@@ -18,7 +17,7 @@ import {
 } from "@otter/contracts/chats";
 import { matchMessage, messageSnippet, messageTokens } from "@otter/shared/chat-search";
 
-import { platform } from "@otter/runtime/platform";
+import { Device } from "@otter/runtime/services";
 import { AccountChanged, activeAccountDataId, captureAccount } from "@otter/runtime/account-copy";
 import {
   accountDb,
@@ -85,10 +84,9 @@ const readMessages = S.decodeUnknownEffect(
 
 const record = (id: string) => entry(chatKey(id), storedChat);
 
-const device = Effect.map(deviceId, (id): Device => ({
-  id,
-  name: platform().deviceName ?? "This computer",
-}));
+const device = Effect.gen(function* () {
+  return { id: yield* deviceId, name: (yield* Device).deviceName ?? "This computer" };
+});
 
 const STREAMING_PUSH_MS = 300;
 

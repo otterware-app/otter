@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import type { ResultsTo, ScheduledTaskInput } from "@otter/contracts/scheduled";
 
 import * as scheduling from "../scheduling.ts";
@@ -45,7 +46,7 @@ function resultsToOf(raw: unknown): ResultsTo {
 }
 
 // An edit can keep the gateway's existing interval, past run or extended cron expression.
-function scheduleOf(raw: unknown, editing: boolean): ScheduledTaskInput["schedule"] {
+function scheduleOf(raw: unknown, editing: boolean, now: number): ScheduledTaskInput["schedule"] {
   const missing = "Choose when it runs.";
   if (!isObject(raw)) throw new Error(missing);
   switch (raw.kind) {
@@ -62,17 +63,14 @@ function scheduleOf(raw: unknown, editing: boolean): ScheduledTaskInput["schedul
       const ms = raw.everyMs;
       if (typeof ms !== "number" || ms < (editing ? 1000 : 60_000)) throw new Error(missing);
       const everyMs = Math.round(ms);
-      if (
-        !Number.isSafeInteger(everyMs) ||
-        !Number.isFinite(new Date(Date.now() + everyMs).getTime())
-      )
+      if (!Number.isSafeInteger(everyMs) || !Number.isFinite(new Date(now + everyMs).getTime()))
         throw new Error(missing);
       return { kind: "every", everyMs };
     }
     case "at": {
       const at = Date.parse(text(raw.at));
       if (!Number.isFinite(at)) throw new Error(missing);
-      if (!editing && at <= Date.now()) throw new Error("Pick a time in the future.");
+      if (!editing && at <= now) throw new Error("Pick a time in the future.");
       return { kind: "at", at: new Date(at).toISOString() };
     }
     default:
@@ -80,11 +78,15 @@ function scheduleOf(raw: unknown, editing: boolean): ScheduledTaskInput["schedul
   }
 }
 
-export function scheduledTaskInputOf(raw: unknown, editing = false): ScheduledTaskInput {
+export function scheduledTaskInputOf(
+  raw: unknown,
+  now: number,
+  editing = false,
+): ScheduledTaskInput {
   if (!isObject(raw)) throw new Error("Give the task a name.");
   const name = required(raw.name, "Give the task a name.");
   if (name.length > MAX_TASK_NAME) throw new Error("That name is too long.");
-  const task: ScheduledTaskInput = { name, schedule: scheduleOf(raw.schedule, editing) };
+  const task: ScheduledTaskInput = { name, schedule: scheduleOf(raw.schedule, editing, now) };
   if (raw.prompt !== undefined) {
     const prompt = required(raw.prompt, "Say what the agent should do.");
     if (prompt.length > MAX_TASK_PROMPT) throw new Error("That's too long for a task.");
@@ -102,12 +104,14 @@ export function scheduledTaskInputOf(raw: unknown, editing = false): ScheduledTa
 export const scheduledOperations = {
   scheduled: () => scheduling.listScheduledTasks,
   saveScheduled: (p) =>
-    validated(() => {
-      const provider = providerOf(p);
-      const id = p.id === null ? null : taskId(p.id);
-      const task = scheduledTaskInputOf(p.task, id !== null);
-      return Effect.map(scheduling.saveScheduledTask(provider, id, task), (id) => ({ id }));
-    }),
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      validated(() => {
+        const provider = providerOf(p);
+        const id = p.id === null ? null : taskId(p.id);
+        const task = scheduledTaskInputOf(p.task, now, id !== null);
+        return Effect.map(scheduling.saveScheduledTask(provider, id, task), (id) => ({ id }));
+      }),
+    ),
   setScheduledEnabled: (p) =>
     command(() => {
       const provider = providerOf(p);

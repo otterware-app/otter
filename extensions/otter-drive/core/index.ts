@@ -4,7 +4,6 @@ import * as FiberSet from "effect/FiberSet";
 import {
   background,
   evaluate,
-  interactionsFor,
   onDriveChange,
   onOtterAccountChange,
   subscribe,
@@ -122,11 +121,9 @@ const operations = {
     validated(() => drive.setArchived(id(p), folder(p), p?.archived === true)),
   "otterDrive:thumbnail": (p) => validated(() => drive.thumbnail(id(p), folder(p))),
   "otterDrive:download": (p, origin) =>
-    validated(() =>
-      drive.download(id(p), folder(p), versionOf(p), interactionsFor(origin).userFiles),
-    ),
+    validated(() => drive.download(id(p), folder(p), versionOf(p), origin)),
   "otterDrive:uploadVersion": (p, origin) =>
-    validated(() => drive.uploadNewVersion(id(p), folder(p), interactionsFor(origin).userFiles)),
+    validated(() => drive.uploadNewVersion(id(p), folder(p), origin)),
   "otterDrive:move": (p) =>
     validated(() => {
       const to = text(p?.destination, 200);
@@ -260,7 +257,7 @@ const operations = {
       return drive.promoteVersion(id(p), folder(p), number);
     }),
   "otterDrive:uploadPicked": (p, origin) =>
-    validated(() => drive.uploadPicked(needFolder(p), interactionsFor(origin).userFiles)),
+    validated(() => drive.uploadPicked(needFolder(p), origin)),
   "otterDrive:uploadBytes": (p) =>
     validated(() => {
       const name = text(p?.name, 255);

@@ -1,12 +1,13 @@
+import * as Clock from "effect/Clock";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { CalendarEvent } from "./providers/provider.ts";
 
 import { bindAccountEvents } from "@otter/runtime/account-copy";
-import { forgetBackendCaches } from "@otter/runtime/cache";
+import { resetTestHost } from "@otter/runtime/testing";
 import { closeMailbox, mailboxSession } from "@otter/runtime/connections/session";
-import { answering, gate } from "@otter/runtime/testing";
+import { answering, gate, testClock } from "@otter/runtime/testing";
 import { calendarSession, closeCalendarAccount } from "./session.ts";
 
 const notify = vi.fn();
@@ -23,7 +24,8 @@ let changeSettings: SettingsListener | undefined;
 let changeCalendar: ((id: string) => void) | undefined;
 let changePreferences: ((ui: Record<string, string>) => void) | undefined;
 
-vi.mock("@otter/runtime/platform", () => ({ platform: () => ({ notify, showUpcoming }) }));
+import { setTestHost } from "@otter/runtime/testing";
+setTestHost({ notify, showUpcoming });
 vi.mock("@otter/runtime/preferences/settings-store", () => ({
   readSettings: Effect.sync(() => ({ calendarReminders: reminders })),
   onSettingsChanged: (listener: SettingsListener) => {
@@ -97,8 +99,13 @@ const event = (title: string, inMinutes: number, extra: Partial<CalendarEvent> =
     ...extra,
   }) as CalendarEvent;
 
-afterEach(() => {
-  forgetBackendCaches();
+let time: Awaited<ReturnType<typeof testClock>>;
+beforeEach(async () => {
+  time = await testClock();
+  await time.adjust(NOW);
+});
+afterEach(async () => {
+  resetTestHost();
   accounts.mockReset();
   preferences.mockReset();
   notify.mockReset();
@@ -107,21 +114,20 @@ afterEach(() => {
   shared = [];
   shown = {};
   reminders = true;
-  vi.useRealTimers();
+  await time.close();
 });
 
 describe("calendar reminders", () => {
   it("reminds 10 minutes before, once, for events you're going to", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [
       event("Standup", 12, { location: "Room 4" }),
       event("Declined", 12, { response: "declined" }),
       event("Off site", 12, { allDay: true }),
     ];
-    await Effect.runPromise(checkReminders(NOW));
-    await vi.advanceTimersByTimeAsync(60_000);
+    await time.run(checkReminders(NOW));
+    await time.adjust(60_000);
     expect(notify).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(60_000);
+    await time.adjust(60_000);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith({
       category: "calendar",
@@ -136,56 +142,51 @@ describe("calendar reminders", () => {
       },
     });
 
-    await Effect.runPromise(checkReminders(Date.now()));
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await time.run(checkReminders(time.clock.currentTimeMillisUnsafe()));
+    await time.adjust(5 * 60_000);
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
   it("says nothing with reminders off", async () => {
-    vi.useFakeTimers({ now: NOW });
     reminders = false;
     events = [event("Review", 5)];
-    await Effect.runPromise(checkReminders(NOW));
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await time.run(checkReminders(NOW));
+    await time.adjust(10 * 60_000);
     expect(notify).not.toHaveBeenCalled();
   });
 
   it("reminds only of your own calendars' events, not a colleague's shared with you", async () => {
-    vi.useFakeTimers({ now: NOW });
     shared = [event("Their 1:1", 12)];
-    await Effect.runPromise(checkReminders(NOW));
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await time.run(checkReminders(NOW));
+    await time.adjust(10 * 60_000);
     expect(notify).not.toHaveBeenCalled();
   });
 
   it("follows what the Calendar turned on and off", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Retro", 12)];
     shown = { "me@work.com|primary": false, "me@work.com|holidays": true };
-    await Effect.runPromise(checkReminders(NOW));
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await time.run(checkReminders(NOW));
+    await time.adjust(10 * 60_000);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ subtitle: "Holiday" }));
   });
 
   it("says nothing of a mailbox whose group is hidden", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Planning", 12)];
     shown = { "group:me@work.com": false };
-    await Effect.runPromise(checkReminders(NOW));
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await time.run(checkReminders(NOW));
+    await time.adjust(10 * 60_000);
     expect(notify).not.toHaveBeenCalled();
   });
 
   it("reminds when each event says, and offers to join its call", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [
       event("Interview", 40, { reminders: [30, 5], meetingLink: "https://meet.google.com/abc" }),
       event("Quiet", 12, { reminders: [] }),
     ];
     const check = async () => {
-      await Effect.runPromise(checkReminders(Date.now()));
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await time.run(checkReminders(time.clock.currentTimeMillisUnsafe()));
+      await time.adjust(5 * 60_000);
     };
     await check();
     await check();
@@ -203,14 +204,13 @@ describe("calendar reminders", () => {
   });
 
   it("shows only the latest of the reminders it missed", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Sync", 4, { reminders: [10, 5] })];
-    await Effect.runPromise(checkReminders(NOW));
-    await vi.advanceTimersByTimeAsync(0);
+    await time.run(checkReminders(NOW));
+    await time.adjust(0);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ body: "In 4 minutes" }));
-    await Effect.runPromise(checkReminders(Date.now()));
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await time.run(checkReminders(time.clock.currentTimeMillisUnsafe()));
+    await time.adjust(5 * 60_000);
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
@@ -220,38 +220,43 @@ describe("calendar reminders", () => {
     day.setDate(day.getDate() + 1);
     const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
     const now = day.getTime() - 900 * 60_000 - 2 * 60_000;
-    vi.useFakeTimers({ now });
+    await time.run(time.clock.setTime(now));
     const allDay = { allDay: true, start: date, end: date };
     events = [event("Offsite", 0, { ...allDay, reminders: [900] }), event("Holiday", 0, allDay)];
-    await Effect.runPromise(checkReminders(now));
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await time.run(checkReminders(now));
+    await time.adjust(5 * 60_000);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({ subtitle: "Offsite", body: "Tomorrow" }),
     );
   });
   it("says nothing of reminders the computer slept through", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Board", 12, { reminders: [10, 8] })];
-    await Effect.runPromise(checkReminders(NOW));
-    vi.setSystemTime(NOW + 30 * 60_000);
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    let slept = 0;
+    await time.run(
+      checkReminders(NOW).pipe(
+        Effect.provideService(Clock.Clock, {
+          ...time.clock,
+          currentTimeMillis: Effect.map(time.clock.currentTimeMillis, (now) => now + slept),
+        }),
+      ),
+    );
+    slept = 30 * 60_000;
+    await time.adjust(5 * 60_000);
     expect(notify).not.toHaveBeenCalled();
   });
 
   it("reminds at the start of a meeting that began a moment ago, once", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Kickoff", -2, { reminders: [0] })];
-    await Effect.runPromise(checkReminders(NOW));
-    await vi.advanceTimersByTimeAsync(0);
+    await time.run(checkReminders(NOW));
+    await time.adjust(0);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ body: "Started 2 minutes ago" }));
-    await Effect.runPromise(checkReminders(NOW + 30_000));
-    await vi.advanceTimersByTimeAsync(60_000);
+    await time.run(checkReminders(NOW + 30_000));
+    await time.adjust(60_000);
     expect(notify).toHaveBeenCalledTimes(1);
   });
   it("tells the menu bar today's and tomorrow's timed events, reminders on or off", async () => {
-    vi.useFakeTimers({ now: NOW });
     reminders = false;
     events = [
       event("Retro", 120, { meetingLink: "https://meet.google.com/abc" }),
@@ -259,7 +264,7 @@ describe("calendar reminders", () => {
       event("Declined", 60, { response: "declined" }),
       event("Next week", 7 * 24 * 60),
     ];
-    await Effect.runPromise(checkReminders(NOW));
+    await time.run(checkReminders(NOW));
     expect(showUpcoming).toHaveBeenCalledWith([
       expect.objectContaining({ title: "Standup", meetingLink: null }),
       expect.objectContaining({
@@ -287,42 +292,38 @@ function pause<T>(result: T) {
 }
 
 function withReminders(test: () => Promise<void>) {
-  return Effect.runPromise(
-    Effect.scoped(Effect.andThen(startCalendarReminders, Effect.promise(test))),
-  );
+  return time.run(Effect.scoped(Effect.andThen(startCalendarReminders, Effect.promise(test))));
 }
 
 describe("reminder ownership", () => {
   it("does not clear replacement timers when an interrupted account read returns", async () => {
-    vi.useFakeTimers({ now: NOW });
     const old = pause([]);
     accounts.mockImplementationOnce(old.read);
-    const previous = Effect.runFork(checkReminders(NOW));
+    const previous = Effect.runForkWith(time.context)(checkReminders(NOW));
     await old.started;
     previous.interruptUnsafe();
-    forgetBackendCaches();
+    resetTestHost();
     events = [event("Replacement", 12)];
-    await Effect.runPromise(checkReminders(NOW));
+    await time.run(checkReminders(NOW));
     old.resume();
-    await Effect.runPromise(Fiber.await(previous));
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await time.run(Fiber.await(previous));
+    await time.adjust(2 * 60_000);
     expect(showUpcoming).toHaveBeenCalledOnce();
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ subtitle: "Replacement" }));
   });
 
   it("ignores an older visibility read after a later check disabled reminders", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Before", 12)];
     const old = pause({ "calendar:shown": "{}" });
     preferences.mockImplementationOnce(old.read);
-    const previous = Effect.runPromise(checkReminders(NOW));
+    const previous = time.run(checkReminders(NOW));
     await old.started;
     reminders = false;
     shown = { "group:me@work.com": false };
-    await Effect.runPromise(checkReminders(NOW));
+    await time.run(checkReminders(NOW));
     old.resume();
     await previous;
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await time.adjust(2 * 60_000);
     expect(showUpcoming).toHaveBeenCalledExactlyOnceWith([]);
     expect(notify).not.toHaveBeenCalled();
   });
@@ -330,52 +331,48 @@ describe("reminder ownership", () => {
   it.each(["calendar", "mailbox", "owner", "backend"])(
     "does not fire after replacing the %s",
     async (kind) => {
-      vi.useFakeTimers({ now: NOW });
       calendarSession(account.id);
       mailboxSession(account.id);
       events = [event("Previous " + kind, 12)];
-      await Effect.runPromise(checkReminders(NOW));
+      await time.run(checkReminders(NOW));
       if (kind === "calendar") closeCalendarAccount(account.id);
-      if (kind === "mailbox") await Effect.runPromise(closeMailbox(account.id));
+      if (kind === "mailbox") await time.run(closeMailbox(account.id));
       if (kind === "owner") bindAccountEvents("next");
-      if (kind === "backend") forgetBackendCaches();
+      if (kind === "backend") resetTestHost();
       calendarSession(account.id);
       mailboxSession(account.id);
-      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await time.adjust(2 * 60_000);
       expect(notify).not.toHaveBeenCalled();
     },
   );
 
   it("discards a delayed roster if the account was removed while loading", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Private", 12)];
     const old = pause([account]);
     accounts.mockImplementationOnce(old.read);
-    const checking = Effect.runPromise(checkReminders(NOW));
+    const checking = time.run(checkReminders(NOW));
     await old.started;
     closeCalendarAccount(account.id);
     calendarSession(account.id);
     old.resume();
     await checking;
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await time.adjust(2 * 60_000);
     expect(notify).not.toHaveBeenCalled();
     expect(showUpcoming).not.toHaveBeenCalled();
   });
 
   it("shares a notice across mailboxes, but not across backend lifetimes", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Weekly", 12)];
     for (const count of [1, 2]) {
       accounts.mockResolvedValueOnce([account, { ...account, id: "other@example.test" }]);
-      await Effect.runPromise(checkReminders(Date.now()));
-      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await time.run(checkReminders(time.clock.currentTimeMillisUnsafe()));
+      await time.adjust(2 * 60_000);
       expect(notify).toHaveBeenCalledTimes(count);
-      forgetBackendCaches();
+      resetTestHost();
     }
   });
 
   it("keeps a notice across a reconnect and forgets it on an account switch", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Standup", 12)];
     for (const [owner, count] of [
       ["first", 1],
@@ -383,37 +380,35 @@ describe("reminder ownership", () => {
       ["second", 2],
     ] as const) {
       bindAccountEvents(owner);
-      await Effect.runPromise(checkReminders(Date.now()));
-      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await time.run(checkReminders(time.clock.currentTimeMillisUnsafe()));
+      await time.adjust(2 * 60_000);
       expect(notify).toHaveBeenCalledTimes(count);
     }
   });
 
   it("retains the original reminder time when a local read takes time", async () => {
-    vi.useFakeTimers({ now: NOW });
     const slow = pause({ "calendar:shown": "{}" });
     preferences.mockImplementationOnce(slow.read);
     events = [event("Starts on time", 12)];
-    const checking = Effect.runPromise(checkReminders(NOW));
+    const checking = time.run(checkReminders(NOW));
     await slow.started;
-    await vi.advanceTimersByTimeAsync(90_000);
+    await time.adjust(90_000);
     slow.resume();
     await checking;
-    await vi.advanceTimersByTimeAsync(30_000);
+    await time.adjust(30_000);
     expect(notify).toHaveBeenCalledOnce();
   });
 
   it("replaces a pending calendar refresh when its group is hidden", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Private", 12)];
     await withReminders(async () => {
-      await vi.advanceTimersByTimeAsync(1);
+      await time.adjust(1);
       expect(showUpcoming).toHaveBeenCalledOnce();
       changeCalendar!(account.id);
-      await vi.advanceTimersByTimeAsync(500);
+      await time.adjust(500);
       shown = { "group:me@work.com": false };
       changePreferences!({ "calendar:shown": JSON.stringify(shown) });
-      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await time.adjust(2 * 60_000);
       expect(notify).not.toHaveBeenCalled();
       expect(showUpcoming).toHaveBeenCalledTimes(2);
       expect(showUpcoming).toHaveBeenLastCalledWith([]);
@@ -423,28 +418,27 @@ describe("reminder ownership", () => {
   });
 
   it("lets a settings change supersede the periodic check and releases its timers on shutdown", async () => {
-    vi.useFakeTimers({ now: NOW });
     events = [event("Review", 12)];
     const old = pause({ "calendar:shown": "{}" });
     preferences.mockImplementationOnce(old.read);
     await withReminders(async () => {
-      await vi.advanceTimersByTimeAsync(1);
+      await time.adjust(1);
       await old.started;
       reminders = false;
       changeSettings!({}, { calendarReminders: false });
-      await vi.advanceTimersByTimeAsync(1);
+      await time.adjust(1);
       old.resume();
-      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await time.adjust(2 * 60_000);
       expect(notify).not.toHaveBeenCalled();
       expect(showUpcoming).toHaveBeenCalledOnce();
       events = [event("After shutdown", 14)];
       reminders = true;
       changeSettings!({}, { calendarReminders: true });
-      await vi.advanceTimersByTimeAsync(1);
+      await time.adjust(1);
       expect(showUpcoming).toHaveBeenCalledTimes(2);
     });
     expect(changeSettings).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    await time.adjust(6 * 60_000);
     expect(notify).not.toHaveBeenCalled();
     expect(showUpcoming).toHaveBeenCalledTimes(2);
   });

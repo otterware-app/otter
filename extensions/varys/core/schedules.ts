@@ -7,6 +7,7 @@
  */
 
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import type { Routine, RoutineRunPage } from "@generalpursuit/varys";
 import type {
   ScheduledTask,
@@ -115,7 +116,7 @@ export function routineTask(
   };
 }
 
-function triggerOf(input: ScheduledTaskInput, current?: Routine): Trigger {
+function triggerOf(input: ScheduledTaskInput, now: number, current?: Routine): Trigger {
   const { schedule } = input;
   if (schedule.kind === "cron")
     return {
@@ -132,7 +133,7 @@ function triggerOf(input: ScheduledTaskInput, current?: Routine): Trigger {
     const anchor =
       was?.type === "interval" && was.everyMs === schedule.everyMs
         ? was.anchor
-        : new Date().toISOString();
+        : new Date(now).toISOString();
     return { type: "schedule", schedule: { type: "interval", everyMs: schedule.everyMs, anchor } };
   }
   throw new Error("varys's routines repeat: choose a schedule that does.");
@@ -186,7 +187,8 @@ export function varysSchedules(
       return Effect.gen(function* () {
         const varys = yield* client(settings);
         const current = id ? (yield* answered(() => varys.routines.read(id))).routine : undefined;
-        const trigger = yield* evaluate(() => triggerOf(input, current));
+        const now = yield* Clock.currentTimeMillis;
+        const trigger = yield* evaluate(() => triggerOf(input, now, current));
         const instructions = input.prompt?.trim() || input.name;
         const to = input.resultsTo?.kind;
         // A new chat each time: a routine that writes into one thread of its own stops doing that.

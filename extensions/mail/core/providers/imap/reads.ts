@@ -2,7 +2,7 @@ import { parseMessage } from "../../protocols/mime.ts";
 import { ProviderNotFound } from "@otter/contracts/failures";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import type { FetchQuery } from "../../protocols/index.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import type { Opened, ReplyHeaders, UnsubscribeHeaders } from "../provider.ts";
@@ -13,21 +13,21 @@ import { DETAIL_QUERY, SUMMARY_QUERY, toDetail, toSummary } from "./messages.ts"
 const missing = (id: string) =>
   new ProviderNotFound({ message: `Message ${id} is no longer on the server.` });
 
-const movedTo = backendCache(() => new Map<string, Map<string, string>>());
+const movedTo = backendState(() => new Map<string, Map<string, string>>());
 
 export function rememberMove(accountId: string, fromId: string, toId: string): void {
-  let moves = movedTo().get(accountId);
+  let moves = movedTo.current().get(accountId);
   if (fromId === toId) {
     moves?.delete(fromId);
     return;
   }
-  if (!moves) movedTo().set(accountId, (moves = new Map()));
+  if (!moves) movedTo.current().set(accountId, (moves = new Map()));
   moves.delete(toId);
   moves.set(fromId, toId);
 }
 
 export function currentId(accountId: string, id: string): string {
-  const moves = movedTo().get(accountId);
+  const moves = movedTo.current().get(accountId);
   if (!moves) return id;
   let current = id;
   const seen = new Set<string>([current]);
@@ -41,7 +41,7 @@ export function currentId(accountId: string, id: string): string {
 }
 
 export function forgetMoves(accountId: string): void {
-  movedTo().delete(accountId);
+  movedTo.current().delete(accountId);
 }
 
 const fetchOne = (accountId: string, id: string, query: FetchQuery, opened?: Opened) =>

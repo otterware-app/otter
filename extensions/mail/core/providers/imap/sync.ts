@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import { recordKey } from "@otter/contracts/formats";
@@ -365,7 +366,13 @@ class FolderSync {
     { self: this },
     function* (status: MailboxStatus | undefined): Effect.fn.Return<MessageSummary[], Error> {
       const prev = this.state;
-      if (prev && prev.below === 0 && status && this.unchanged(prev, status)) return [];
+      if (
+        prev &&
+        prev.below === 0 &&
+        status &&
+        this.unchanged(prev, status, yield* Clock.currentTimeMillis)
+      )
+        return [];
 
       const { path } = this.folder;
       const complete = prev?.below === 0;
@@ -393,7 +400,11 @@ class FolderSync {
         }),
       );
       const { mailbox } = opened;
-      const seen = { messages: status?.messages, unseen: status?.unseen, checkedAt: Date.now() };
+      const seen = {
+        messages: status?.messages,
+        unseen: status?.unseen,
+        checkedAt: yield* Clock.currentTimeMillis,
+      };
 
       if (prev && prev.uidValidity !== mailbox.uidValidity) {
         logger.info("imap-sync", `${path} has a new UIDVALIDITY; syncing it again`);
@@ -427,11 +438,11 @@ class FolderSync {
     Effect.mapError(imapFailure),
   );
 
-  private unchanged(prev: FolderState, status: MailboxStatus): boolean {
+  private unchanged(prev: FolderState, status: MailboxStatus, now: number): boolean {
     if (status.uidValidity !== prev.uidValidity || status.uidNext !== prev.uidNext) return false;
     if (status.messages !== prev.messages) return false;
     if (status.highestModseq !== null) return prev.modseq === String(status.highestModseq);
-    return status.unseen === prev.unseen && Date.now() - (prev.checkedAt ?? 0) < FLAG_CHECK_MS;
+    return status.unseen === prev.unseen && now - (prev.checkedAt ?? 0) < FLAG_CHECK_MS;
   }
 
   private run<T>(fn: (client: ImapClient, mailbox: SelectedMailbox) => Effect.Effect<T, Error>) {

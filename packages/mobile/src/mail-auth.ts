@@ -1,139 +1,161 @@
-import { attempt, evaluate } from "@otter/runtime/effects";
-import * as Effect from "effect/Effect";
 import {
   assertSharedMailGranted,
   outlookScopes,
   type ResourceKind,
   type SharedMailAccess,
 } from "@otter/contracts";
-import { backendCache } from "@otter/runtime/cache";
+import {
+  MailboxRejected,
+  OperationFailed,
+  ProviderSignedOut,
+  SignInCancelledError,
+} from "@otter/contracts/failures";
+import { backendState } from "@otter/runtime/scope";
 import * as accountStore from "@otter/runtime/connections/account-store";
+import { attempt, evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
-import { SIGNED_OUT_MESSAGE, SignInCancelledError } from "@otter/runtime/identity/google";
+import { SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/google";
 import { OUTLOOK_SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/microsoft";
 import type { GoogleAuth, MicrosoftAuth } from "@otter/runtime/platform";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import { native, type MailOAuthProvider } from "./native.ts";
 
-type Refresh = { current(): boolean; result: Promise<string | null> };
+type Refresh = { current(): boolean; result: Fiber.Fiber<string | null, Error> };
+
+function signIn<A>(request: (signal: AbortSignal) => Promise<A | null>) {
+  return attempt(request).pipe(
+    Effect.onInterrupt(() => Effect.promise(() => native.cancelGoogleSignIn())),
+    Effect.flatMap((result) => (result ? Effect.succeed(result) : new SignInCancelledError())),
+  );
+}
+
+export const signInForIdToken = () => signIn(() => native.googleIdToken());
 
 function mailboxAuth(provider: MailOAuthProvider, signedOutMessage: string) {
-  const state = backendCache(() => ({
+  const state = backendState(() => ({
     signIns: new Map<string, symbol>(),
     forcedRefreshes: new Map<symbol, Refresh>(),
   }));
+  const signedOut = () => new ProviderSignedOut({ message: signedOutMessage });
 
-  function refreshAccessToken(key: string, signIn: symbol, current: () => boolean) {
-    const { forcedRefreshes } = state();
-    const pending = forcedRefreshes.get(signIn);
-    if (pending?.current()) return pending.result;
-    const result = native.mailToken(provider, key, false, true).finally(() => {
-      if (forcedRefreshes.get(signIn)?.result === result) forcedRefreshes.delete(signIn);
+  const refreshAccessToken = Effect.fnUntraced(function* (
+    key: string,
+    grant: symbol,
+    current: () => boolean,
+  ) {
+    const { forcedRefreshes } = yield* state;
+    const pending = forcedRefreshes.get(grant);
+    if (pending?.current()) return yield* Fiber.join(pending.result);
+    const result = yield* Effect.forkDetach(
+      attempt(() => native.mailToken(provider, key, false, true)),
+      { startImmediately: true },
+    );
+    forcedRefreshes.set(grant, { current, result });
+    result.addObserver(() => {
+      if (forcedRefreshes.get(grant)?.result === result) forcedRefreshes.delete(grant);
     });
-    forcedRefreshes.set(signIn, { current, result });
-    return result;
-  }
+    return yield* Fiber.join(result);
+  });
 
-  async function token(accountId: string, id: boolean, force = false): Promise<string> {
+  const token = Effect.fnUntraced(function* (accountId: string, id: boolean, force = false) {
     const key = accountId.toLowerCase();
     const owner = accountStore.captureMailbox(key);
-    const { signIns } = state();
-    const signIn = signIns.get(key);
-    if (!signIn) throw new Error(signedOutMessage);
-    const value = await (force
-      ? refreshAccessToken(key, signIn, owner.current)
-      : native.mailToken(provider, key, id, false));
-    owner.assertActive();
-    if (signIns.get(key) !== signIn) throw new Error(signedOutMessage);
+    const { signIns } = yield* state;
+    const grant = signIns.get(key);
+    if (!grant) return yield* signedOut();
+    const value = yield* force
+      ? refreshAccessToken(key, grant, owner.current)
+      : attempt(() => native.mailToken(provider, key, id, false));
+    yield* evaluate(owner.assertActive);
+    if (signIns.get(key) !== grant) return yield* signedOut();
     if (value) return value;
     signIns.delete(key);
     broadcast("gmail:accounts-changed");
-    throw new Error(signedOutMessage);
-  }
+    return yield* signedOut();
+  });
 
-  async function addAccount(
+  const addAccount = Effect.fnUntraced(function* (
     loginHint?: string,
     services?: ResourceKind[],
     sharedMail?: SharedMailAccess,
   ) {
     const hint = loginHint?.trim() || null;
     const check = accountStore.captureAuthorization(hint ?? undefined);
-    const { signIns } = state();
+    const { signIns } = yield* state;
     const staged = native.prepareMailSignIn && native.commitMailSignIn && native.finishMailSignIn;
-    if (sharedMail && !staged) throw new Error("Update Otter Mail to add shared mailboxes.");
+    if (sharedMail && !staged)
+      return yield* new OperationFailed({ message: "Update Otter Mail to add shared mailboxes." });
     const scopes = provider === "outlook" ? outlookScopes(services, sharedMail) : null;
-    const profile = staged
-      ? await native.prepareMailSignIn!(provider, hint, scopes)
-      : await native.mailSignIn(provider, hint);
-    if (!profile) throw new SignInCancelledError();
+    const profile = yield* staged
+      ? signIn(async (signal) => {
+          const grant = await native.prepareMailSignIn!(provider, hint, scopes);
+          if (grant && signal.aborted) await native.finishMailSignIn!(grant.ticket, false);
+          return grant;
+        })
+      : signIn(() => native.mailSignIn(provider, hint));
     const { email, name, picture } = profile;
+    const assertActive = () => check(email);
     const ticket =
       "ticket" in profile && typeof profile.ticket === "string" ? profile.ticket : undefined;
-    const assertActive = () => check(email);
     let settled = false;
-    const finish = async (keep: boolean) => {
-      if (!ticket || settled) return;
+    const finish = (keep: boolean) => {
+      if (!ticket || settled) return Effect.void;
       settled = true;
-      await native.finishMailSignIn!(ticket, keep);
+      return attempt(() => native.finishMailSignIn!(ticket, keep));
     };
-    try {
-      assertSharedMailGranted(sharedMail, profile.scope);
-      return await Effect.runPromise(
-        accountStore.commitAuthorization(
-          email,
-          assertActive,
-          Effect.gen(function* () {
-            const existing = yield* accountStore.getAccount(email);
-            yield* evaluate(assertActive);
-            if (existing && (existing.sharedVia || (existing.provider ?? "gmail") !== provider)) {
-              if (!ticket) yield* attempt(() => native.mailForget(provider, email));
-              return yield* Effect.fail(new Error(`${email} is already added.`));
-            }
-            if (ticket) yield* attempt(() => native.commitMailSignIn!(ticket));
-            yield* evaluate(assertActive);
-            const account =
-              provider === "gmail"
-                ? yield* accountStore.saveGoogleProfile({ email, name, picture }, assertActive)
-                : { id: email, email, name };
-            yield* evaluate(assertActive);
-            yield* attempt(() => finish(true));
-            yield* evaluate(assertActive);
-            signIns.set(email, Symbol());
-            return account;
-          }).pipe(
-            Effect.catch((error) =>
-              attempt(() => finish(false)).pipe(Effect.andThen(Effect.fail(error))),
-            ),
-          ),
-        ),
-      );
-    } finally {
-      await finish(false);
-    }
-  }
+    const save = Effect.gen(function* () {
+      const existing = yield* accountStore.getAccount(email);
+      yield* evaluate(assertActive);
+      if (existing && (existing.sharedVia || (existing.provider ?? "gmail") !== provider)) {
+        if (!ticket) yield* attempt(() => native.mailForget(provider, email));
+        return yield* new MailboxRejected({
+          message: `${email} is already added.`,
+          reason: "duplicate",
+        });
+      }
+      if (ticket) yield* attempt(() => native.commitMailSignIn!(ticket));
+      yield* evaluate(assertActive);
+      const account =
+        provider === "gmail"
+          ? yield* accountStore.saveGoogleProfile({ email, name, picture }, assertActive)
+          : { id: email, email, name };
+      yield* evaluate(assertActive);
+      yield* finish(true);
+      yield* evaluate(assertActive);
+      signIns.set(email, Symbol());
+      return account;
+    }).pipe(Effect.onExit(() => finish(false)));
+    return yield* evaluate(() => assertSharedMailGranted(sharedMail, profile.scope)).pipe(
+      Effect.andThen(() => accountStore.commitAuthorization(email, assertActive, save)),
+      Effect.onExit(() => finish(false)),
+      Effect.uninterruptible,
+    );
+  });
 
   return {
-    async load() {
-      const cache = state();
-      const addresses = await native.mailSignedInAddresses(provider);
-      if (state() !== cache) return;
+    load: Effect.fnUntraced(function* () {
+      const cache = yield* state;
+      const addresses = yield* attempt(() => native.mailSignedInAddresses(provider));
+      if ((yield* state) !== cache) return;
       for (const email of addresses) cache.signIns.set(email, Symbol());
-    },
+    }),
     addAccount,
     cancelSignIn: () => void native.cancelGoogleSignIn(),
-    isSignedIn: (accountId: string) => state().signIns.has(accountId.toLowerCase()),
+    isSignedIn: (accountId: string) => state.current().signIns.has(accountId.toLowerCase()),
     getAccessToken: (accountId: string, options?: { forceRefresh?: boolean }) =>
       token(accountId, false, options?.forceRefresh),
     getIdToken: (accountId: string) => token(accountId, true),
-    async removeTokens(accountId: string) {
+    removeTokens: Effect.fnUntraced(function* (accountId: string) {
       const key = accountId.toLowerCase();
       const owner = accountStore.captureMailbox(key);
-      const { signIns } = state();
+      const { signIns } = yield* state;
       const previous = signIns.get(key);
-      await native.mailForget(provider, key);
-      owner.assertActive();
+      yield* attempt(() => native.mailForget(provider, key));
+      yield* evaluate(owner.assertActive);
       if (signIns.get(key) === previous) signIns.delete(key);
-    },
+    }),
   };
 }
 
@@ -141,16 +163,9 @@ export function mailGoogleAuth(): GoogleAuth {
   const auth = mailboxAuth("gmail", SIGNED_OUT_MESSAGE);
   return {
     ...auth,
-    async signInForIdToken() {
-      const token = await native.googleIdToken();
-      if (!token) throw new SignInCancelledError();
-      return token;
-    },
-    async addAccount(loginHint) {
-      const account = await auth.addAccount(loginHint);
-      // MailAuth.swift asks Google only for mail, and fails a sign-in that didn't allow it.
-      return { ...account, granted: ["mail"] };
-    },
+    signInForIdToken,
+    addAccount: (loginHint) =>
+      Effect.map(auth.addAccount(loginHint), (account) => ({ ...account, granted: ["mail"] })),
   };
 }
 
@@ -158,10 +173,11 @@ export function mailMicrosoftAuth(): MicrosoftAuth {
   const auth = mailboxAuth("outlook", OUTLOOK_SIGNED_OUT_MESSAGE);
   return {
     ...auth,
-    async addAccount(loginHint, services, _origin, sharedMail) {
-      const account = await auth.addAccount(loginHint, services, sharedMail);
-      return { ...account, sharedMail };
-    },
-    available: async () => true,
+    addAccount: (loginHint, services, _origin, sharedMail) =>
+      Effect.map(auth.addAccount(loginHint, services, sharedMail), (account) => ({
+        ...account,
+        sharedMail,
+      })),
+    available: () => Effect.succeed(true),
   };
 }

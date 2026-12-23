@@ -1,3 +1,8 @@
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import { Resources, RuntimeResources } from "@otter/runtime/scope";
+import { gate } from "@otter/runtime/testing";
+import { commit, writesUnderway } from "@otter/runtime/writes";
 import { ipc } from "@otter/client/bridge";
 import { host, type Host } from "@otter/client/host";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -8,7 +13,6 @@ const state = vi.hoisted(() => ({
   stores: new Map<string, Map<string, string>>(),
   phonePlatform: vi.fn(() => ({ appVersion: "1.0" })),
   holds: [] as (() => boolean)[],
-  writes: false,
 }));
 
 vi.mock("expo-sqlite/kv-store", () => ({
@@ -38,13 +42,11 @@ vi.mock("./platform.ts", () => ({ phonePlatform: state.phonePlatform }));
 vi.mock("./updates.ts", () => ({
   holdUpdateRestart: (busy: () => boolean) => state.holds.push(busy),
 }));
-vi.mock("@otter/runtime/writes", () => ({ writesUnderway: () => state.writes }));
 
 beforeEach(() => {
   state.phonePlatform.mockClear();
   state.stores.clear();
   state.holds.length = 0;
-  state.writes = false;
   vi.stubGlobal("desktopBridge", undefined);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -93,24 +95,32 @@ it("installs the selected app's transport on connect and protects pending writes
   expect(Reflect.get(globalThis, "desktopBridge")).toBeUndefined();
   const input = { accountId: "account", messageId: "message" };
   const labels = ["INBOX"];
-  phone.connect((message, respond) => {
-    expect(state.holds[0]!()).toBe(true);
-    if (message._tag !== "Request") throw new Error(message._tag);
-    const requestId = message.id;
-    if (message.tag === "gmail:listAccounts") {
-      respond({
-        _tag: "Exit",
-        requestId,
-        exit: {
-          _tag: "Failure",
-          cause: [{ _tag: "Fail", error: { _tag: "ProviderOffline", message: "Offline" } }],
-        },
-      });
-      return;
-    }
-    expect(message.payload).toEqual(input);
-    expect(message.payload).not.toBe(input);
-    respond({ _tag: "Exit", requestId, exit: { _tag: "Success", value: labels } });
+  const runtime = Context.make(RuntimeResources, { current: new Resources() });
+  const run = Effect.runSyncWith(runtime);
+  phone.connect({
+    bindCallback:
+      (callback) =>
+      (...args) =>
+        run(Effect.sync(() => callback(...args))),
+    rpc(message, respond) {
+      expect(state.holds[0]!()).toBe(true);
+      if (message._tag !== "Request") throw new Error(message._tag);
+      const requestId = message.id;
+      if (message.tag === "gmail:listAccounts") {
+        respond({
+          _tag: "Exit",
+          requestId,
+          exit: {
+            _tag: "Failure",
+            cause: [{ _tag: "Fail", error: { _tag: "ProviderOffline", message: "Offline" } }],
+          },
+        });
+        return;
+      }
+      expect(message.payload).toEqual(input);
+      expect(message.payload).not.toBe(input);
+      respond({ _tag: "Exit", requestId, exit: { _tag: "Success", value: labels } });
+    },
   });
   expect(startup.coreReadyAt).toBeGreaterThan(startup.launchedAt);
   const result = await ipc("gmail:getCachedLabelIds", input);
@@ -121,6 +131,14 @@ it("installs the selected app's transport on connect and protects pending writes
     message: "Offline",
   });
   expect(state.holds[0]!()).toBe(false);
-  state.writes = true;
-  expect(state.holds[0]!()).toBe(true);
+  const release = gate();
+  const writing = Effect.runPromiseWith(runtime)(commit(Effect.promise(() => release.promise)));
+  try {
+    expect(writesUnderway()).toBe(false);
+    expect(state.holds[0]!()).toBe(true);
+  } finally {
+    release.resolve();
+    await writing;
+  }
+  expect(state.holds[0]!()).toBe(false);
 });

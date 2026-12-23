@@ -1,8 +1,10 @@
+import { mockHttp } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 import * as store from "@otter/extension-mail/core/storage/mail-store";
 import { findDraftIdByMessageId } from "@otter/extension-mail/core/providers/gmail/drafts";
 import { mapMessageSummary } from "@otter/extension-mail/core/providers/gmail/decode";
@@ -15,14 +17,14 @@ let pages: number;
 beforeEach(() => {
   pages = 0;
   database = new DatabaseSync(":memory:");
-  setPlatform({
+  setTestHost({
     database: () => database,
-    google: { getAccessToken: async () => "token" },
+    google: { getAccessToken: () => Effect.succeed("token") },
 
     log: vi.fn(),
     broadcast: vi.fn(),
   } as unknown as Platform);
-  vi.stubGlobal("fetch", async (input: string) => {
+  mockHttp(async (input: string) => {
     const url = new URL(input);
     if (!url.pathname.endsWith("/drafts")) return new Response("{}");
     pages++;

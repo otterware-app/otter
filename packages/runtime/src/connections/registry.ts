@@ -13,7 +13,7 @@ import {
   activeAccountDataId,
   captureAccount,
 } from "../account-copy.ts";
-import { backendCache, captureBackend } from "../cache.ts";
+import { backendState, captureBackend } from "../scope.ts";
 import { evaluate, RequestOrigin } from "../effects.ts";
 import { broadcast } from "../events.ts";
 import { logger } from "../logger.ts";
@@ -44,13 +44,13 @@ export type ConnectionProvider = {
 
 type Availability = () => boolean | symbol | undefined;
 type Registration = { provider: ConnectionProvider; enabled: Availability };
-const providers = backendCache(() => new Map<string, Registration>());
+const providers = backendState(() => new Map<string, Registration>());
 
 export function registerConnectionProvider(
   provider: ConnectionProvider,
   enabled: Availability = () => true,
 ) {
-  const registry = providers();
+  const registry = providers.current();
   const id = provider.id;
   if (!id || id.includes(":") || registry.has(id))
     throw new Error(`Invalid or duplicate connection provider: ${id}.`);
@@ -61,7 +61,7 @@ export function registerConnectionProvider(
   };
 }
 
-const active = () => [...providers().values()].filter((entry) => entry.enabled());
+const active = () => [...providers.current().values()].filter((entry) => entry.enabled());
 
 export function connectionProviders(): ConnectionProviderInfo[] {
   return active().map(({ provider }) => ({
@@ -110,11 +110,12 @@ function captureOwner() {
 }
 
 function captureProviders() {
-  return [...providers().values()].flatMap((entry) => {
+  return [...providers.current().values()].flatMap((entry) => {
     const { provider } = entry;
     const activation = entry.enabled();
     if (!activation) return [];
-    const current = () => entry.enabled() === activation && providers().get(provider.id) === entry;
+    const current = () =>
+      entry.enabled() === activation && providers.current().get(provider.id) === entry;
     return [{ current, provider }];
   });
 }
@@ -207,7 +208,7 @@ function requestedServices(
 
 function resolve(request: Request, action: Action) {
   assertOwner(request);
-  const entry = providers().get(request.provider);
+  const entry = providers.current().get(request.provider);
   const activation = entry?.enabled();
   if (!entry || !activation) throw new Error("This connection provider isn't available.");
   const { provider } = entry;
@@ -224,7 +225,7 @@ function resolve(request: Request, action: Action) {
     options,
     check() {
       assertSameOwner();
-      if (providers().get(provider.id) !== entry || entry.enabled() !== activation)
+      if (providers.current().get(provider.id) !== entry || entry.enabled() !== activation)
         throw new Error("The connection provider changed.");
     },
   };

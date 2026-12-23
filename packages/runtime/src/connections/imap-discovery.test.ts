@@ -1,8 +1,9 @@
 import * as Effect from "effect/Effect";
-import { gate } from "../testing.ts";
+import { gate, testClock, setTestHttpClient, testHttpClient } from "../testing.ts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "../platform.ts";
+import { type Platform } from "../platform.ts";
+import { setTestHost } from "../test-host.ts";
 import { discoverImap, knownImapServer, parseAutoconfig, servesImap } from "./imap-discovery.ts";
 
 const GMX = `<clientConfig version="1.1">
@@ -76,20 +77,23 @@ const GMX = `<clientConfig version="1.1">
   </emailProvider>
 </clientConfig>`;
 
-const setKind = (kind: Platform["kind"]) => setPlatform({ kind } as Platform);
+const setKind = (kind: Platform["kind"]) => setTestHost({ kind } as Platform);
 
 function stubFetch(routes: Record<string, string>): string[] {
   const asked: string[] = [];
-  vi.stubGlobal("fetch", async (url: string) => {
-    asked.push(url);
-    const body = Object.entries(routes).find(([prefix]) => url.startsWith(prefix))?.[1];
-    return new Response(body ?? "", { status: body === undefined ? 404 : 200 });
-  });
+  setTestHttpClient(
+    testHttpClient(async (input) => {
+      const url = String(input);
+      asked.push(url);
+      const body = Object.entries(routes).find(([prefix]) => url.startsWith(prefix))?.[1];
+      return new Response(body ?? "", { status: body === undefined ? 404 : 200 });
+    }),
+  );
   return asked;
 }
 
 afterEach(() => {
-  vi.unstubAllGlobals();
+  setTestHttpClient();
 });
 
 describe("parseAutoconfig", () => {
@@ -219,7 +223,7 @@ describe("discoverImap", () => {
       }),
     });
     const probed: string[] = [];
-    setPlatform({
+    setTestHost({
       kind: "web",
       connect: async (host: string) => {
         probed.push(host);
@@ -254,21 +258,21 @@ describe("knownImapServer", () => {
 });
 
 it("closes a probe socket that connects after the timeout", async () => {
-  vi.useFakeTimers();
+  const time = await testClock();
   try {
     const close = vi.fn();
     const socket = gate();
-    setPlatform({
+    setTestHost({
       kind: "web",
       connect: () => socket.promise.then(() => ({ close })),
     } as unknown as Platform);
-    const waiting = Effect.runPromise(servesImap("delayed.example"));
-    await vi.advanceTimersByTimeAsync(5000);
+    const waiting = time.run(servesImap("delayed.example"));
+    await time.adjust(5000);
     expect(await waiting).toBe(false);
     socket.resolve();
-    await vi.advanceTimersByTimeAsync(0);
+    await time.adjust(0);
     expect(close).toHaveBeenCalledOnce();
   } finally {
-    vi.useRealTimers();
+    await time.close();
   }
 });

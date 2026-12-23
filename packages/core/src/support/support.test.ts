@@ -8,9 +8,12 @@ const fixtures = vi.hoisted(() => ({
   environment: vi.fn(),
   sync: vi.fn(),
 }));
-vi.mock("@otter/runtime/platform", () => ({
-  platform: () => ({ kind: "web", appVersion: "0.5.13", supportDiagnostics: fixtures.environment }),
-}));
+import { setTestHost } from "@otter/runtime/test-host";
+setTestHost({
+  kind: "web",
+  appVersion: "0.5.13",
+  supportDiagnostics: fixtures.environment,
+});
 vi.mock("@otter/runtime/connections/account-store", () => ({
   listAccounts: answering(fixtures.accounts),
 }));

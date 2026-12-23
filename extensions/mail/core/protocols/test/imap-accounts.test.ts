@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { utf8Decode, utf8Encode } from "@otter/shared/bytes";
 import { addImapAccount, signInImap } from "../../operations/imap-accounts.ts";
 import { removeLocalAccount } from "@otter/runtime/connections/accounts";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
 import { getAccount } from "@otter/runtime/connections/account-store";
 import { getImapPassword, loadImapPasswords } from "@otter/runtime/connections/imap-passwords";
 import { nodeConnect } from "./node-stream.ts";
@@ -19,7 +20,7 @@ const secrets = new Map<string, string>();
 const broadcasts: string[] = [];
 const database = new DatabaseSync(":memory:");
 
-setPlatform({
+setTestHost({
   kind: "desktop",
   log: () => {},
   database: () => database,

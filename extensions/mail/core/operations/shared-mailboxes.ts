@@ -121,7 +121,7 @@ export const sharedMailboxes = {
       yield* evaluate(owner.assertActive);
       forgetFolders(id);
       broadcast("gmail:accounts-changed");
-      syncAccount(id, { force: true });
+      yield* syncAccount(id, { force: true });
     }),
   listSharedMailboxes: (p) =>
     Effect.gen(function* () {
@@ -228,7 +228,7 @@ export const sharedMailboxes = {
       );
       yield* evaluate(assertActive);
       broadcast("gmail:accounts-changed");
-      syncAccount(email, { force: true });
+      yield* syncAccount(email, { force: true });
       return { ...mailbox, capabilities: yield* evaluate(() => capabilitiesOf(mailbox)) };
     }),
 } satisfies Partial<Operations<MailOperations>>;

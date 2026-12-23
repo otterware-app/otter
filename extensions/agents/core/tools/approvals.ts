@@ -3,8 +3,9 @@ import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
 import { AccountChanged, activeAccountDataId } from "@otter/runtime/account-copy";
-import { backendCache } from "@otter/runtime/cache";
+import { backendState } from "@otter/runtime/scope";
 import { evaluate } from "@otter/runtime/effects";
 import { localState } from "@otter/runtime/local-state";
 import { logger } from "@otter/runtime/logger";
@@ -16,7 +17,7 @@ import type { AgentTool, ToolCaller } from "@otter/runtime/tools";
 
 type Decision = ApprovalDecision | "cancel";
 type Pending = { caller: ToolCaller; requestId: string; decision: Deferred.Deferred<Decision> };
-const pending = backendCache(() => new Map<string, Pending>());
+const pending = backendState(() => new Map<string, Pending>());
 type Permission = { chat?: string; current: () => boolean; tools: Set<string> };
 const allowed = new WeakMap<ToolCaller, Permission>();
 
@@ -50,13 +51,13 @@ export function answerToolApproval(
   decision: ApprovalDecision,
   requestId?: string,
 ): boolean {
-  const waiting = pending().get(approvalId);
+  const waiting = pending.current().get(approvalId);
   if (waiting && requestId && waiting.requestId !== requestId) return false;
   return !!waiting && Deferred.doneUnsafe(waiting.decision, Effect.succeed(decision));
 }
 
 export function cancelToolApprovals(caller?: ToolCaller): void {
-  for (const waiting of pending().values())
+  for (const waiting of pending.current().values())
     if (!caller || waiting.caller === caller)
       Deferred.doneUnsafe(waiting.decision, Effect.succeed("cancel"));
 }
@@ -106,9 +107,10 @@ export const confirm = Effect.fn("Agents.confirm")(function* (
   const cancel = () => {
     Deferred.doneUnsafe(decision, Effect.succeed("cancel"));
   };
-  const waiting = pending();
+  const waiting = yield* pending;
+  const run = yield* FiberSet.makeRuntime();
   const unsubscribe = toolChanges.subscribe(() => {
-    Effect.runFork(Effect.catch(checkAccess, () => Effect.sync(cancel)));
+    run(Effect.catch(checkAccess, () => Effect.sync(cancel)));
   });
   const answer = yield* Effect.gen(function* () {
     waiting.set(approval.id, { caller, requestId: turn.requestId, decision });
@@ -143,4 +145,4 @@ export const confirm = Effect.fn("Agents.confirm")(function* (
       new Error(answer === "cancel" ? "Stopped by the user." : "The user declined."),
     );
   }
-});
+}, Effect.scoped);

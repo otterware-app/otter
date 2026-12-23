@@ -18,13 +18,11 @@ const state = vi.hoisted(() => ({
   failures: 0,
 }));
 
-vi.mock("@otter/runtime/platform", async (original) => ({
-  ...(await original<typeof import("@otter/runtime/platform")>()),
-  platform: () => ({
-    setUnreadCount: (n: number) => state.badges.push(n),
-    notify: (n: Record<string, unknown>) => state.notifications.push(n),
-  }),
-}));
+import { setTestHost } from "@otter/runtime/testing";
+setTestHost({
+  setUnreadCount: (n: number) => state.badges.push(n),
+  notify: (n: Record<string, unknown>) => state.notifications.push(n),
+});
 vi.mock("@otter/runtime/logger", () => ({
   logger: { failure: () => state.failures++, info: () => {} },
 }));

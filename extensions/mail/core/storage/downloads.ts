@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
@@ -16,7 +17,7 @@ export const getUndownloadedMessages = Effect.fnUntraced(function* (
   const sql = yield* getDb;
   return yield* readDownloadQueue(
     yield* sql`SELECT m.id, m.threadId FROM messages m
-        WHERE m.accountId = ${accountId} AND m.detailFetched = 0 AND m.bodyRetryAt <= ${Date.now()}
+        WHERE m.accountId = ${accountId} AND m.detailFetched = 0 AND m.bodyRetryAt <= ${yield* Clock.currentTimeMillis}
         ORDER BY EXISTS (
           SELECT 1 FROM message_labels ml
            WHERE ml.accountId = m.accountId AND ml.messageId = m.id AND ml.labelId = 'INBOX'
@@ -28,7 +29,7 @@ export const getUndownloadedMessages = Effect.fnUntraced(function* (
 export const countUndownloaded = Effect.fnUntraced(function* (accountId: string) {
   const sql = yield* getDb;
   const [row] = yield* readCount(
-    yield* sql`SELECT COUNT(*) AS n FROM messages WHERE accountId = ${accountId} AND detailFetched = 0 AND bodyRetryAt <= ${Date.now()}`,
+    yield* sql`SELECT COUNT(*) AS n FROM messages WHERE accountId = ${accountId} AND detailFetched = 0 AND bodyRetryAt <= ${yield* Clock.currentTimeMillis}`,
   );
   return row?.n ?? 0;
 });
@@ -47,5 +48,5 @@ export const markBodyFetchFailed = Effect.fnUntraced(function* (
   );
   if (!row) return;
   const delay = Math.min(BODY_RETRY_BASE_MS * 2 ** row.bodyAttempts, BODY_RETRY_MAX_MS);
-  yield* sql`UPDATE messages SET bodyAttempts = bodyAttempts + 1, bodyRetryAt = ${Date.now() + delay} WHERE accountId = ${accountId} AND id = ${messageId}`;
+  yield* sql`UPDATE messages SET bodyAttempts = bodyAttempts + 1, bodyRetryAt = ${(yield* Clock.currentTimeMillis) + delay} WHERE accountId = ${accountId} AND id = ${messageId}`;
 }, undisturbed);

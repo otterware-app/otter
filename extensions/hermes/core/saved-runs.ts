@@ -1,5 +1,6 @@
 import { localState, logger, type AgentId } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import * as S from "effect/Schema";
 import * as Option from "effect/Option";
 import * as G from "effect/SchemaGetter";
@@ -37,12 +38,15 @@ const saved = localState<KeptRuns>(
   (stored) => Option.getOrUndefined(readRecords(stored)) ?? {},
 );
 
-function saveKept(agent: AgentId, change: (runs: Record<string, Kept>) => void) {
-  return saved
+const saveKept = Effect.fnUntraced(function* (
+  agent: AgentId,
+  change: (runs: Record<string, Kept>) => void,
+) {
+  const since = (yield* Clock.currentTimeMillis) - KEPT_MS;
+  yield* saved
     .modify((current) => {
       const all = { ...current, [agent]: { ...current[agent] } };
       change(all[agent]);
-      const since = Date.now() - KEPT_MS;
       const next: KeptRuns = {};
       for (const [id, runs] of Object.entries(all)) {
         const active = Object.entries(runs).filter(([, run]) => run.at > since);
@@ -51,7 +55,7 @@ function saveKept(agent: AgentId, change: (runs: Record<string, Kept>) => void) 
       return [undefined, next];
     })
     .pipe(Effect.orElseSucceed(() => logger.info("agent", "hermes runs not saved")));
-}
+});
 
 export const keepRun = (agent: AgentId, requestId: string, run: Kept) =>
   saveKept(agent, (runs) => {

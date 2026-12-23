@@ -1,4 +1,4 @@
-import { forgetBackendCaches } from "./cache.ts";
+import type * as Effect from "effect/Effect";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import type { DemoGmailMailbox, DemoOutlookMailbox } from "@otter/contracts/demo";
 import type { ResourceKind, SharedMailAccess, UpcomingEvent } from "@otter/contracts";
@@ -6,6 +6,8 @@ import type { ReleaseTrack } from "@otter/contracts/flags";
 import type { SupportError } from "@otter/shared/support";
 
 export type SqlValue = string | number | bigint | null | Uint8Array;
+
+export type RelaySocket = Pick<WebSocket, "readyState" | "addEventListener" | "send" | "close">;
 
 export interface SqlStatement {
   get(...params: SqlValue[]): Record<string, SqlValue> | undefined;
@@ -29,16 +31,23 @@ export interface GoogleAuth {
   /** The large fake mailbox runs without Gmail quota delays during benchmarks. */
   bypassGmailQuota?: (accountId: string) => boolean;
   /** Reads stored sign-ins; call once at startup so `isSignedIn` answers right away. */
-  load(): Promise<void>;
+  load(): Effect.Effect<void, Error>;
   /** Asks Google only for `services`' scopes (absent: every one's). */
-  addAccount(loginHint?: string, services?: ResourceKind[], origin?: number): Promise<GoogleSignIn>;
-  addDemoAccount?(mailbox: DemoGmailMailbox): Promise<MailAccount>;
+  addAccount(
+    loginHint?: string,
+    services?: ResourceKind[],
+    origin?: number,
+  ): Effect.Effect<GoogleSignIn, Error>;
+  addDemoAccount?(mailbox: DemoGmailMailbox): Effect.Effect<MailAccount, Error>;
   cancelSignIn(): void;
   isSignedIn(accountId: string): boolean;
-  getAccessToken(accountId: string, opts?: { forceRefresh?: boolean }): Promise<string>;
-  getIdToken(accountId: string): Promise<string>;
-  signInForIdToken?(): Promise<string>;
-  removeTokens(accountId: string): Promise<void>;
+  getAccessToken(
+    accountId: string,
+    opts?: { forceRefresh?: boolean },
+  ): Effect.Effect<string, Error>;
+  getIdToken(accountId: string): Effect.Effect<string, Error>;
+  signInForIdToken?(): Effect.Effect<string, Error>;
+  removeTokens(accountId: string): Effect.Effect<void, Error>;
 }
 
 export type MicrosoftSignIn = {
@@ -55,22 +64,25 @@ export type MicrosoftSignIn = {
  * token. Microsoft rotates refresh tokens: each refresh stores the new one.
  */
 export interface MicrosoftAuth {
-  available(): Promise<boolean>;
+  available(): Effect.Effect<boolean, Error>;
   /** Reads stored sign-ins; call once at startup so `isSignedIn` answers right away. */
-  load(): Promise<void>;
+  load(): Effect.Effect<void, Error>;
   /** Asks Microsoft only for `services`' scopes (absent: every one's). */
   addAccount(
     loginHint?: string,
     services?: ResourceKind[],
     origin?: number,
     sharedMail?: SharedMailAccess,
-  ): Promise<MicrosoftSignIn>;
-  addDemoAccount?(mailbox: DemoOutlookMailbox): Promise<MicrosoftSignIn>;
+  ): Effect.Effect<MicrosoftSignIn, Error>;
+  addDemoAccount?(mailbox: DemoOutlookMailbox): Effect.Effect<MicrosoftSignIn, Error>;
   cancelSignIn(): void;
   isSignedIn(accountId: string): boolean;
-  getAccessToken(accountId: string, opts?: { forceRefresh?: boolean }): Promise<string>;
-  getIdToken(accountId: string): Promise<string>;
-  removeTokens(accountId: string): Promise<void>;
+  getAccessToken(
+    accountId: string,
+    opts?: { forceRefresh?: boolean },
+  ): Effect.Effect<string, Error>;
+  getIdToken(accountId: string): Effect.Effect<string, Error>;
+  removeTokens(accountId: string): Effect.Effect<void, Error>;
 }
 
 /**
@@ -144,12 +156,8 @@ export type NotificationMatch = Pick<NotificationSpec, "id" | "chat" | "owner">;
 
 export type Interactions = Pick<Platform, "userFiles" | "todoistSignIn" | "translator">;
 
-export function interactionsFor(origin?: number): Interactions {
-  const host = platform();
-  return origin !== undefined && host.interactions ? host.interactions(origin) : host;
-}
-
 export interface Platform {
+  request?: typeof globalThis.fetch;
   interactions?(origin: number): Interactions;
   kind: "desktop" | "web" | "mobile";
   desktopPlatform?: "mac" | "linux";
@@ -200,6 +208,7 @@ export interface Platform {
     port: number,
     opts: { tls: boolean; signal?: AbortSignal },
   ): Promise<ByteStream>;
+  openRelaySocket?(): RelaySocket;
   relayUrl: string;
   relaySession: "bearer" | "cookie";
   deviceName?: string;
@@ -218,30 +227,4 @@ export interface Platform {
   translator?: Translator;
   /** The built-in browser the agents drive (the desktop app's): a command and its arguments. */
   browser?: { run(command: string, args: Record<string, unknown>): Promise<unknown> };
-}
-
-let current: Platform | null = null;
-
-export function setPlatform(platform: Platform): void {
-  if (platform !== current) forgetBackendCaches();
-  current = platform;
-}
-
-export function platform(): Platform {
-  if (!current) throw new Error("Core is not running.");
-  return current;
-}
-
-let claimed = false;
-
-/** A utility process, elected worker or phone runtime owns exactly one SQLite host. */
-export function claimPlatform(host: Platform) {
-  if (claimed) throw new Error("Core is already running in this process.");
-  claimed = true;
-  setPlatform(host);
-  return () => {
-    forgetBackendCaches();
-    current = null;
-    claimed = false;
-  };
 }

@@ -2,8 +2,9 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { gate } from "@otter/runtime/testing";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
+import { gate, setTestHttpClient, testHttpClient } from "@otter/runtime/testing";
 import { closeMailbox, mailboxSession } from "@otter/runtime/connections/session";
 import * as google from "./google.ts";
 import * as outlook from "./microsoft.ts";
@@ -19,8 +20,8 @@ vi.mock("@otter/runtime/connections/state", () => ({
 const accountId = "me@example.test";
 const target = { notificationUrl: "https://relay.example.test/calendar", token: "test" };
 const range = { from: "2026-10-01", to: "2026-10-08", token: null };
-const token = vi.fn(async () => "token");
-const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
+const token = vi.fn(() => Effect.succeed("token"));
+const fetcher = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
 const log = vi.fn();
 
 function delayed(body: unknown, status = 200) {
@@ -51,8 +52,8 @@ beforeEach(() => {
   token.mockClear();
   fetcher.mockClear();
   log.mockClear();
-  vi.stubGlobal("fetch", fetcher);
-  setPlatform({
+  setTestHttpClient(testHttpClient(fetcher));
+  setTestHost({
     google: { getAccessToken: token },
     microsoft: { getAccessToken: token },
 
@@ -60,7 +61,7 @@ beforeEach(() => {
   } as unknown as Platform);
 });
 afterEach(async () => {
-  vi.unstubAllGlobals();
+  setTestHttpClient();
   await Effect.runPromise(closeMailbox(accountId));
 });
 
@@ -176,11 +177,13 @@ describe.each(providers)("$name calendar lifecycle", ({ calendar, key, next }) =
     const owner = scope(),
       started = gate(),
       release = gate();
-    token.mockImplementationOnce(async () => {
-      started.resolve();
-      await release.promise;
-      return "token";
-    });
+    token.mockImplementationOnce(() =>
+      Effect.promise(async () => {
+        started.resolve();
+        await release.promise;
+        return "token";
+      }),
+    );
     const result = watch(owner.check);
     await started.promise;
     owner.close();
@@ -276,7 +279,7 @@ it("retires only the uncommitted Google channels after a multi-calendar request 
   kv.set(key, "replacement");
   request.release();
   await expect(result).rejects.toMatchObject({ _tag: "Superseded" });
-  const stopped = fetcher.mock.calls.filter(([url]) => url.endsWith("/channels/stop"));
+  const stopped = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/channels/stop"));
   expect(stopped.map(([, init]) => JSON.parse(String(init?.body)).id).sort()).toEqual([
     "first",
     "second",

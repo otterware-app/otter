@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
-import { attempt, platform } from "@otter/core/extension-kit";
+import { Secrets, backendState } from "@otter/core/extension-kit";
 import type { DriveFolder } from "../shared/operations.ts";
 import * as answers from "./answers.ts";
 import * as local from "./local.ts";
@@ -41,19 +41,21 @@ export const folders = Effect.fnUntraced(function* () {
   return list.filter((f) => !hidden.has(driveOf(list, f).id));
 });
 
-const hiddenWrites = Semaphore.makeUnsafe(1);
+const hiddenWrites = backendState(() => Semaphore.makeUnsafe(1));
 
-export const setDriveHidden = (id: string, hidden: boolean) =>
-  Semaphore.withPermit(
-    hiddenWrites,
+export const setDriveHidden = Effect.fnUntraced(function* (id: string, hidden: boolean) {
+  yield* Semaphore.withPermit(
+    yield* hiddenWrites,
     Effect.gen(function* () {
       const auth = yield* signedIn;
       const next = new Set(auth.hidden);
       if (hidden) next.add(id);
       else next.delete(id);
-      yield* attempt(() => platform().secrets.set(HIDDEN, JSON.stringify([...next])));
+      const secrets = yield* Secrets;
+      yield* secrets.set(HIDDEN, JSON.stringify([...next]));
     }),
   );
+});
 
 /**
  * The session, when the folder (or, with none, Shared with me) is in a drive

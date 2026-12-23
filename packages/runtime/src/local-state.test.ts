@@ -2,7 +2,8 @@ import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { gate } from "./testing.ts";
 import { readSettings, onSettingsChanged, changeSettings } from "./preferences/settings-store.ts";
-import { setPlatform, type Platform } from "./platform.ts";
+import { type Platform } from "./platform.ts";
+import { setTestHost } from "./test-host.ts";
 import { localState } from "./local-state.ts";
 import { serialBy, serialByKeys } from "./serial.ts";
 
@@ -11,7 +12,7 @@ function host() {
     read: vi.fn(async (_name: string): Promise<Uint8Array | null> => null),
     write: vi.fn(async (_name: string, _data: string | Uint8Array) => {}),
   };
-  setPlatform({ files } as unknown as Platform);
+  setTestHost({ files } as unknown as Platform);
   return files;
 }
 

@@ -1,6 +1,10 @@
+export { relayClient } from "@otter/runtime/identity/relay-transport";
+export { hostLayer, type HostLayer } from "@otter/runtime/host";
+export { httpClient, httpCause } from "@otter/runtime/http";
 export { requestFailure } from "@otter/runtime/connections/provider-failure";
 export { startCore, type Core, type CoreOptions } from "./core.ts";
-export { backendCache } from "@otter/runtime/cache";
+export { Files } from "@otter/runtime/services";
+export { backendState, bindCallback } from "@otter/runtime/scope";
 export { localState } from "@otter/runtime/local-state";
 export { broadcast } from "@otter/runtime/events";
 export type { Operations } from "@otter/runtime/effects";
@@ -58,3 +62,5 @@ export {
 export type * from "@otter/contracts/mail-model";
 
 export { signInWithSession, clearOtterSession } from "@otter/runtime/identity/otter-account";
+
+export { BackendScope } from "@otter/runtime/background";

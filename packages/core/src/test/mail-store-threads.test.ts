@@ -26,8 +26,8 @@ async function open(prepare?: (db: DatabaseSync) => void) {
   vi.resetModules();
   database = new DatabaseSync(":memory:");
   prepare?.(database);
-  const { setPlatform } = await import("@otter/runtime/platform");
-  setPlatform({
+  const { setTestHost } = await import("@otter/runtime/test-host");
+  setTestHost({
     database: () => database as unknown as SqlDatabase,
     broadcast: () => {},
     onResume: () => () => {},

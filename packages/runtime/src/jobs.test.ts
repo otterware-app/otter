@@ -10,17 +10,19 @@ it("installs a job before its first instruction and shares the result with calle
   const release = gate();
   const duplicate = vi.fn(() => "stale");
   const work = Effect.gen(function* () {
-    const same = jobs.start("a", Effect.sync(duplicate));
+    const same = yield* jobs.start("a", Effect.sync(duplicate));
     entered.resolve();
     yield* Effect.promise(() => release.promise);
     expect(same).toBe(first);
     return "a";
   });
-  const first: Fiber.Fiber<string> = jobs.start("a", work);
+  const first: Fiber.Fiber<string> = await Effect.runPromise(jobs.start("a", work));
   await entered.promise;
-  const second = jobs.start("a", Effect.sync(duplicate));
+  const second = await Effect.runPromise(jobs.start("a", Effect.sync(duplicate)));
   expect(duplicate).not.toHaveBeenCalled();
-  expect(await Effect.runPromise(Fiber.join(jobs.start("b", Effect.succeed("b"))))).toBe("b");
+  expect(
+    await Effect.runPromise(Effect.flatMap(jobs.start("b", Effect.succeed("b")), Fiber.join)),
+  ).toBe("b");
   expect([...jobs.keys()]).toEqual(["a"]);
   release.resolve();
   expect(await Effect.runPromise(Fiber.join(second))).toBe("a");
@@ -30,9 +32,9 @@ it("installs a job before its first instruction and shares the result with calle
 
 it("releases a key on failure or interruption and waits for every outstanding job to settle", async () => {
   const jobs = jobsByKey<string, void, Error>();
-  const failed = jobs.start("a", Effect.fail(new Error("offline")));
+  const failed = await Effect.runPromise(jobs.start("a", Effect.fail(new Error("offline"))));
   await expect(Effect.runPromise(Fiber.join(failed))).rejects.toThrow("offline");
-  const pending = jobs.start("a", Effect.never);
+  const pending = await Effect.runPromise(jobs.start("a", Effect.never));
   expect(pending).not.toBe(failed);
   const closed = vi.fn();
   const waiting = Effect.runPromise(jobs.settled).then(closed);
@@ -41,5 +43,5 @@ it("releases a key on failure or interruption and waits for every outstanding jo
   await waiting;
   expect(closed).toHaveBeenCalledOnce();
   expect(jobs.get("a")).toBeUndefined();
-  await Effect.runPromise(Fiber.join(jobs.start("a", Effect.void)));
+  await Effect.runPromise(Effect.flatMap(jobs.start("a", Effect.void), Fiber.join));
 });

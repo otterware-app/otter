@@ -1,11 +1,11 @@
+import { Sockets, Device } from "../services.ts";
+import { HttpClient, HttpClientRequest } from "effect/http";
+import { httpClient } from "../http.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
-import * as Fiber from "effect/Fiber";
-import { attempt, evaluate } from "../effects.ts";
+import { evaluate } from "../effects.ts";
 import * as Effect from "effect/Effect";
 import type { ImapSettings, MailServer } from "@otter/contracts/mail";
-
-import { platform } from "../platform.ts";
 
 const FETCH_TIMEOUT_MS = 5_000;
 const PROBE_TIMEOUT_MS = 5_000;
@@ -255,10 +255,10 @@ export function parseAutoconfig(xml: string, email: string): ImapSettings | null
 }
 
 const fetchText = Effect.fnUntraced(
-  function* (url: string, init?: RequestInit) {
-    const signal = yield* Effect.abortSignal;
-    const response = yield* attempt(() => fetch(url, { ...init, signal }));
-    return response.ok ? yield* attempt(() => response.text()) : null;
+  function* (url: string, options?: HttpClientRequest.Options.NoUrl) {
+    const client = HttpClient.withScope(yield* httpClient).pipe(HttpClient.filterStatusOk);
+    const response = yield* client.get(url, options);
+    return yield* response.text;
   },
   Effect.scoped,
   Effect.timeout(FETCH_TIMEOUT_MS),
@@ -275,24 +275,26 @@ const autoconfig = Effect.fnUntraced(function* (
   const fromIspdb = ispdb && parseAutoconfig(ispdb, email);
   if (fromIspdb) return fromIspdb;
   // The domain's own file: its host rarely allows CORS, so not from the browser.
-  if (platform().kind === "web") return null;
+  if ((yield* Device).kind === "web") return null;
   const own = yield* fetchText(
     `https://autoconfig.${domain}/mail/config-v1.1.xml?emailaddress=${encodeURIComponent(email)}`,
   );
   return own ? parseAutoconfig(own, email) : null;
 });
-const readDns = S.decodeUnknownSync(
-  S.Struct({
-    Answer: S.optional(
-      S.mutable(
-        S.Array(
-          S.NullOr(S.Struct({ type: S.Finite, data: S.String })).pipe(
-            S.catchDecoding(() => Effect.succeed(Option.some(null))),
+const readDns = S.decodeUnknownOption(
+  S.fromJsonString(
+    S.Struct({
+      Answer: S.optional(
+        S.mutable(
+          S.Array(
+            S.NullOr(S.Struct({ type: S.Finite, data: S.String })).pipe(
+              S.catchDecoding(() => Effect.succeed(Option.some(null))),
+            ),
           ),
         ),
       ),
-    ),
-  }),
+    }),
+  ),
 );
 
 /** The domain's MX hosts, most preferred first (Cloudflare's DNS-over-HTTPS, which allows CORS). */
@@ -304,18 +306,14 @@ export const mxHosts = Effect.fnUntraced(function* (
     { headers: { accept: "application/dns-json" } },
   );
   if (!json) return [];
-  try {
-    const answers = readDns(JSON.parse(json)).Answer;
-    return (answers ?? [])
-      .filter((answer) => answer !== null)
-      .filter((answer) => answer.type === 15)
-      .map((answer) => answer.data.split(/\s+/))
-      .sort((a, b) => Number(a[0]) - Number(b[0]))
-      .map(([, host]) => (host ?? "").replace(/\.$/, "").toLowerCase())
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
+  const answers = Option.getOrUndefined(readDns(json))?.Answer;
+  return (answers ?? [])
+    .filter((answer) => answer !== null)
+    .filter((answer) => answer.type === 15)
+    .map((answer) => answer.data.split(/\s+/))
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([, host]) => (host ?? "").replace(/\.$/, "").toLowerCase())
+    .filter(Boolean);
 });
 
 const SUFFIXES = new Set(["co", "com", "net", "org", "ac", "gov", "edu", "ne", "or"]);
@@ -329,13 +327,11 @@ function baseDomain(host: string): string {
 export const servesImap = Effect.fnUntraced(function* (
   host: string,
 ): Effect.fn.Return<boolean, Error> {
-  const connected = attempt(() => platform().connect(host, 993, { tls: true })).pipe(
+  const connected = (yield* Sockets).connect(host, 993, true).pipe(
     Effect.flatMap((stream) => evaluate(() => stream.close())),
     Effect.as(true),
-    Effect.uninterruptible,
   );
-  const probe = yield* Effect.forkDetach(connected, { startImmediately: true });
-  return yield* Fiber.join(probe).pipe(
+  return yield* connected.pipe(
     Effect.timeout(PROBE_TIMEOUT_MS),
     Effect.catch(() => Effect.succeed(false)),
   );

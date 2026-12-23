@@ -8,7 +8,8 @@ import { accountDb, setState, state } from "@otter/runtime/identity/account-stor
 import { atomic } from "@otter/extension-mail/core/storage/database";
 import * as store from "@otter/extension-mail/core/storage/mail-store";
 import { listSchedules, processDue } from "@otter/extension-mail/core/sync/mail-schedule";
-import { claimPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { openTestHost } from "@otter/runtime/test-host";
 
 const { getAccount } = vi.hoisted(() => ({ getAccount: vi.fn() }));
 vi.mock("@otter/runtime/connections/account-store", () => ({
@@ -54,7 +55,7 @@ function open() {
   release?.();
   current = new DatabaseSync(":memory:");
   databases.push(current);
-  release = claimPlatform(host);
+  release = openTestHost(host);
 }
 
 beforeEach(() => {

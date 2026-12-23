@@ -9,8 +9,9 @@ import { classifySqliteError, SqlError } from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 
-import { backendCache } from "./cache.ts";
-import { platform, type SqlDatabase, type SqlStatement, type SqlValue } from "./platform.ts";
+import { backendState } from "./scope.ts";
+import { Database } from "./services.ts";
+import { type SqlDatabase, type SqlStatement, type SqlValue } from "./platform.ts";
 
 const attempt = <A>(work: () => A) =>
   Effect.try({
@@ -63,32 +64,31 @@ export const undisturbed = <A, E, R>(work: Effect.Effect<A, E, R>) =>
  * Effect SQL over the app's SQLite. A transaction is `undisturbed`. Never wait on anything but the database inside one:
  * everything else that needs the database would wait too.
  */
-export const makeSqlClient = (db: SqlDatabase): SqlClient.SqlClient => {
+const openSqlClient = (db: SqlDatabase) => {
   const acquirers = SqlClient.makeSqliteAcquirers({
     connection: Effect.succeed(connect(db)),
     semaphore: Semaphore.makeUnsafe(1),
   });
-  return Effect.runSync(
-    SqlClient.make({
-      ...acquirers,
-      // Paused halfway, a statement would keep the database from everyone else.
-      borrower: (statement) => undisturbed(acquirers.borrower(statement)),
-      compiler: Statement.makeCompilerSqlite(),
-      driver: "platform",
-      spanAttributes: [],
-      releaseSavepoint: (name) => `RELEASE SAVEPOINT ${name}`,
-    }).pipe(
-      Effect.map((client) => ({ client, withTransaction: client.withTransaction })),
-      Effect.map(({ client, withTransaction }) =>
-        Object.assign(client, {
-          withTransaction: <R, E, A>(work: Effect.Effect<A, E, R>) =>
-            undisturbed(withTransaction(work)).pipe(Effect.withTracerEnabled(false)),
-        }),
-      ),
-      Effect.provide(Reactivity.layer),
+  return SqlClient.make({
+    ...acquirers,
+    borrower: (statement) => undisturbed(acquirers.borrower(statement)),
+    compiler: Statement.makeCompilerSqlite(),
+    driver: "platform",
+    spanAttributes: [],
+    releaseSavepoint: (name) => `RELEASE SAVEPOINT ${name}`,
+  }).pipe(
+    Effect.map((client) => ({ client, withTransaction: client.withTransaction })),
+    Effect.map(({ client, withTransaction }) =>
+      Object.assign(client, {
+        withTransaction: <R, E, A>(work: Effect.Effect<A, E, R>) =>
+          undisturbed(withTransaction(work)).pipe(Effect.withTracerEnabled(false)),
+      }),
     ),
+    Effect.provide(Reactivity.layer),
   );
 };
+
+export const makeSqlClient = (db: SqlDatabase) => Effect.runSync(openSqlClient(db));
 
 /** Keyed `001_what_it_does`. One that shipped never changes: add the next number instead. */
 export type Migrations = Record<string, Effect.Effect<void, SqlError, SqlClient.SqlClient>>;
@@ -107,21 +107,21 @@ export const migrate = (sql: SqlClient.SqlClient, owner: string, migrations: Mig
     ),
   );
 
-const clients = backendCache(() => new WeakMap<SqlDatabase, SqlClient.SqlClient>());
-const sharedClient = Effect.sync(() => {
-  const db = platform().database();
-  let sql = clients().get(db);
-  if (!sql) clients().set(db, (sql = makeSqlClient(db)));
+const clients = backendState(() => new WeakMap<SqlDatabase, SqlClient.SqlClient>());
+const sharedClient = Effect.gen(function* () {
+  const db = yield* Database;
+  let sql = (yield* clients).get(db);
+  if (!sql) (yield* clients).set(db, (sql = yield* openSqlClient(db)));
   return sql;
 });
 
 export function databaseOf(owner: string, migrations: Migrations) {
-  const ready = backendCache(() => new WeakSet<SqlClient.SqlClient>());
+  const ready = backendState(() => new WeakSet<SqlClient.SqlClient>());
   return Effect.gen(function* () {
     const sql = yield* sharedClient;
-    if (!ready().has(sql)) {
+    if (!(yield* ready).has(sql)) {
       yield* migrate(sql, owner, migrations);
-      ready().add(sql);
+      (yield* ready).add(sql);
     }
     return sql;
   });

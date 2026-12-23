@@ -11,6 +11,7 @@ import * as Deferred from "effect/Deferred";
 
 import type { Approval, Question, TranscriptItem, TurnEvent, Varys } from "@generalpursuit/varys";
 import {
+  bindCallback,
   evaluate,
   attempt,
   providerFailure,
@@ -217,11 +218,11 @@ const follow = Effect.fn("Varys.follow")(function* (turn: Turn, source: "message
   const done = (end: End) => {
     Deferred.doneUnsafe(result, Effect.succeed(end));
   };
-  const receive = (event: TurnEvent) => {
+  const receive = bindCallback((event: TurnEvent) => {
     if (Deferred.isDoneUnsafe(result)) return;
     const end = onTurnEvent(turn, event);
     if (end) done(end);
-  };
+  });
   return yield* Effect.acquireUseRelease(
     evaluate(() =>
       source === "message"

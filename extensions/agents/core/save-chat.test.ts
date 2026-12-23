@@ -1,3 +1,5 @@
+import * as Context from "effect/Context";
+import { DeviceInfo } from "@otter/runtime/services";
 import { answering } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
@@ -11,7 +13,19 @@ const kept = vi.hoisted(() => ({
   mutate: vi.fn(async (_ops: unknown[], _delay: number) => {}),
 }));
 
-vi.mock("@otter/runtime/platform", () => ({ platform: () => ({ deviceName: "Mac" }) }));
+const run = Effect.runPromiseWith(
+  Context.make(DeviceInfo, {
+    kind: "desktop",
+    appVersion: "test",
+    deviceName: "Mac",
+    offlineDownloads: true,
+    relaySession: "bearer",
+    relayUrl: "https://relay.test",
+    log: vi.fn(),
+    broadcast: vi.fn(),
+    onResume: () => () => {},
+  }),
+);
 vi.mock("@otter/runtime/account-copy", () => ({
   AccountChanged: class extends Error {},
   activeAccountDataId: () => "copy",
@@ -69,7 +83,7 @@ const edit = (over: Partial<ChatSave> = {}): ChatSave => ({
   ...over,
 });
 const written = async (save: ChatSave, recovering = false) => {
-  await Effect.runPromise(saveChat(save, "copy", recovering));
+  await run(saveChat(save, "copy", recovering));
   return kept.mutate.mock.lastCall;
 };
 
@@ -106,7 +120,7 @@ it("writes only what changed, and nothing to a chat that was deleted", async () 
   ]);
   kept.mutate.mockClear();
   kept.entries.set("chat/c1", null);
-  await Effect.runPromise(saveChat(edit({ chat: record({ title: "New" }) }), "copy"));
+  await run(saveChat(edit({ chat: record({ title: "New" }) }), "copy"));
   expect(kept.mutate).not.toHaveBeenCalled();
 });
 
@@ -179,7 +193,7 @@ it("keeps what a newer Otter wrote in a message, unknown to this one", async () 
   kept.entries.set("chat/c1", record());
   const newer = { ...turn("a-9", { text: "Hi" }), items: [{ kind: "chart", bars: [1, 2] }] };
   kept.turns = [newer];
-  expect((await Effect.runPromise(getChat("c1")))?.turns).toEqual([newer]);
+  expect((await run(getChat("c1")))?.turns).toEqual([newer]);
 });
 
 it("keeps older and newer chats whole when other rows are unreadable", async () => {
@@ -191,7 +205,7 @@ it("keeps older and newer chats whole when other rows are unreadable", async () 
     JSON.stringify({ id: "broken" }),
     JSON.stringify(newer),
   ];
-  expect((await Effect.runPromise(listChats("copy"))).chats).toStrictEqual([
+  expect((await run(listChats("copy"))).chats).toStrictEqual([
     record({ ...older, createdAt: 0, updatedAt: 0, device: null }),
     newer,
   ]);

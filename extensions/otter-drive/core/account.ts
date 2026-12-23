@@ -1,17 +1,17 @@
+import * as S from "effect/Schema";
+import { readableItems } from "@otter/shared/schema";
 import { ProviderSignedOut } from "@otter/contracts/failures";
 import { cacheFor, releaseCache, current, type DriveCache } from "./cache.ts";
 import * as local from "./local.ts";
 import * as Effect from "effect/Effect";
 import {
-  attempt,
+  Secrets,
   broadcast,
   getOtterUser,
-  platform,
   relayRequest,
   serviceSession,
 } from "@otter/core/extension-kit";
 import { API_VERSION } from "@otter/contracts/drive";
-import type { DriveSessionResponse } from "@otter/contracts/relay";
 
 export const API = `/api/${API_VERSION}`;
 
@@ -28,10 +28,12 @@ export const SHARED = "shared";
 /** The drives turned off here: kept apart from the session, which changes. */
 export const HIDDEN = "otter-drive-hidden";
 
-export const readHidden: Effect.Effect<string[]> = attempt(async () => {
-  const value: unknown = JSON.parse((await platform().secrets.get(HIDDEN)) ?? "[]");
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
-}).pipe(Effect.catch(() => Effect.succeed([])));
+const decodeHidden = S.decodeUnknownEffect(S.fromJsonString(readableItems(S.String)));
+export const readHidden: Effect.Effect<string[]> = Effect.gen(function* () {
+  const secrets = yield* Secrets;
+  const value = yield* secrets.get(HIDDEN);
+  return value ? yield* decodeHidden(value) : [];
+}).pipe(Effect.orElseSucceed(() => []));
 
 export const SIGN_IN = "Sign in to Otter to use Otter Drive.";
 export const signedOut = Effect.suspend(() =>
@@ -42,7 +44,7 @@ export const credentials = serviceSession({
   key: SECRET,
   signInMessage: SIGN_IN,
   user: getOtterUser,
-  exchange: () => relayRequest<DriveSessionResponse>("POST", "/v1/drive/session"),
+  exchange: () => relayRequest("POST", "/v1/drive/session"),
 });
 
 export const signedIn = Effect.gen(function* () {

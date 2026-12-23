@@ -1,4 +1,5 @@
-import { SignInCancelledError } from "@otter/runtime/identity/google";
+import { OperationFailed } from "@otter/contracts/failures";
+import * as Effect from "effect/Effect";
 import type { GoogleAuth, Platform } from "@otter/runtime/platform";
 import { reportLog } from "@otter/shared/error-reports";
 import Constants from "expo-constants";
@@ -7,7 +8,7 @@ import { onPresence, onResume } from "./app-state.ts";
 import { emit } from "./bridge.ts";
 import { openDatabase } from "./database.ts";
 import { appFiles } from "./files.ts";
-import { mailGoogleAuth, mailMicrosoftAuth } from "./mail-auth.ts";
+import { mailGoogleAuth, mailMicrosoftAuth, signInForIdToken } from "./mail-auth.ts";
 import { connectMailSocket } from "./mail-socket.ts";
 import { native } from "./native.ts";
 import { localNotifications } from "./notifications.ts";
@@ -16,21 +17,18 @@ import { userFiles } from "./user-files.ts";
 
 const RELAY_URL = "https://relay.otterware.app";
 
-const noMailbox = () => Promise.reject(new Error("Google mailboxes aren't available here."));
+const noMailbox = () =>
+  Effect.fail(new OperationFailed({ message: "Google mailboxes aren't available here." }));
 
 const google: GoogleAuth = {
-  load: async () => {},
+  load: () => Effect.void,
   addAccount: noMailbox,
   cancelSignIn: () => void native.cancelGoogleSignIn(),
   isSignedIn: () => false,
   getAccessToken: noMailbox,
   getIdToken: noMailbox,
-  signInForIdToken: async () => {
-    const token = await native.googleIdToken();
-    if (!token) throw new SignInCancelledError();
-    return token;
-  },
-  removeTokens: async () => {},
+  signInForIdToken,
+  removeTokens: () => Effect.void,
 };
 
 /**

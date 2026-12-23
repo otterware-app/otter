@@ -2,8 +2,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { testClock } from "./testing.ts";
 import { attempt } from "./effects.ts";
 import {
+  commitLater,
   drainWrites,
   settleWrite,
   withinBudget,
@@ -25,16 +27,16 @@ const broadcast = vi.hoisted(() => vi.fn());
 vi.mock("./events.ts", () => ({ broadcast }));
 
 afterEach(() => {
-  vi.useRealTimers();
   broadcast.mockClear();
 });
 
-it("ends the wait timer as soon as a write completes", async () => {
-  vi.useFakeTimers();
+it("ends the wait timer as soon as a write completes", async ({ onTestFinished }) => {
+  const time = await testClock();
+  onTestFinished(time.close);
   const late = vi.fn();
-  const reply = await Effect.runPromise(withinBudget(Effect.succeed(12), late));
+  const reply = await time.run(withinBudget(Effect.succeed(12), late));
   expect(Option.getOrThrow(reply)).toBe(12);
-  expect(vi.getTimerCount()).toBe(0);
+  expect(time.pending()).toBe(0);
   expect(writesUnderway()).toBe(false);
   expect(late).not.toHaveBeenCalled();
 });
@@ -49,18 +51,21 @@ it("reverts a refused write once and leaves failure reporting to its caller", as
   expect(broadcast).not.toHaveBeenCalled();
 });
 
-it("keeps a slow write alive, reverts a late failure once and drains before exit", async () => {
-  vi.useFakeTimers();
+it("keeps a slow write alive, reverts a late failure once and drains before exit", async ({
+  onTestFinished,
+}) => {
+  const time = await testClock();
+  onTestFinished(time.close);
   const work = pending<void>();
   const revert = vi.fn();
-  const reply = Effect.runPromise(
+  const reply = time.run(
     settleWrite(
       "label",
       attempt(() => work.promise),
       Effect.sync(revert),
     ),
   );
-  await vi.advanceTimersByTimeAsync(WRITE_BUDGET_MS);
+  await time.adjust(WRITE_BUDGET_MS);
   expect(await reply).toEqual({ ok: true, pending: true });
   expect(writesUnderway()).toBe(true);
   const drained = Effect.runPromise(drainWrites);
@@ -92,4 +97,18 @@ it("preserves an accepted delivery when the waiting caller disappears", async ()
   await Effect.runPromise(drainWrites);
   expect(late).toHaveBeenCalledOnce();
   expect(late.mock.calls[0][0].value).toBe("sent");
+});
+
+it("drains an accepted cache write after its request scope closes", async () => {
+  const gate = pending<void>();
+  const saved = vi.fn();
+  const write = Effect.promise(() => gate.promise).pipe(Effect.tap(() => Effect.sync(saved)));
+  await Effect.runPromise(Effect.scoped(commitLater(write)));
+  expect(writesUnderway()).toBe(true);
+  expect(saved).not.toHaveBeenCalled();
+  const draining = Effect.runPromise(drainWrites);
+  gate.resolve();
+  await draining;
+  expect(saved).toHaveBeenCalledOnce();
+  expect(writesUnderway()).toBe(false);
 });

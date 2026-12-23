@@ -10,7 +10,7 @@ import {
   hermesStep,
   type Emit,
 } from "@otter/core/extension-kit";
-import { authHeaders, contentText, field, request, readSse, type Ready } from "./http.ts";
+import { contentText, field, json, readSse, type Ready } from "./http.ts";
 
 type ResponsesTurn = {
   requestId: string;
@@ -53,7 +53,7 @@ const responseEvent = S.Struct({
     }),
   ).pipe(S.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
 });
-const readResponseEvent = S.decodeUnknownOption(responseEvent);
+const readResponseEvent = S.decodeUnknownOption(S.fromJsonString(responseEvent));
 
 export const streamResponsesTurn = Effect.fnUntraced(function* (turn: ResponsesTurn) {
   const { requestId, emit } = turn;
@@ -98,11 +98,14 @@ export const streamResponsesTurn = Effect.fnUntraced(function* (turn: ResponsesT
   else emit({ requestId, type: "done", responseId: reply.responseId });
 });
 
-function postTurn({ ready, modelFields, input, previousResponseId }: ResponsesTurn) {
-  return request(`${ready.baseUrl}/responses`, {
-    method: "POST",
-    headers: authHeaders(ready.key, true),
-    body: JSON.stringify({
+const postTurn = Effect.fnUntraced(function* ({
+  ready,
+  modelFields,
+  input,
+  previousResponseId,
+}: ResponsesTurn) {
+  return yield* ready.client.post("/v1/responses", {
+    body: yield* json({
       model: ready.agentModel,
       ...modelFields,
       input,
@@ -111,7 +114,7 @@ function postTurn({ ready, modelFields, input, previousResponseId }: ResponsesTu
       ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
     }),
   });
-}
+});
 
 function onResponsesEvent(reply: Reply, event: typeof responseEvent.Type): void {
   switch (event.type) {

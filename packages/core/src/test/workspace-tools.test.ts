@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi, afterEach } from "vite-plus/test"
 const host = vi.hoisted(() => ({ browser: { run: async () => "ok" } }));
 
 vi.mock("@otter/runtime/logger", () => ({ logger: { info: vi.fn() } }));
-vi.mock("@otter/runtime/platform", () => ({ platform: () => host }));
+import { setTestHost } from "@otter/runtime/test-host";
+setTestHost(host);
 vi.mock("@otter/runtime/identity/otter-account", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getOtterAccountFlags: () => ({ flags: {}, entitlements: new Set() }),

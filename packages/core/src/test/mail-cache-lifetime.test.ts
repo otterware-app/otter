@@ -1,3 +1,4 @@
+import { mockHttp } from "@otter/runtime/testing";
 import { answering, gate } from "@otter/runtime/testing";
 import { DatabaseSync } from "node:sqlite";
 import type { MessageDetail } from "@otter/contracts/mail-model";
@@ -35,7 +36,8 @@ import {
   unsubscribe,
 } from "@otter/extension-mail/core/unsubscribe";
 import { turnedOffMailboxes, updateVisibility } from "@otter/extension-mail/core/visibility";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
 
 import { mailProvider } from "./mail-provider.ts";
 
@@ -94,17 +96,18 @@ const databases: DatabaseSync[] = [];
 function open() {
   const database = new DatabaseSync(":memory:");
   databases.push(database);
-  setPlatform({
+  setTestHost({
     database: () => database,
     log: vi.fn(),
     broadcast: vi.fn(),
   } as unknown as Platform);
 }
 
+const fetch = vi.fn<typeof globalThis.fetch>();
 beforeEach(() => {
   open();
   vi.resetAllMocks();
-  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected request")));
+  mockHttp(fetch.mockReset().mockRejectedValue(new Error("Unexpected request")));
   getAccount.mockResolvedValue(account);
   listAccounts.mockResolvedValue([account]);
   listIds.mockResolvedValue({ ids: [message.id] });
@@ -163,14 +166,14 @@ for (const mode of ["backend", "mailbox"]) {
   };
 
   it("isolates pending labels and deletion records after replacing the " + mode, async () => {
-    const old = trackLabelWrite(id, [message.id], [], ["INBOX"]);
+    const old = Effect.runSync(trackLabelWrite(id, [message.id], [], ["INBOX"]));
     recordDeleted(id, [message.id]);
     expect(hasPendingLabelWrites(id)).toBe(true);
     expect(wasMessageDeleted(id, message.id)).toBe(true);
     await replace();
     expect(hasPendingLabelWrites(id)).toBe(false);
     expect(wasMessageDeleted(id, message.id)).toBe(false);
-    trackLabelWrite(id, [message.id], ["STARRED"], []);
+    Effect.runSync(trackLabelWrite(id, [message.id], ["STARRED"], []));
     old.dropped();
     expect(withPendingLabelIds(id, message.id, ["INBOX"])).toEqual(["INBOX", "STARRED"]);
   });
@@ -213,7 +216,7 @@ it.each([204, 405])(
       listUnsubscribe: "<https://sender.example.test/out>, <mailto:leave@example.test>",
       oneClick: true,
     });
-    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status }));
+    fetch.mockResolvedValueOnce(new Response(null, { status }));
     expect(await Effect.runPromise(unsubscribe(id, message.id))).toEqual({ done: true });
     expect(sendRaw).toHaveBeenCalledTimes(status === 204 ? 0 : 1);
     expect(await Effect.runPromise(isUnsubscribed(id, message.fromEmail))).toBe(true);
@@ -229,7 +232,7 @@ it.each([204, 405])(
       listUnsubscribe: "<https://sender.example.test/out>, <mailto:leave@example.test>",
       oneClick: true,
     });
-    vi.mocked(fetch).mockImplementationOnce(async () => {
+    fetch.mockImplementationOnce(async () => {
       started.resolve();
       await release.promise;
       return new Response(null, { status });
@@ -390,13 +393,13 @@ it("discards a late unread reconciliation without consuming the new mailbox's co
     await release.promise;
     return { ids: [message.id] };
   });
-  reconcileUnread(id, "INBOX");
+  await Effect.runPromise(reconcileUnread(id, "INBOX"));
   await started.promise;
   await Effect.runPromise(closeMailbox(id));
   release.resolve();
   await Effect.runPromise(Effect.yieldNow);
   expect(getSummaries).not.toHaveBeenCalled();
-  reconcileUnread(id, "INBOX");
+  await Effect.runPromise(reconcileUnread(id, "INBOX"));
   await Effect.runPromise(Effect.yieldNow);
   expect(listIds).toHaveBeenCalledTimes(2);
 });

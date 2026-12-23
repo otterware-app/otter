@@ -46,8 +46,8 @@ const row = (id: string, labelIds: string[]): MessageSummary => ({
 beforeEach(async () => {
   vi.resetModules();
   database = new DatabaseSync(":memory:");
-  const { setPlatform } = await import("@otter/runtime/platform");
-  setPlatform({
+  const { setTestHost } = await import("@otter/runtime/test-host");
+  setTestHost({
     database: () => database as unknown as SqlDatabase,
     broadcast: () => {},
     onResume: () => () => {},
@@ -171,7 +171,7 @@ it("keeps an optimistic label change while applying older Gmail history", async 
   await Effect.runPromise(
     store.upsertMessages("me", [row("a", ["INBOX", "UNREAD"])], { counted: true }),
   );
-  const archive = trackLabelWrite("me", ["a"], [], ["INBOX"]);
+  const archive = Effect.runSync(trackLabelWrite("me", ["a"], [], ["INBOX"]));
   await Effect.runPromise(store.applyLabelChange("me", "a", [], ["INBOX"]));
   try {
     await Effect.runPromise(

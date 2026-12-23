@@ -8,8 +8,9 @@ import {
 } from "@otter/runtime/connections/account-store";
 import { oauthTokens } from "@otter/runtime/connections/oauth-tokens";
 import { bindAccountEvents } from "@otter/runtime/account-copy";
-import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { gate } from "@otter/runtime/testing";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/test-host";
+import { gate, answering } from "@otter/runtime/testing";
 
 const id = "mail@example.test";
 const other = "other@example.test";
@@ -21,7 +22,7 @@ type Refresh = { tokens: Grant; idToken?: string } | null;
 function device(provider: "gmail" | "outlook" = "gmail") {
   const writeAccount = vi.fn(async () => {});
   const broadcast = vi.fn();
-  setPlatform({
+  setTestHost({
     files: { read: async () => null, write: writeAccount },
     broadcast,
     log: vi.fn(),
@@ -37,7 +38,11 @@ function device(provider: "gmail" | "outlook" = "gmail") {
     tokens: grant("fresh"),
     idToken: "identity",
   }));
-  const store = oauthTokens<Grant>(provider, { read, write, refresh });
+  const store = oauthTokens<Grant>(provider, {
+    read: answering(read),
+    write: answering(write),
+    refresh: answering(refresh),
+  });
   const save = (value: string, email = id) =>
     Effect.runPromise(store.save(profile(email), grant(value), captureAuthorization(email)));
   return {
@@ -58,11 +63,11 @@ describe("OAuth token storage", () => {
   it("retries a failed load without retaining its rejected promise", async () => {
     const host = device();
     host.read.mockRejectedValueOnce(new Error("locked"));
-    await expect(host.load()).rejects.toThrow("locked");
+    await expect(Effect.runPromise(host.load())).rejects.toThrow("locked");
     host.disk.set(id, grant("saved"));
-    await Promise.all([host.load(), host.load()]);
+    await Promise.all([Effect.runPromise(host.load()), Effect.runPromise(host.load())]);
     expect(host.read).toHaveBeenCalledTimes(2);
-    expect(await host.getAccessToken(id)).toBe("saved");
+    expect(await Effect.runPromise(host.getAccessToken(id))).toBe("saved");
   });
 
   it("never exposes a failed write and recovers for a later commit", async () => {
@@ -74,9 +79,9 @@ describe("OAuth token storage", () => {
     });
     await expect(host.save("bad")).rejects.toThrow("storage full");
     expect(host.disk.get(id)?.accessToken).toBe("old");
-    expect(await host.getAccessToken(id)).toBe("old");
+    expect(await Effect.runPromise(host.getAccessToken(id))).toBe("old");
     await host.save("new");
-    expect(await host.getAccessToken(id)).toBe("new");
+    expect(await Effect.runPromise(host.getAccessToken(id))).toBe("new");
   });
 
   it("restores the previous grant if metadata cannot be saved", async () => {
@@ -85,7 +90,7 @@ describe("OAuth token storage", () => {
     host.writeAccount.mockRejectedValueOnce(new Error("metadata failed"));
     await expect(host.save("bad")).rejects.toThrow("metadata failed");
     expect(host.disk.get(id)?.accessToken).toBe("old");
-    expect(await host.getAccessToken(id)).toBe("old");
+    expect(await Effect.runPromise(host.getAccessToken(id))).toBe("old");
   });
 
   it("serializes sealing two different accounts without publishing partial state", async () => {
@@ -152,10 +157,10 @@ describe("OAuth token storage", () => {
       await release.promise;
       return new Map([[id, grant("old")]]);
     });
-    const old = host.load();
+    const old = Effect.runPromise(host.load());
     await reading.promise;
-    setPlatform({} as Platform);
-    await host.load();
+    setTestHost({} as Platform);
+    await Effect.runPromise(host.load());
     release.resolve();
     await expect(old).rejects.toThrow("Signed out");
     expect(host.isSignedIn(id)).toBe(false);
@@ -170,7 +175,7 @@ describe("OAuth token storage", () => {
     await expect(
       Effect.runPromise(host.store.save(profile(id), grant("stale"), check)),
     ).rejects.toThrow();
-    expect(await host.getAccessToken(id)).toBe("replacement");
+    expect(await Effect.runPromise(host.getAccessToken(id))).toBe("replacement");
   });
 });
 
@@ -179,8 +184,8 @@ describe.each(["gmail", "outlook"] as const)("%s token refresh", (provider) => {
     const host = device(provider);
     await host.save("initial");
     const [access, identity] = await Promise.all([
-      host.getAccessToken(id, { forceRefresh: true }),
-      host.getIdToken(id),
+      Effect.runPromise(host.getAccessToken(id, { forceRefresh: true })),
+      Effect.runPromise(host.getIdToken(id)),
     ]);
     expect(access).toBe("fresh");
     expect(identity).toBe("identity");
@@ -192,7 +197,7 @@ describe.each(["gmail", "outlook"] as const)("%s token refresh", (provider) => {
     const host = device(provider);
     await host.save("old");
     host.refresh.mockResolvedValueOnce(null);
-    await expect(host.getIdToken(id)).rejects.toThrow("Signed out");
+    await expect(Effect.runPromise(host.getIdToken(id))).rejects.toThrow("Signed out");
     expect(host.disk.size).toBe(0);
     expect(host.isSignedIn(id)).toBe(false);
     expect(host.broadcast).toHaveBeenCalledTimes(1);
@@ -210,12 +215,12 @@ describe.each(["gmail", "outlook"] as const)("%s token refresh", (provider) => {
         await release.promise;
         return response;
       });
-      const previous = host.getAccessToken(id, { forceRefresh: true });
+      const previous = Effect.runPromise(host.getAccessToken(id, { forceRefresh: true }));
       await started.promise;
       await host.save("new");
       release.resolve();
       await expect(previous).rejects.toThrow("Signed out");
-      expect(await host.getAccessToken(id)).toBe("new");
+      expect(await Effect.runPromise(host.getAccessToken(id))).toBe("new");
       expect(host.broadcast).not.toHaveBeenCalled();
     },
   );
@@ -231,10 +236,12 @@ describe.each(["gmail", "outlook"] as const)("%s token refresh", (provider) => {
       await release.promise;
       return null;
     });
-    const previous = host.getAccessToken(id, { forceRefresh: true });
+    const previous = Effect.runPromise(host.getAccessToken(id, { forceRefresh: true }));
     await started.promise;
     bindAccountEvents("A");
-    await expect(host.getAccessToken(id, { forceRefresh: true })).resolves.toBe("fresh");
+    await expect(Effect.runPromise(host.getAccessToken(id, { forceRefresh: true }))).resolves.toBe(
+      "fresh",
+    );
     release.resolve();
     await expect(previous).rejects.toThrow("Otter account changed");
     expect(host.refresh).toHaveBeenCalledTimes(2);

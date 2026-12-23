@@ -1,7 +1,8 @@
 import * as Effect from "effect/Effect";
 import { answering } from "../testing.ts";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
-import { setPlatform, type Platform } from "../platform.ts";
+import { type Platform } from "../platform.ts";
+import { setTestHost } from "../test-host.ts";
 
 const files = new Map<string, unknown>();
 const store = new Map<string, unknown>();
@@ -39,7 +40,7 @@ beforeEach(() => {
   store.clear();
   sync.mockReset();
   mutate.mockClear();
-  setPlatform({ relaySession: "cookie" } as Platform);
+  setTestHost({ relaySession: "cookie" } as Platform);
 });
 const { readUiPreferences, changeUiPreference } = await import("./preferences.ts");
 

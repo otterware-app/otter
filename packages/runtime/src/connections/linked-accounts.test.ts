@@ -21,7 +21,7 @@ const record = (extra: Partial<MailboxRecord> = {}): MailboxRecord => ({
 
 describe("linking", () => {
   it("links IMAP with its settings and no ID token", async () => {
-    const idToken = vi.fn(async () => "token");
+    const idToken = vi.fn(() => Effect.succeed("token"));
     const account = { id: "me@fastmail.com", email: "me@fastmail.com", name: "Me", imap };
     expect(await Effect.runPromise(linkRequest({ ...account, provider: "imap" }, idToken))).toEqual(
       {
@@ -33,7 +33,7 @@ describe("linking", () => {
   });
 
   it("links Gmail and Outlook with an ID token, and nothing of their profile", async () => {
-    const token = async (id: string) => `token-for-${id}`;
+    const token = (id: string) => Effect.succeed(`token-for-${id}`);
     const gmail = { id: "a@gmail.com", email: "a@gmail.com", name: "A", color: "#f00" };
     expect(await Effect.runPromise(linkRequest(gmail, token))).toEqual({
       idToken: "token-for-a@gmail.com",

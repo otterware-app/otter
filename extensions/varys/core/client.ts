@@ -22,7 +22,9 @@ import { connect, type Varys } from "@generalpursuit/varys";
 import {
   attempt,
   evaluate,
+  sdkFetch,
   logger,
+  type AgentActivity,
   type AgentContext,
   connectionFailure,
   providerFailure,
@@ -36,7 +38,7 @@ export const TOKEN = "token";
 
 export type VarysConnection = Pick<ReturnType<typeof varysConnection>, "client" | "close">;
 
-export function varysConnection(agent: AgentContext) {
+export function varysConnection(agent: AgentContext, activity: AgentActivity) {
   let current: { key: string; varys: Varys; scope: Scope.Closeable } | undefined;
   let closed = false;
   let version = 0;
@@ -45,7 +47,7 @@ export function varysConnection(agent: AgentContext) {
   function disconnect() {
     const previous = current;
     current = undefined;
-    if (previous) Effect.runFork(Scope.close(previous.scope, Exit.void));
+    if (previous) activity.run(Scope.close(previous.scope, Exit.void));
   }
   const clientFor = Effect.fn("Varys.connect")(function* (
     settings: VarysSettings,
@@ -62,8 +64,10 @@ export function varysConnection(agent: AgentContext) {
     const key = JSON.stringify([settings.address, settings.agentId, token]);
     if (current?.key === key) return current.varys;
     disconnect();
+    const fetch = yield* sdkFetch;
     const made = yield* evaluate(() =>
       connect({
+        fetch,
         address: settings.address,
         agentId: settings.agentId,
         token,
@@ -71,7 +75,7 @@ export function varysConnection(agent: AgentContext) {
       }),
     );
     if (made.isErr()) return yield* varysFailure(made.error);
-    const scope = Scope.makeUnsafe();
+    const scope = yield* Scope.fork(activity.scope);
     const varys = made.value;
     yield* Scope.addFinalizer(scope, attempt(() => varys.close()).pipe(Effect.ignore));
     const stop = yield* evaluate(() =>

@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import { DEFAULT_SETTINGS, type AppSettings } from "@otter/contracts";
 import { getOtterUser } from "../identity/otter-account.ts";
-import { backendCache } from "../cache.ts";
+import { backendState } from "../scope.ts";
 import { evaluate } from "../effects.ts";
 import { localState } from "../local-state.ts";
 import { accountPreferences, canImportPreferences, SETTING, share } from "./account.ts";
@@ -34,14 +34,14 @@ const settingsFile = localState<AppSettings>("settings.json", (stored) => ({
 }));
 
 type SettingsListener = (settings: AppSettings, patch: Partial<AppSettings>) => void;
-const runtime = backendCache(() => ({
+const runtime = backendState(() => ({
   listeners: new Set<SettingsListener>(),
   writes: Semaphore.makeUnsafe(1),
   last: undefined as AppSettings | undefined,
 }));
 
 export function onSettingsChanged(listener: SettingsListener): () => void {
-  const { listeners } = runtime();
+  const { listeners } = runtime.current();
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
@@ -65,16 +65,16 @@ export const readSettings = Effect.gen(function* () {
 });
 
 function notify(settings: AppSettings, patch: Partial<AppSettings>) {
-  runtime().last = settings;
+  runtime.current().last = settings;
   if (Object.keys(patch).length)
-    for (const listener of runtime().listeners) listener(settings, patch);
+    for (const listener of runtime.current().listeners) listener(settings, patch);
 }
 
 export const followSettings = Effect.gen(function* () {
   const current = yield* readSettings;
-  const { last } = runtime();
+  const { last } = yield* runtime;
   if (!last) {
-    runtime().last = current;
+    (yield* runtime).last = current;
     return;
   }
   const patch = Object.fromEntries(
@@ -123,5 +123,5 @@ export const changeSettings = Effect.fn("Preferences.changeSettings")(function* 
     notify(updated, patch);
     return updated;
   });
-  return yield* Semaphore.withPermit(runtime().writes, commit.pipe(Effect.uninterruptible));
+  return yield* Semaphore.withPermit((yield* runtime).writes, commit.pipe(Effect.uninterruptible));
 });

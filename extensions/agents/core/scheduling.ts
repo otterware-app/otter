@@ -1,6 +1,5 @@
+import { measureEffect } from "@otter/shared/error-reports";
 import * as Effect from "effect/Effect";
-import { attempt, evaluate } from "@otter/runtime/effects";
-import { measure } from "@otter/shared/error-reports";
 import {
   type AgentScheduledTasks,
   type ChannelTarget,
@@ -27,10 +26,10 @@ export const listScheduledTasks = Effect.gen(function* () {
     ({ entry, settings, start, current }) =>
       Effect.gen(function* () {
         if (!settings.enabled) return null;
-        const schedules = (yield* evaluate(start))?.schedules;
+        const schedules = (yield* start)?.schedules;
         if (!schedules) return null;
         const result = yield* Effect.result(schedules.list(settings));
-        if (!current()) return null;
+        if (!(yield* current)) return null;
         if (result._tag === "Success") {
           const found = result.success;
           return (
@@ -61,7 +60,10 @@ export const listScheduledTasks = Effect.gen(function* () {
       }),
     { concurrency: 4 },
   );
-  return listed.flatMap((agent, index) => (agent && available[index]!.current() ? [agent] : []));
+  const remaining: AgentScheduledTasks[] = [];
+  for (const [index, agent] of listed.entries())
+    if (agent && (yield* available[index]!.current)) remaining.push(agent);
+  return remaining;
 });
 
 export const saveScheduledTask = Effect.fnUntraced(function* (
@@ -87,16 +89,9 @@ export const runScheduledTask = Effect.fnUntraced(function* (
   id: string,
 ): Effect.fn.Return<void, Error> {
   const { schedules, settings, kind } = yield* scheduler(agent);
-  yield* attempt(() =>
-    measure(
-      `${kind} scheduled run`,
-      "agent.scheduled",
-      () => Effect.runPromise(schedules.runNow(settings, id)),
-      {
-        agent: kind,
-      },
-    ),
-  );
+  yield* measureEffect(`${kind} scheduled run`, "agent.scheduled", schedules.runNow(settings, id), {
+    agent: kind,
+  });
 });
 
 export const deleteScheduledTask = Effect.fnUntraced(function* (

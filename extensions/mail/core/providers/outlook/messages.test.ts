@@ -1,7 +1,9 @@
+import { setTestHttpClient, testHttpClient } from "@otter/runtime/testing";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { setPlatform, type Platform } from "@otter/runtime/platform";
+import { type Platform } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
 import { forgetGraph, tellGraph } from "@otter/runtime/connections/graph";
 import { getMessage } from "./messages.ts";
 
@@ -22,31 +24,32 @@ beforeEach(() => {
 
 afterEach(() => {
   forgetGraph(ME);
-  vi.unstubAllGlobals();
+  setTestHttpClient();
 });
 
 describe("Outlook getMessage parallel fetch cancellation", () => {
   it("cancels a stalled MIME sibling and frees its Graph slot when metadata returns 404", async () => {
     let tokenCalls = 0;
 
-    setPlatform({
+    setTestHost({
       microsoft: {
         getAccessToken: () => {
           tokenCalls += 1;
-          return tokenCalls === 1 ? Promise.resolve("token") : new Promise<string>(() => {});
+          return tokenCalls === 1 ? Effect.succeed("token") : Effect.never;
         },
       },
     } as unknown as Platform);
 
-    vi.stubGlobal(
-      "fetch",
-      async () =>
-        new Response(
-          JSON.stringify({
-            error: { code: "ErrorItemNotFound", message: "The specified object was not found." },
-          }),
-          { status: 404 },
-        ),
+    setTestHttpClient(
+      testHttpClient(
+        async () =>
+          new Response(
+            JSON.stringify({
+              error: { code: "ErrorItemNotFound", message: "The specified object was not found." },
+            }),
+            { status: 404 },
+          ),
+      ),
     );
 
     const failed = await Effect.runPromise(
@@ -58,15 +61,19 @@ describe("Outlook getMessage parallel fetch cancellation", () => {
     expect(failed).toMatchObject({ _tag: "ProviderNotFound" });
     expect(tokenCalls).toBe(2);
 
-    setPlatform({
-      microsoft: { getAccessToken: async () => "token" },
+    setTestHost({
+      microsoft: { getAccessToken: () => Effect.succeed("token") },
     } as unknown as Platform);
-    vi.stubGlobal(
-      "fetch",
-      (url: string) =>
-        new Promise<Response>((resolve) =>
-          pending.push({ path: new URL(url).pathname, answer: () => resolve(new Response("{}")) }),
-        ),
+    setTestHttpClient(
+      testHttpClient(
+        (url) =>
+          new Promise<Response>((resolve) =>
+            pending.push({
+              path: new URL(String(url)).pathname,
+              answer: () => resolve(new Response("{}")),
+            }),
+          ),
+      ),
     );
 
     const allFour = Array.from({ length: 4 }, (_, i) =>

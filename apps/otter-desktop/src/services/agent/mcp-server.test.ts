@@ -1,3 +1,4 @@
+import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Effect from "effect/Effect";
 import { once } from "node:events";
 import { createConnection, createServer } from "node:net";
@@ -5,8 +6,15 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { agentTools, cancelToolApprovals, runAgentTool, type ToolCaller } from "@otter/core";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import {
+  agentTools,
+  backendState,
+  hostLayer,
+  cancelToolApprovals,
+  runAgentTool,
+  type ToolCaller,
+} from "@otter/core";
+import { setTestHost, type Platform } from "@otter/core/testing";
 import { addAgent, listAgents, removeAgent, setAgentAccess } from "./connected-agents.ts";
 import { closeMcpServer, serverUrl, toolAccess } from "./mcp-server.ts";
 
@@ -32,7 +40,7 @@ function fixture(data = new Map<string, string>()) {
       data.set(name, value);
     }),
   };
-  setPlatform({ files } as unknown as Platform);
+  setTestHost({ files } as unknown as Platform);
   return { files, data };
 }
 
@@ -69,7 +77,7 @@ function invoke(
 }
 
 afterEach(async () => {
-  await closeMcpServer();
+  await Effect.runPromise(closeMcpServer);
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -86,17 +94,17 @@ it("shares one listener, revokes old chat tokens and keeps installed credentials
   expect(await (await invoke(url, chat.headers)).json()).toMatchObject({ result: { tools: [] } });
   const token = { Authorization: `Bearer ${await Effect.runPromise(addAgent("Editor", "safe"))}` };
   expect((await invoke(url, token)).status).toBe(200);
-  await closeMcpServer();
+  await Effect.runPromise(closeMcpServer);
   chat.revoke();
   expect(cancelToolApprovals).toHaveBeenCalledTimes(1);
   const reopened = await Effect.runPromise(serverUrl);
   expect(reopened).toBe(url);
   expect((await invoke(reopened, chat.headers)).status).toBe(401);
   expect((await invoke(reopened, token)).status).toBe(200);
-  await closeMcpServer();
+  await Effect.runPromise(closeMcpServer);
   fixture(data);
   expect((await invoke(await Effect.runPromise(serverUrl), token)).status).toBe(200);
-  await closeMcpServer();
+  await Effect.runPromise(closeMcpServer);
   fixture();
   expect((await invoke(await Effect.runPromise(serverUrl), token)).status).toBe(401);
 });
@@ -110,9 +118,7 @@ it("stops a pending startup before a delayed port read can bind a new listener",
   });
   const opening = expect(Effect.runPromise(toolAccess(caller))).rejects.toThrow(/closed/);
   await vi.waitFor(() => expect(files.read).toHaveBeenCalledWith(portFile));
-  const stopping = closeMcpServer();
-  expect(closeMcpServer()).toBe(stopping);
-  await expect(Effect.runPromise(serverUrl)).rejects.toThrow(/closed/);
+  const stopping = Effect.runPromise(closeMcpServer);
   await Promise.all([stopping, opening]);
   read.release();
   await Effect.runPromise(serverUrl);
@@ -146,15 +152,17 @@ it("finishes an accepted port write without publishing a listener after shutdown
   const opening = expect(Effect.runPromise(serverUrl)).rejects.toThrow(/closed/);
   await started.wait;
   let stopped = false;
-  const closing = closeMcpServer().then(() => {
+  const closing = Effect.runPromise(closeMcpServer).then(() => {
     stopped = true;
   });
+  const concurrent = Effect.runPromise(closeMcpServer);
   try {
+    await expect(Effect.runPromise(serverUrl)).rejects.toThrow(/closed/);
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(stopped).toBe(false);
   } finally {
     writing.release();
-    await Promise.all([closing, opening]);
+    await Promise.all([closing, concurrent, opening]);
   }
   expect(new URL(await Effect.runPromise(serverUrl)).port).toBe(
     String(JSON.parse(data.get(portFile)!).port),
@@ -179,7 +187,7 @@ it("moves to a free port when another process holds the saved one and closes inc
     const closed = once(socket, "close").catch((error: NodeJS.ErrnoException) => {
       expect(error.code).toBe("ECONNRESET");
     });
-    await closeMcpServer();
+    await Effect.runPromise(closeMcpServer);
     await closed;
     expect(socket.destroyed).toBe(true);
   } finally {
@@ -244,7 +252,7 @@ it("cancels running tools and waits for committed work and transport cleanup bef
   const response = invoke(chat.url, chat.headers, "tools/call").catch(() => null);
   await started.wait;
   let drained = false;
-  const done = closeMcpServer().then(() => {
+  const done = Effect.runPromise(closeMcpServer).then(() => {
     drained = true;
   });
   try {
@@ -332,7 +340,7 @@ it("closes the transport directly if the SDK fails before releasing it", async (
   vi.spyOn(Server.prototype, "close").mockRejectedValueOnce(new Error("broken"));
   const close = vi.spyOn(StreamableHTTPServerTransport.prototype, "close");
   expect((await invoke(chat.url, chat.headers)).status).toBe(200);
-  await closeMcpServer();
+  await Effect.runPromise(closeMcpServer);
   expect(close).toHaveBeenCalledTimes(1);
 });
 
@@ -355,4 +363,41 @@ it("publishes the supplied tool input JSON Schema unchanged", async () => {
   const chat = await Effect.runPromise(toolAccess(caller));
   const answer = await (await invoke(chat.url, chat.headers)).json();
   expect(answer.result.tools[0].inputSchema).toEqual(input);
+});
+
+it("keeps loopback requests and SDK tool callbacks in the backend that opened each listener", async () => {
+  const identity = backendState(() => ({ name: "" }));
+  const backend = () =>
+    ManagedRuntime.make(
+      hostLayer(
+        {
+          files: { read: async () => null, write: async () => {} },
+        } as unknown as Platform,
+        [],
+      ),
+    );
+  const first = backend();
+  const second = backend();
+  vi.mocked(runAgentTool).mockImplementation(() => {
+    const owner = identity.current();
+    return Effect.map(identity, (active) => ({ text: owner.name, isError: owner !== active }));
+  });
+  try {
+    (await first.runPromise(identity)).name = "first";
+    (await second.runPromise(identity)).name = "second";
+    const a = await first.runPromise(toolAccess(caller));
+    const b = await second.runPromise(toolAccess(caller));
+    expect(a.url).not.toBe(b.url);
+    expect((await invoke(a.url, b.headers)).status).toBe(401);
+    expect(await (await invoke(a.url, a.headers, "tools/call")).json()).toMatchObject({
+      result: { content: [{ text: "first" }], isError: false },
+    });
+    await first.dispose();
+    await expect(invoke(a.url, a.headers)).rejects.toThrow();
+    expect(await (await invoke(b.url, b.headers, "tools/call")).json()).toMatchObject({
+      result: { content: [{ text: "second" }], isError: false },
+    });
+  } finally {
+    await Promise.all([first.dispose(), second.dispose()]);
+  }
 });

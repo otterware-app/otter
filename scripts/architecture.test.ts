@@ -182,10 +182,13 @@ function shellEntry(owner: string, part: string, name: string, entry: string) {
 const runtimeServices = new Set([
   "account-copy",
   "background",
-  "cache",
   "effects",
   "events",
   "extensions",
+  "http",
+  "interactions",
+  "services",
+  "scope",
   "images",
   "jobs",
   "local-state",
@@ -223,6 +226,7 @@ const productServices = new Map([
     new Set([
       "connections/operations",
       "connections/registry",
+      "connections/provider-failure",
       "identity/account-sync",
       "identity/otter-account",
       "identity/realtime",
@@ -243,10 +247,30 @@ const productServices = new Map([
     ]),
   ],
   ["calendar", new Set([...accountResources, "connections/access"])],
-  ["browser", new Set(["effects", "extensions", "platform", "preferences/preferences", "tools"])],
+  [
+    "browser",
+    new Set([
+      "effects",
+      "extensions",
+      "platform",
+      "scope",
+      "services",
+      "preferences/preferences",
+      "tools",
+    ]),
+  ],
   [
     "translation",
-    new Set(["cache", "effects", "events", "extensions", "platform", "preferences/settings-store"]),
+    new Set([
+      "scope",
+      "interactions",
+      "services",
+      "effects",
+      "events",
+      "extensions",
+      "platform",
+      "preferences/settings-store",
+    ]),
   ],
 ]);
 

@@ -1,9 +1,11 @@
+import * as Effect from "effect/Effect";
 import {
   addBreadcrumb,
   captureException,
   captureMessage,
   getClient,
   startSpan,
+  startInactiveSpan,
   type Breadcrumb,
   type ErrorEvent,
   type Event,
@@ -205,6 +207,28 @@ export function measure<T>(
 ): T {
   if (!getClient()) return work();
   return startSpan({ name, op, attributes: { ...attributes, "sentry.op": op } }, work);
+}
+
+export function measureEffect<A, E, R>(
+  name: string,
+  op: string,
+  work: Effect.Effect<A, E, R>,
+  attributes?: Record<string, string | number | boolean>,
+) {
+  return Effect.suspend(() => {
+    if (!getClient()) return work;
+    return Effect.acquireUseRelease(
+      Effect.sync(() =>
+        startInactiveSpan({ name, op, attributes: { ...attributes, "sentry.op": op } }),
+      ),
+      () => work,
+      (span, exit) =>
+        Effect.sync(() => {
+          if (exit._tag === "Failure") span.setStatus({ code: 2, message: "internal_error" });
+          span.end();
+        }),
+    );
+  }).pipe(Effect.withSpan(name, { attributes }));
 }
 
 const reported = new Map<string, number>();

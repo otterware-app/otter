@@ -22,10 +22,10 @@ export {
   ProviderFailure,
 } from "@otter/contracts/failures";
 
-export function retryAt(header: string | null): number | null {
+export function retryAt(header: string | null, now: number): number | null {
   if (!header?.trim()) return null;
   const seconds = Number(header);
-  const time = Number.isNaN(seconds) ? Date.parse(header) : Date.now() + seconds * 1000;
+  const time = Number.isNaN(seconds) ? Date.parse(header) : now + seconds * 1000;
   return Number.isFinite(time) ? time : null;
 }
 

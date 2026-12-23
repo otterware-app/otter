@@ -14,6 +14,7 @@ import * as Stream from "effect/Stream";
 
 export function serve<R extends Rpc.Any>(group: RpcGroup.RpcGroup<R>) {
   return Effect.gen(function* () {
+    const run = Effect.runForkWith(yield* Effect.context<never>());
     const replies = new Map<number | string, Respond>();
     let receive: Parameters<RpcServer.Protocol["Service"]["run"]>[0];
     const disconnects = yield* Queue.unbounded<number>();
@@ -56,7 +57,7 @@ export function serve<R extends Rpc.Any>(group: RpcGroup.RpcGroup<R>) {
         return;
       }
       if (message._tag === "Request") replies.set(message.id, respond);
-      Effect.runFork(receive(0, message));
+      run(receive(0, message));
     };
     return port;
   });

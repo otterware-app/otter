@@ -1,6 +1,8 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Data from "effect/Data";
 import * as S from "effect/Schema";
+import { HttpBody, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as Option from "effect/Option";
 import { recordKey } from "@otter/contracts/formats";
 import * as Stream from "effect/Stream";
@@ -12,9 +14,10 @@ import {
   type ProviderFailure,
 } from "@otter/contracts/failures";
 import {
-  attempt,
+  httpClient,
+  httpCause,
   hermesStep,
-  platform,
+  Device,
   UserError,
   connectionFailure,
   providerRefusal,
@@ -45,23 +48,42 @@ export function normalizeHermesBaseUrl(raw: string): string {
   return /\/v1$/i.test(trimmed) ? trimmed : `${trimmed}/v1`;
 }
 
-export function apiRoot(baseUrl: string): string {
-  return baseUrl.replace(/\/v1$/i, "");
-}
+export const hermesClient = Effect.fnUntraced(function* (
+  baseUrl: string,
+  key: string,
+  agentModel = "",
+) {
+  const root = baseUrl.replace(/\/v1$/i, "");
+  const client = (yield* httpClient).pipe(
+    HttpClient.mapRequest((request) =>
+      request.pipe(HttpClientRequest.prependUrl(root), HttpClientRequest.bearerToken(key)),
+    ),
+    HttpClient.transformResponse(
+      Effect.catch((failure) =>
+        Effect.gen(function* () {
+          const error = httpCause(failure);
+          if (error.message.includes("Bearer ") || error.message.includes(key))
+            return yield* new OperationFailed({ message: "Invalid authorization header." });
+          if (
+            failure.request.method === "PATCH" &&
+            error instanceof TypeError &&
+            (yield* Device).kind === "web"
+          )
+            return yield* Effect.fail(
+              new UserError(
+                "Couldn't save this edit. Check that Hermes is online and allows PATCH requests from this site (CORS).",
+              ),
+            );
+          return yield* connectionFailure(error);
+        }),
+      ),
+    ),
+    HttpClient.withScope,
+  );
+  return { client, baseUrl, agentModel };
+});
 
-export function authHeaders(key: string, json = false): Record<string, string> {
-  return {
-    Authorization: `Bearer ${key}`,
-    ...(json ? { "Content-Type": "application/json" } : {}),
-  };
-}
-
-export type Ready = {
-  baseUrl: string;
-  root: string;
-  key: string;
-  agentModel: string;
-};
+export type Ready = Effect.Success<ReturnType<typeof hermesClient>>;
 
 export const requireReady = Effect.fnUntraced(function* (
   settings: Pick<HermesSettings, "baseUrl" | "agentModel">,
@@ -71,49 +93,45 @@ export const requireReady = Effect.fnUntraced(function* (
   const { baseUrl, agentModel } = settings;
   if (!baseUrl || !key)
     return yield* Effect.fail(new OperationFailed({ message: "not_configured" }));
-  return { baseUrl, root: apiRoot(baseUrl), key, agentModel };
+  return yield* hermesClient(baseUrl, key, agentModel);
 });
 
-export const request = (url: string, init: RequestInit) =>
-  attempt((signal) => fetch(url, { ...init, signal })).pipe(
-    Effect.mapError((error) => {
-      if (error.message.includes("Bearer "))
-        return new OperationFailed({ message: "Invalid authorization header." });
-      if (init.method === "PATCH" && error instanceof TypeError && platform().kind === "web")
-        return new UserError(
-          "Couldn't save this edit. Check that Hermes is online and allows PATCH requests from this site (CORS).",
-        );
-      return connectionFailure(error);
-    }),
+type Response = HttpClientResponse.HttpClientResponse;
+
+export const ok = ({ status }: Response) => status >= 200 && status < 300;
+export const json = (body: unknown) =>
+  HttpBody.json(body).pipe(
+    Effect.mapError(
+      () => new OperationFailed({ message: "Couldn't prepare the request for Hermes." }),
+    ),
   );
 
 export const hermesFailure = (response: Response, message: string) =>
-  providerRefusal(
-    response.status,
-    message,
-    retryAt(response.headers.get("retry-after")),
-    response.status === 501 ? "NOT_IMPLEMENTED" : undefined,
+  Effect.map(Clock.currentTimeMillis, (now) =>
+    providerRefusal(
+      response.status,
+      message,
+      retryAt(response.headers["retry-after"] ?? null, now),
+      response.status === 501 ? "NOT_IMPLEMENTED" : undefined,
+    ),
   );
 
 export const refusal = (response: Response, message: string) =>
-  Effect.fail(hermesFailure(response, message));
+  Effect.flatMap(hermesFailure(response, message), Effect.fail);
 
-export const answer = <A>(
-  response: Response,
-  decode: (value: unknown) => Effect.Effect<A, Error>,
-) =>
-  attempt((): Promise<unknown> => response.json()).pipe(
-    Effect.flatMap(decode),
-    Effect.mapError(providerFailure),
+export const answer = <A>(response: Response, schema: S.ConstraintDecoder<A>) =>
+  HttpClientResponse.schemaBodyJson(schema)(response).pipe(
+    Effect.mapError(
+      () => new OperationFailed({ message: "Hermes returned an unreadable response." }),
+    ),
   );
 
 export const field = S.optional(S.String).pipe(
   S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
 );
 const failure = S.Struct({ error: S.optional(S.Union([S.String, S.Struct({ message: field })])) });
-const readFailure = S.decodeUnknownEffect(failure);
 export const readError = (response: Response, fallback = `HTTP ${response.status}`) =>
-  answer(response, readFailure).pipe(
+  answer(response, failure).pipe(
     Effect.map(({ error }) => (typeof error === "string" ? error : error?.message) ?? fallback),
     Effect.orElseSucceed(() => fallback),
   );
@@ -126,30 +144,27 @@ export const runAction = Effect.fnUntraced(function* (
   action: "approval" | "steer",
   body: Record<string, unknown>,
 ) {
-  const response = yield* request(`${ready.root}/v1/runs/${encodeURIComponent(runId)}/${action}`, {
-    method: "POST",
-    headers: authHeaders(ready.key, true),
-    body: JSON.stringify(body),
+  const response = yield* ready.client.post(`/v1/runs/${encodeURIComponent(runId)}/${action}`, {
+    body: yield* json(body),
   });
   if (response.status === 409) return yield* new RunConflict();
-  if (!response.ok) return yield* refusal(response, yield* readError(response));
-});
+  if (!ok(response)) return yield* refusal(response, yield* readError(response));
+}, Effect.scoped);
 
 export function readSse<A>(
-  open: ReturnType<typeof request>,
+  open: ReturnType<Ready["client"]["execute"]>,
   ms: number,
   decode: (value: unknown) => Option.Option<A>,
 ) {
-  return Stream.fromEffect(open).pipe(
-    Stream.flatMap((response): Stream.Stream<Uint8Array, ProviderFailure> => {
-      const body = response.body;
-      if (!response.ok || !body)
-        return Stream.fail(hermesFailure(response, `http_${response.status}`));
-      return Stream.fromReadableStream({
-        evaluate: () => body,
-        onError: () => new ProviderOffline({ message: "Stream closed" }),
-      });
-    }),
+  return Stream.unwrap(
+    Effect.map(open, (response): Stream.Stream<Uint8Array, ProviderFailure> =>
+      ok(response)
+        ? response.stream.pipe(
+            Stream.mapError(() => new ProviderOffline({ message: "Stream closed" })),
+          )
+        : Stream.fromEffect(refusal(response, `http_${response.status}`)),
+    ),
+  ).pipe(
     Stream.timeoutOrElse({
       duration: ms,
       orElse: () => Stream.fail(new ProviderTimedOut({ message: "timeout" })),
@@ -161,14 +176,7 @@ export function readSse<A>(
       (data, line) => {
         if (line.startsWith("data:")) data.push(line.slice(5).trim());
         if (line || !data.length) return [data, []];
-        const json = data.join("\n");
-        if (json === "[DONE]") return [[], []];
-        try {
-          const frame = decode(JSON.parse(json));
-          return [[], Option.toArray(frame)];
-        } catch {
-          return [[], []];
-        }
+        return [[], Option.toArray(decode(data.join("\n")))];
       },
     ),
   );
@@ -278,25 +286,23 @@ export function toMessage(m: RawMessage): ChatSessionMessage {
 const read = Effect.fnUntraced(function* <A>(
   ready: Ready,
   path: string,
-  decode: (value: unknown) => Effect.Effect<A, Error>,
+  schema: S.ConstraintDecoder<A>,
 ) {
-  const response = yield* request(ready.root + path, { headers: authHeaders(ready.key) });
-  if (!response.ok) return yield* refusal(response, yield* readError(response));
-  return yield* answer(response, decode);
-});
+  const response = yield* ready.client.get(path);
+  if (!ok(response)) return yield* refusal(response, yield* readError(response));
+  return yield* answer(response, schema);
+}, Effect.scoped);
 
 const messages = S.Struct({
   data: S.optional(
     S.NullOr(S.Array(rawMessage.pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))))),
   ),
 });
-const readMessages = S.decodeUnknownEffect(messages);
 const sessions = S.Struct({
   data: S.optional(
     S.NullOr(S.Array(rawSession.pipe(S.catchDecoding(() => Effect.succeed(Option.some({})))))),
   ),
 });
-const readSessions = S.decodeUnknownEffect(sessions);
 
 /** Oldest first: the whole session, or (`latest`) its last messages. */
 export function rawMessages(ready: Ready, sessionId: string, latest?: number) {
@@ -304,7 +310,7 @@ export function rawMessages(ready: Ready, sessionId: string, latest?: number) {
   return read(
     ready,
     `/api/sessions/${encodeURIComponent(sessionId)}/messages?${page}`,
-    readMessages,
+    messages,
   ).pipe(
     timeout(10_000),
     Effect.map((body) => body.data ?? []),
@@ -318,7 +324,7 @@ export function listSessions(ready: Ready, limit: number, source?: string) {
   return read(
     ready,
     `/api/sessions?${source ? `source=${source}&` : ""}limit=${limit}`,
-    readSessions,
+    sessions,
   ).pipe(
     timeout(10_000),
     Effect.map((body) => body.data ?? []),
@@ -335,29 +341,31 @@ const health = S.Struct({
     ),
   ),
 });
-const readHealth = S.decodeUnknownEffect(health);
 
-export const connectedPlatforms = Effect.fnUntraced(function* (ready: Ready) {
-  const response = yield* request(ready.root + "/health/detailed", {
-    headers: authHeaders(ready.key),
-  });
-  if (!response.ok) return [];
-  const body = yield* answer(response, readHealth);
-  return Object.entries(body.platforms ?? {})
-    .filter(([, p]) => p.state === "connected")
-    .map(([name]) => name);
-}, timeout(PROBE_TIMEOUT_MS));
+export const connectedPlatforms = Effect.fnUntraced(
+  function* (ready: Ready) {
+    const response = yield* ready.client.get("/health/detailed");
+    if (!ok(response)) return [];
+    const body = yield* answer(response, health);
+    return Object.entries(body.platforms ?? {})
+      .filter(([, p]) => p.state === "connected")
+      .map(([name]) => name);
+  },
+  Effect.scoped,
+  timeout(PROBE_TIMEOUT_MS),
+);
 
-const sessionAnswer = S.Struct({ session: S.optional(S.NullOr(rawSession)) });
-export const readSessionAnswer = S.decodeUnknownEffect(sessionAnswer);
+export const sessionAnswer = S.Struct({ session: S.optional(S.NullOr(rawSession)) });
 
-export const sessionOf = Effect.fnUntraced(function* (ready: Ready, sessionId: string) {
-  const response = yield* request(`${ready.root}/api/sessions/${encodeURIComponent(sessionId)}`, {
-    headers: authHeaders(ready.key),
-  });
-  if (!response.ok)
-    return yield* refusal(response, yield* readError(response)).pipe(
-      Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)),
-    );
-  return (yield* answer(response, readSessionAnswer)).session ?? null;
-}, timeout(PROBE_TIMEOUT_MS));
+export const sessionOf = Effect.fnUntraced(
+  function* (ready: Ready, sessionId: string) {
+    const response = yield* ready.client.get(`/api/sessions/${encodeURIComponent(sessionId)}`);
+    if (!ok(response))
+      return yield* refusal(response, yield* readError(response)).pipe(
+        Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)),
+      );
+    return (yield* answer(response, sessionAnswer)).session ?? null;
+  },
+  Effect.scoped,
+  timeout(PROBE_TIMEOUT_MS),
+);

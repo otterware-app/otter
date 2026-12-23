@@ -6,7 +6,7 @@ import {
   type SendTurnInput,
 } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
-import { setPlatform, type Platform } from "@otter/core/testing";
+import { setTestHost, type Platform } from "@otter/core/testing";
 import type {
   Answer,
   Approval,
@@ -26,7 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { VarysSettings } from "./settings.ts";
 
 const read = vi.fn<Platform["files"]["read"]>().mockResolvedValue(null);
-setPlatform({
+setTestHost({
   kind: "desktop",
   appVersion: "test",
   files: { read },

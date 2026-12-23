@@ -115,9 +115,10 @@ export async function uploadDocument({
 }): Promise<Artifact> {
   const entryPath = pickEntryPath(files);
   const create = (documentSlug: string): Effect.Effect<Artifact, Error | SlugTaken> =>
-    attempt(() =>
+    attempt((signal) =>
       api("/api/v1/artifacts", {
         method: "POST",
+        signal,
         folderId,
         body: JSON.stringify({ slug: documentSlug, title, entryPath, label: "Initial version" }),
       }),
@@ -137,16 +138,13 @@ export async function uploadDocument({
   onStatus?.("Creating document…");
   const result = await Effect.runPromise(
     publishDraft(
-      () =>
-        Effect.runPromise(
-          create(slug).pipe(
-            Effect.catchTag("SlugTaken", (error) =>
-              retryTakenSlug
-                ? create(`${slug.slice(0, 75)}-${crypto.randomUUID().slice(0, 4)}`)
-                : Effect.fail(error),
-            ),
-          ),
+      create(slug).pipe(
+        Effect.catchTag("SlugTaken", (error) =>
+          retryTakenSlug
+            ? create(`${slug.slice(0, 75)}-${crypto.randomUUID().slice(0, 4)}`)
+            : Effect.fail(error),
         ),
+      ),
       ({ id }) =>
         publishBlobs(
           id,
@@ -160,10 +158,13 @@ export async function uploadDocument({
           onStatus,
         ),
       ({ id }) =>
-        api(`/api/v1/artifacts/${encodeURIComponent(id)}/draft`, {
-          method: "DELETE",
-          folderId,
-        }),
+        attempt((signal) =>
+          api(`/api/v1/artifacts/${encodeURIComponent(id)}/draft`, {
+            method: "DELETE",
+            folderId,
+            signal,
+          }),
+        ),
     ),
   );
   return result.data.artifact;

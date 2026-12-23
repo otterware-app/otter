@@ -8,12 +8,12 @@
 
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
+import { HttpClientRequest } from "effect/http";
 import * as Option from "effect/Option";
 import { readableItems } from "@otter/shared/schema";
 
 import {
   evaluate,
-  attempt,
   saveAgentSettings,
   type AgentContext,
   type AgentId,
@@ -28,7 +28,8 @@ import type {
 } from "@otter/contracts/scheduled";
 
 import {
-  authHeaders,
+  answer,
+  json,
   connectedPlatforms,
   listSessions,
   requireReady,
@@ -36,7 +37,7 @@ import {
   toMillis,
   type RawSession,
   type Ready,
-  request,
+  ok,
   timeout,
   field,
   readError,
@@ -76,15 +77,12 @@ const jobSchema = S.Struct({
 });
 export type HermesJob = typeof jobSchema.Type;
 const oneJob = S.Struct({ job: jobSchema });
-const readOneJob = S.decodeUnknownEffect(oneJob);
 const madeJob = S.Struct({
   job: S.optional(S.NullOr(jobSchema)).pipe(
     S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
   ),
 });
-const readMadeJob = S.decodeUnknownEffect(madeJob);
 const jobsSchema = S.Struct({ jobs: readableItems(jobSchema) });
-const readJobsSchema = S.decodeUnknownEffect(jobsSchema);
 
 const time = (iso: string | null | undefined) => {
   const at = iso ? Date.parse(iso) : NaN;
@@ -186,18 +184,13 @@ const JOBS_TIMEOUT_MS = 10_000;
 
 const jobsRequest = Effect.fnUntraced(function* (
   ready: Ready,
-  path: string,
-  init: { method?: string; body?: unknown } = {},
+  request: HttpClientRequest.HttpClientRequest,
 ) {
-  const response = yield* request(`${ready.root}/api/jobs${path}`, {
-    method: init.method ?? "GET",
-    headers: authHeaders(ready.key, init.body !== undefined),
-    ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-  });
-  if (!response.ok) {
+  const response = yield* ready.client.execute(request);
+  if (!ok(response)) {
     const message = yield* readError(response, `Hermes answered ${response.status}.`);
-    const failure = hermesFailure(response, message);
-    if (failure._tag === "ProviderNotFound" && path.startsWith("/"))
+    const failure = yield* hermesFailure(response, message);
+    if (failure._tag === "ProviderNotFound" && request.url !== "/api/jobs")
       return yield* refusal(response, "That task is gone from Hermes.");
     if (failure._tag === "ProviderNotFound" || failure.code === "NOT_IMPLEMENTED")
       return yield* refusal(
@@ -206,17 +199,34 @@ const jobsRequest = Effect.fnUntraced(function* (
       );
     return yield* failure;
   }
-  return yield* attempt((): Promise<unknown> => response.json()).pipe(
-    Effect.orElseSucceed(() => ({})),
+  return response;
+});
+
+function readJobs<A>(
+  ready: Ready,
+  request: HttpClientRequest.HttpClientRequest,
+  schema: S.ConstraintDecoder<A>,
+) {
+  return jobsRequest(ready, request).pipe(
+    Effect.flatMap((response) => answer(response, schema)),
+    Effect.scoped,
+    timeout(JOBS_TIMEOUT_MS),
   );
-}, timeout(JOBS_TIMEOUT_MS));
+}
 
+function changeJob(ready: Ready, request: HttpClientRequest.HttpClientRequest) {
+  return jobsRequest(ready, request).pipe(Effect.asVoid, Effect.scoped, timeout(JOBS_TIMEOUT_MS));
+}
+
+const jobPath = (id: string) => `/api/jobs/${encodeURIComponent(id)}`;
 export const listJobs = (ready: Ready) =>
-  jobsRequest(ready, "?include_disabled=true").pipe(Effect.flatMap(readJobsSchema));
+  readJobs(
+    ready,
+    HttpClientRequest.get("/api/jobs", { urlParams: { include_disabled: true } }),
+    jobsSchema,
+  );
 const jobOfId = (ready: Ready, id: string) =>
-  jobsRequest(ready, jobPath(id)).pipe(Effect.flatMap(readOneJob));
-
-const jobPath = (id: string) => `/${encodeURIComponent(id)}`;
+  readJobs(ready, HttpClientRequest.get(jobPath(id)), oneJob);
 
 const setMuted = Effect.fnUntraced(function* (
   agent: AgentId,
@@ -328,14 +338,16 @@ export function hermesSchedules({
           const current = hermesTask(job, agent).schedule;
           const same = current.kind !== "other" && hermesSchedule(current) === body.schedule;
           const { schedule: _schedule, ...rest } = body;
-          yield* jobsRequest(ready, jobPath(id), { method: "PATCH", body: same ? rest : body });
+          yield* changeJob(
+            ready,
+            HttpClientRequest.patch(jobPath(id), { body: yield* json(same ? rest : body) }),
+          );
         } else {
-          const value = yield* jobsRequest(ready, "", {
-            method: "POST",
-            body: { ...body, deliver: deliver ?? "local" },
+          const request = HttpClientRequest.post("/api/jobs", {
+            body: yield* json({ ...body, deliver: deliver ?? "local" }),
           });
-          const made = yield* readMadeJob(value);
-          saved = made.job?.id ?? "";
+          const made = yield* readJobs(ready, request, S.NullOr(madeJob));
+          saved = made?.job?.id ?? "";
         }
         if (saved && input.resultsTo)
           yield* setMuted(agent, settings, saved, input.resultsTo.kind === "off");
@@ -344,23 +356,20 @@ export function hermesSchedules({
     },
     setEnabled(settings, id, enabled) {
       return Effect.gen(function* () {
-        yield* jobsRequest(
+        yield* changeJob(
           yield* connected(settings),
-          `${jobPath(id)}/${enabled ? "resume" : "pause"}`,
-          {
-            method: "POST",
-          },
+          HttpClientRequest.post(`${jobPath(id)}/${enabled ? "resume" : "pause"}`),
         );
       });
     },
     runNow(settings, id) {
       return Effect.gen(function* () {
-        yield* jobsRequest(yield* connected(settings), `${jobPath(id)}/run`, { method: "POST" });
+        yield* changeJob(yield* connected(settings), HttpClientRequest.post(`${jobPath(id)}/run`));
       });
     },
     remove(settings, id) {
       return Effect.gen(function* () {
-        yield* jobsRequest(yield* connected(settings), jobPath(id), { method: "DELETE" });
+        yield* changeJob(yield* connected(settings), HttpClientRequest.delete(jobPath(id)));
         yield* setMuted(agent, settings, id, false);
       });
     },

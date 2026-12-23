@@ -1,3 +1,5 @@
+import { setTestHttpClient } from "@otter/core/testing";
+import { serveHermes as serve } from "./test/http.ts";
 import { evaluate } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import type { ScheduledTaskInput } from "@otter/contracts/scheduled";
@@ -19,7 +21,7 @@ const secrets = {
 };
 const schedules = hermesAgent.create({ id: "hermes-1", secrets, recheck: () => {} }).schedules!;
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => setTestHttpClient());
 
 // As `hermes cron` stores it (cron/jobs.py's create_job).
 const job = {
@@ -36,19 +38,6 @@ const job = {
   last_error: "Model unavailable",
   deliver: "local",
 };
-
-function serve(answer: (url: URL, init: RequestInit) => Response) {
-  const calls: { url: URL; init: RequestInit }[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: string, init: RequestInit = {}) => {
-      const url = new URL(input);
-      calls.push({ url, init });
-      return answer(url, init);
-    }),
-  );
-  return calls;
-}
 
 describe("hermesTask", () => {
   it("reads a Hermes job", () => {
@@ -170,7 +159,7 @@ describe("Hermes's jobs API", () => {
     const listed = await Effect.runPromise(schedules.list(settings));
     const jobs = calls.find((c) => c.url.pathname === "/api/jobs")!;
     expect(jobs.url.href).toBe("https://hermes.test/api/jobs?include_disabled=true");
-    expect((jobs.init.headers as Record<string, string>).Authorization).toBe("Bearer test-key");
+    expect(jobs.request.headers.get("Authorization")).toBe("Bearer test-key");
     expect(listed?.tasks).toHaveLength(1);
     expect(listed?.channels).toEqual([{ id: "telegram", label: "Telegram", accounts: [] }]);
     expect(listed?.can).toMatchObject({ create: true, deliverToOtter: true, history: true });
@@ -212,7 +201,7 @@ describe("Hermes's jobs API", () => {
     await Effect.runPromise(schedules.setEnabled(settings, "a1b2c3", true));
     await Effect.runPromise(schedules.runNow(settings, "a1b2c3"));
     await Effect.runPromise(schedules.remove(settings, "a1b2c3"));
-    expect(calls.map((c) => `${c.init.method} ${c.url.pathname}`)).toEqual([
+    expect(calls.map((c) => `${c.request.method} ${c.url.pathname}`)).toEqual([
       "POST /api/jobs",
       "GET /api/jobs/a1b2c3",
       "PATCH /api/jobs/a1b2c3",
@@ -221,13 +210,13 @@ describe("Hermes's jobs API", () => {
       "POST /api/jobs/a1b2c3/run",
       "DELETE /api/jobs/a1b2c3",
     ]);
-    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+    expect(await calls[0].request.json()).toEqual({
       name: "Brief",
       schedule: "every 30m",
       prompt: "Go",
       deliver: "local",
     });
-    expect(JSON.parse(String(calls[2].init.body))).toEqual({
+    expect(await calls[2].request.json()).toEqual({
       name: "Brief",
       schedule: "0 9 * * *",
       prompt: "Go further",
@@ -243,7 +232,7 @@ describe("Hermes's jobs API", () => {
         schedule: { kind: "cron", expr: "0 9 * * 1-5" },
       }),
     );
-    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+    expect(await calls[1].request.json()).toEqual({
       name: "Renamed",
       prompt: "Summarise my inbox",
     });
@@ -281,7 +270,7 @@ describe("Hermes's jobs API", () => {
         resultsTo: { kind: "off" },
       }),
     );
-    expect(JSON.parse(String(calls[1].init.body))).toMatchObject({ deliver: "local" });
+    expect(await calls[1].request.json()).toMatchObject({ deliver: "local" });
     expect(saved).toEqual([["hermes-1", { mutedJobs: "a1b2c3" }]]);
     await Effect.runPromise(
       schedules.save(mine, "a1b2c3", {
@@ -310,12 +299,11 @@ describe("Hermes's jobs API", () => {
           resultsTo,
         }),
       );
-    const sent = () =>
-      JSON.parse(String(calls.findLast((c) => c.init.method === "PATCH")!.init.body));
+    const sent = () => calls.findLast((c) => c.request.method === "PATCH")!.request.json();
     await edit({ kind: "new-chat" });
-    expect(sent()).toMatchObject({ deliver: "otter" });
+    expect(await sent()).toMatchObject({ deliver: "otter" });
     await edit({ kind: "channel", channel: "telegram", to: "-100123" });
-    expect(sent()).toMatchObject({ deliver: "telegram:-100123" });
+    expect(await sent()).toMatchObject({ deliver: "telegram:-100123" });
     expect(hermesTask({ ...job, deliver: "otter" }, "hermes-1").delivery).toEqual({
       kind: "otter",
       chat: "new",

@@ -4,8 +4,10 @@
  * and real sockets (trusting the test servers' self-signed certificates).
  */
 
+import * as Effect from "effect/Effect";
 import { DatabaseSync } from "node:sqlite";
-import { setPlatform, type Platform, type SqlDatabase } from "@otter/runtime/platform";
+import { type Platform, type SqlDatabase } from "@otter/runtime/platform";
+import { setTestHost } from "@otter/runtime/testing";
 import { nodeConnect } from "../../../protocols/test/node-stream.ts";
 
 const resumeListeners = new Set<() => void>();
@@ -52,13 +54,13 @@ export function useNodePlatform(): Platform {
     },
     userFiles: { open: unused, save: unused, pick: unused },
     google: {
-      load: async () => {},
+      load: () => Effect.void,
       addAccount: unused,
       cancelSignIn: () => {},
       isSignedIn: () => false,
       getAccessToken: unused,
       getIdToken: unused,
-      removeTokens: async () => {},
+      removeTokens: () => Effect.void,
     },
     connect: (...args) => {
       connections++;
@@ -76,6 +78,6 @@ export function useNodePlatform(): Platform {
 
     offlineDownloads: false,
   };
-  setPlatform(platform);
+  setTestHost(platform);
   return platform;
 }

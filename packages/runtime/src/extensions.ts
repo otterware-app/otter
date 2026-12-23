@@ -9,7 +9,7 @@ import * as Cause from "effect/Cause";
 import { registerAgentTools, type AgentTool } from "./tools.ts";
 import type { AgentSettings, AgentType } from "@otter/contracts/agent-provider";
 import { registerConnectionProvider, type ConnectionProvider } from "./connections/registry.ts";
-import { backendCache } from "./cache.ts";
+import { backendState } from "./scope.ts";
 import { evaluate } from "./effects.ts";
 import type { OperationTable, OperationRegistry } from "./operations.ts";
 import { logger } from "./logger.ts";
@@ -38,7 +38,7 @@ export type CoreExtension = {
   activate?(context: ExtensionContext): void | Effect.Effect<void, Error, Scope.Scope>;
 };
 
-const agents = backendCache(() => ({
+const agents = backendState(() => ({
   all: new Map<string, AgentType>(),
   enabled: new Map<string, AgentType>(),
 }));
@@ -49,7 +49,7 @@ export const onAgentTypesChanged = agentTypesChanged.subscribe;
 export function registeredAgents(
   which: "enabled" | "all" = "enabled",
 ): ReadonlyMap<string, AgentType> {
-  return agents()[which];
+  return agents.current()[which];
 }
 
 export const watchExtension = Effect.fn("Extensions.watch")(function* (
@@ -134,7 +134,7 @@ const install = Effect.fn("Extensions.install")(function* (
     registerAgent(type) {
       claim("agent", type.kind);
       collect((activity) => {
-        const registry = agents();
+        const registry = agents.current();
         const definition = type as unknown as AgentType;
         if (registry.all.has(type.kind)) throw new Error("This agent is already registered.");
         registry.all.set(type.kind, definition);
