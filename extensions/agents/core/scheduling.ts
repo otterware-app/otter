@@ -1,4 +1,3 @@
-import { measureEffect } from "@otter/shared/error-reports";
 import * as Effect from "effect/Effect";
 import {
   type AgentScheduledTasks,
@@ -89,9 +88,11 @@ export const runScheduledTask = Effect.fnUntraced(function* (
   id: string,
 ): Effect.fn.Return<void, Error> {
   const { schedules, settings, kind } = yield* scheduler(agent);
-  yield* measureEffect(`${kind} scheduled run`, "agent.scheduled", schedules.runNow(settings, id), {
-    agent: kind,
-  });
+  yield* schedules.runNow(settings, id).pipe(
+    Effect.withSpan("agent.scheduled", {
+      attributes: { "sentry.op": "agent.scheduled", agent: kind },
+    }),
+  );
 });
 
 export const deleteScheduledTask = Effect.fnUntraced(function* (

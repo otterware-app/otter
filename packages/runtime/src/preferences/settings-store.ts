@@ -40,6 +40,10 @@ const runtime = backendState(() => ({
   last: undefined as AppSettings | undefined,
 }));
 
+export function reportsEnabled() {
+  return runtime.current().last?.errorReports === true;
+}
+
 export function onSettingsChanged(listener: SettingsListener): () => void {
   const { listeners } = runtime.current();
   listeners.add(listener);

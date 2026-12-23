@@ -16,8 +16,9 @@ import {
   startCore,
   type Platform,
 } from "@otter/core";
-import { serializeError, type ReportTags } from "@otter/shared/error-reports";
+import { reportLog } from "@otter/shared/error-reports";
 
+import { startWorkerReports } from "./error-reports";
 import { webExtensions } from "./extensions";
 import { webPlatform, type Page } from "./platform";
 import type { FromWorker, PageRequests, ToWorker } from "./protocol";
@@ -25,6 +26,7 @@ import type { FromWorker, PageRequests, ToWorker } from "./protocol";
 declare const self: DedicatedWorkerGlobalScope;
 
 const post = (message: FromWorker) => self.postMessage(message, []);
+startWorkerReports((event) => post({ type: "report", event }));
 
 let nextRequestId = 1;
 const pending = new Map<
@@ -57,20 +59,13 @@ const page: Page = {
     resumeListeners.add(resume);
     return () => resumeListeners.delete(resume);
   },
-  report(level, scope, message, data) {
-    if (level === "debug") return;
-    const wrapped = data as { error?: unknown; tags?: ReportTags } | null;
-    const error = data instanceof Error ? data : wrapped?.error;
-    const tags = data instanceof Error ? undefined : wrapped?.tags;
-    post({ type: "report", level, scope, message, error: serializeError(error), tags });
-  },
 };
 
 self.addEventListener("error", (event) =>
-  page.report("error", "backend", event.message, event.error),
+  reportLog("error", "backend", event.message, event.error),
 );
 self.addEventListener("unhandledrejection", (event) =>
-  page.report("error", "backend", "Unhandled rejection", event.reason),
+  reportLog("error", "backend", "Unhandled rejection", event.reason),
 );
 self.addEventListener("messageerror", () =>
   post({ type: "failed", error: "Otter couldn't read a background request." }),
@@ -176,7 +171,7 @@ self.addEventListener("online", () => {
 ready.then(
   () => post({ type: "ready" }),
   (err: unknown) => {
-    page.report("error", "backend", "Core failed to start", err);
+    reportLog("error", "backend", "Core failed to start", err);
     post({ type: "failed", error: err instanceof Error ? err.message : String(err) });
   },
 );

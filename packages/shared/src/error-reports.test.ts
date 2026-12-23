@@ -1,4 +1,9 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { it } from "@effect/vitest";
+import { describe, expect, vi } from "vite-plus/test";
+import * as ErrorReporter from "effect/ErrorReporter";
+import * as Effect from "effect/Effect";
+import { ProviderOffline, ProviderRateLimited, ProviderSignedOut } from "@otter/contracts/failures";
+import { effectReports } from "./effect-reports.ts";
 import type { ErrorEvent, Event, TransactionEvent } from "@sentry/core";
 
 const sentry = vi.hoisted(() => ({ captureException: vi.fn(), captureMessage: vi.fn() }));
@@ -7,7 +12,14 @@ vi.mock("@sentry/core", async (original) => ({
   ...sentry,
 }));
 
-import { ConsentGate, reportLog, scrubBreadcrumb, scrubEvent, scrubText } from "./error-reports.ts";
+import {
+  ConsentGate,
+  errorReportOptions,
+  reportLog,
+  scrubBreadcrumb,
+  scrubEvent,
+  scrubText,
+} from "./error-reports.ts";
 
 describe("reportLog", () => {
   it("sends a failure's tags beside its scope, and only string ones", () => {
@@ -28,6 +40,93 @@ describe("reportLog", () => {
       fingerprint: ["sync", "the label list came back empty"],
     });
   });
+});
+
+it.effect("uses the failure name, severity and safe tags in both reporting paths", () =>
+  Effect.gen(function* () {
+    sentry.captureMessage.mockClear();
+    const failure = Object.assign(new Error("private message"), {
+      _tag: "FolderFailure",
+      [ErrorReporter.severity]: "Warn",
+      [ErrorReporter.attributes]: {
+        provider: "imap",
+        token: "private token",
+        subject: "private subject",
+      },
+      cause: new Error("private.pdf"),
+    });
+    yield* Effect.fail(failure).pipe(
+      Effect.withErrorReporting,
+      Effect.ignore,
+      Effect.provide(effectReports),
+    );
+    reportLog("error", "mail", "private@example.test", failure);
+    expect(sentry.captureMessage.mock.calls).toEqual([
+      [
+        "FolderFailure",
+        {
+          fingerprint: ["FolderFailure"],
+          tags: { failure: "FolderFailure", scope: "effect", provider: "imap" },
+          level: "warning",
+        },
+      ],
+    ]);
+  }),
+);
+
+it("keeps named provider warnings private and limits repeats for ten minutes", () => {
+  using now = vi.spyOn(Date, "now").mockReturnValue(1000);
+  sentry.captureMessage.mockClear();
+  const report = () => {
+    const message = "private@example.com";
+    for (const error of [
+      new ProviderSignedOut({ message }),
+      new ProviderOffline({ message }),
+      new ProviderRateLimited({ message, retryAt: 123 }),
+    ])
+      reportLog("error", "sync", "private subject", {
+        error,
+        tags: { provider: "gmail", subject: "private", file: "private.pdf" },
+      });
+  };
+  report();
+  now.mockReturnValue(600999);
+  report();
+  const calls = sentry.captureMessage.mock.calls;
+  expect(calls.map(([name, options]) => [name, options.level])).toEqual([
+    ["ProviderSignedOut", "warning"],
+    ["ProviderOffline", "warning"],
+    ["ProviderRateLimited", "warning"],
+  ]);
+  expect(JSON.stringify(calls)).not.toContain("private");
+  now.mockReturnValue(601000);
+  report();
+  expect(calls).toHaveLength(6);
+});
+
+it("removes the exception and its fields from an SDK capture before checking consent", () => {
+  const allowed = vi.fn(() => false);
+  const options = errorReportOptions({ dsn: "test", environment: "test", version: "1", allowed });
+  const originalException = Object.assign(new Error("private subject"), { _tag: "StorageFailure" });
+  expect(
+    options.beforeSend(
+      {
+        type: undefined,
+        exception: { values: [{ value: "private subject" }, { value: "private cause" }] },
+        extra: { file: "private.pdf" },
+        tags: { provider: "imap", token: "private-token" },
+      },
+      { originalException },
+    ),
+  ).toBeNull();
+  expect(allowed).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: "StorageFailure",
+      fingerprint: ["StorageFailure"],
+      tags: { provider: "imap", failure: "StorageFailure" },
+    }),
+  );
+  expect(JSON.stringify(allowed.mock.calls)).not.toContain("private");
 });
 
 describe("scrubText", () => {
@@ -123,7 +222,7 @@ describe("scrubEvent", () => {
       message: "Couldn't link jane@acme.co",
       release: "otter-mail@1.2.3",
       user: { id: "u_1", email: "jane@acme.co", username: "Jane" },
-      request: { url: "https://mail.otterware.app/jane@acme.co/INBOX" },
+      request: { url: "https://mail.otterware.app/[address]/INBOX" },
       exception: {
         values: [
           {

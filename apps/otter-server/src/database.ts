@@ -1,5 +1,6 @@
 import * as D1 from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
+import { runRelay } from "./error-reports.ts";
 import { isSqlError } from "effect/sql/SqlError";
 import { isSchemaError } from "effect/Schema";
 import type { Env } from "./env.ts";
@@ -9,7 +10,7 @@ export function runDb<A, E>(
   work: Effect.Effect<A, E, D1.D1Client>,
   options?: { signal: AbortSignal },
 ) {
-  return Effect.runPromise(
+  return runRelay(
     work.pipe(Effect.provide(D1.layer({ db: env.DB })), Effect.mapError(databaseCause)),
     options,
   );

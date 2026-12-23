@@ -1,6 +1,6 @@
 import * as Predicate from "effect/Predicate";
 import { isProviderFailure } from "@otter/contracts/failures";
-import type { ReportTags } from "@otter/shared/error-reports";
+import { isProviderWarning, type ReportTags } from "@otter/shared/error-reports";
 import { supportError } from "@otter/shared/support";
 
 import {
@@ -28,7 +28,8 @@ function log(level: Level, scope: string, message: string, data?: unknown): void
 function expected(message: string, error: unknown): boolean {
   if (isMailProtocolError(error) && error.kind === "tooLarge") return true;
   // The relay reports its own failures; the devices it failed would each report a copy.
-  if (isProviderFailure(error) && (error.status ?? 0) >= 500) return true;
+  if (isProviderFailure(error) && (isProviderWarning(error._tag) || (error.status ?? 0) >= 500))
+    return true;
   const reason = error instanceof Error ? error.message : String(error);
   if (
     reason === SIGNED_OUT_MESSAGE ||

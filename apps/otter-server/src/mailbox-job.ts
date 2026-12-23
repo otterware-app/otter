@@ -2,7 +2,7 @@ import { databaseCause } from "./database.ts";
 import { D1Client } from "@effect/sql-d1/D1Client";
 import * as Effect from "effect/Effect";
 
-import * as Sentry from "@sentry/cloudflare";
+import { reportLog } from "@otter/shared/error-reports";
 import { attempt } from "@otter/shared/effects";
 import { retryingReset } from "./durable-objects.ts";
 import type { Env } from "./env.ts";
@@ -83,11 +83,10 @@ function report(error: Error, row: Connection, stage: string, known?: Notificati
     },
     "warn",
   );
-  if (!known)
-    Sentry.captureException(databaseCause(error), {
-      tags: { provider, stage },
-      user: { id: userId, email },
-    });
+  reportLog(known ? "warn" : "error", "mail", "Mailbox check failed", {
+    error: databaseCause(error),
+    tags: { provider, stage, reason: known?.reason ?? "unexpected" },
+  });
 }
 
 export const checkMailbox = Effect.fn("Notifications.checkMailbox")(function* (

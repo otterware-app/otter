@@ -4,7 +4,7 @@ import * as S from "effect/Schema";
 
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
-import * as Sentry from "@sentry/cloudflare";
+import { reportLog } from "@otter/shared/error-reports";
 import { importPKCS8, SignJWT } from "jose";
 import type {
   AgentClearPushMetadata,
@@ -270,7 +270,8 @@ const post = Effect.fnUntraced(function* (
   );
   function failedRequest(error?: Error) {
     log("apns.failed", { ...fields, result: "retry", reason: error ? "error" : "timeout" }, "warn");
-    if (error) Sentry.captureException(error, { tags: { provider: "apns" } });
+    if (error)
+      reportLog("error", "apns", "Push request failed", { error, tags: { provider: "apns" } });
     return Effect.succeed(null);
   }
   if (!response) return "retry";
@@ -285,9 +286,8 @@ const post = Effect.fnUntraced(function* (
   const failed = { ...fields, status: response.status, reason: error?.reason, result };
   log("apns.failed", failed, "warn");
   if ((result === "rejected" && response.status !== 410) || response.status >= 500)
-    Sentry.captureException(new Error(`APNs answered ${response.status} ${error?.reason ?? ""}`), {
-      tags: { provider: "apns", status: String(response.status), reason: error?.reason ?? "none" },
-      user: { id: device.user_id },
+    reportLog("error", "apns", `APNs answered ${response.status}`, {
+      tags: { provider: "apns", status: String(response.status) },
     });
   return result;
 });

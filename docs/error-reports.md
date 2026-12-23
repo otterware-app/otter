@@ -8,30 +8,30 @@ look first.
 
 ## What's sent, and what never is
 
-Everything goes through `packages/shared/src/error-reports.ts`:
+The shared reporting policy lives in `packages/shared/src/error-reports.ts`.
 
 - **Who**: the Otter account (`user.id`, `email`, `username`) when signed in, else the
   install's report id (`packages/runtime/src/support/error-reports.ts`, followed through
   `errorReports:changed`); the report id is also in the `install` context. The relay sets the
   user of each signed-in request. Search Sentry for `user.email:<address>`; Send feedback
   includes the report id (`install.reportId:<id>`).
-- **Errors**: a `logger.error` line (with its Error and stack), a handler that failed
-  (`describeFailure` in `packages/runtime/src/support/operation-errors.ts`), uncaught exceptions,
+- **Errors** include a `logger.error` line, a failed handler
+  (`reportFailure` in `packages/runtime/src/support/operation-errors.ts`), uncaught exceptions,
   React's error boundaries, a Durable Object's request or alarm, an agent's failed turn or
   check (tags `agent`, `phase`),
   a mailbox that hasn't synced for 6 hours of failing awake time (`sync-health`), a challenge page in
   Otter's browser still loading after 30 seconds (tags `vendor`, `kind`, `instrumented`: its
   site, address and page are never sent; the timeline stays on the device, in Browser
   Diagnostics, `extensions/browser/desktop/diagnostics.ts`). The same
-  message is sent at most once every ten minutes per process.
+  log message or named failure is sent at most once every ten minutes per process.
+  Effect and the platform logger share that limit and deduplicate the same error object.
 - **Breadcrumbs**, attached to the next error: our own `info`/`warn` log lines, routes,
   clicks, and the requests made.
-- **Traces** (`TRACES_SAMPLE_RATE`, every one for now): page loads and route changes, the
-  desktop and iPhone apps' launches, handlers (`ipc.handler`, a tenth of them), mail and
-  calendar sync (`mail.sync`, `calendar.sync`), agent turns and scheduled runs
-  (`agent.turn`, `agent.scheduled`; core's spans reach Sentry from the desktop app, not yet from
-  the web app's worker), and in the relay its requests, watch renewals
-  (`watch.renew`) and push fan-out (`push.fanout`). Add one with `measure(name, op, work)`.
+- **Traces** cover page loads, navigation, app launches, handlers (`ipc.handler`), mail and
+  calendar sync (`mail.sync`, `calendar.sync`), agent turns and scheduled runs (`agent.turn`,
+  `agent.scheduled`), relay requests, watch renewals (`watch.renew`) and push delivery
+  (`push.fanout`). We sample 5% of new traces and 1% of handler roots. Children inherit the
+  sampling choice. Error reporting is independent of trace sampling.
 - **Never**: screenshots, the view hierarchy or session replays: they show mail, which
   Google's Limited Use rules keep people from reading without the user's consent for it. Never
   native crash dumps (they hold memory, sign-in tokens with it), and never secrets: tokens
@@ -61,22 +61,45 @@ held, then sent or dropped.
   refusal is theirs to settle (too large, gone) and logs as info. An agent's turn that throws
   one ends with `refused: <message>` in the chat.
 
-Give each reason a guard refuses its own message (one `throw` per reason, not `!a || b`):
-Sentry groups errors by where they're thrown, and the message is what an issue says happened.
+Use stable names for `Effect.fn` and `Effect.withSpan`. Keep arguments, addresses, message
+text, filenames and credentials out of span names and log messages. Only operational
+attributes such as provider, agent kind and HTTP status survive on Effect spans.
 
-Mail sync logs what the user can see and fix (signed out, offline, rate limited) as a warning.
-A relay 5xx is a warning on the devices too: the relay reports it once itself.
+A tagged failure is grouped by its `_tag`. Reports contain that name, severity and selected
+tags. The message, cause and other fields stay local. Signed-out, offline, timeout and
+rate-limit failures are warnings. Account changes, cancelled operations and user refusals
+are omitted. For an unexpected error that the caller handles, use
+`Effect.withErrorReporting` before recovery. RPC already reports failures at the boundary.
+
+## Effect and Sentry
+
+`packages/shared/src/effect-reports.ts` installs the tracer, error reporter and logger in the
+backend runtime and the relay. The platform starts its own SDK. A package export patch exposes
+`@sentry/effect`'s standalone tracer so the native apps can use their SDK's core without
+loading the browser or Node initializer. The server tracer gives independent backend jobs
+their own traces. The reporter and logger use `reportLog` so errors and breadcrumbs go through
+the same scrubbing, grouping and consent checks.
+
+The desktop, web and Cloudflare packages share Sentry 11.29.0. Electron pins its dependencies,
+so update its overrides together. Each Expo app resolves `@sentry/core` through the React Native
+SDK in Metro. On upgrades, verify a single core in each bundle, then check the desktop and
+Worker tests with their collecting transports.
+
+With reporting enabled, the relay client adds `sentry-trace` and selected Sentry baggage
+only to HTTPS requests to `relay.otterware.app` and `relay.mail.otterware.app`. Relay API
+calls reject redirects. Automatic propagation to third parties is disabled. The relay checks
+the Sentry organization before continuing a trace and forwards it to its two Durable Objects.
 
 ## Where it's wired
 
-| Part    | Sends from                                                                  | Code                                                                  |
-| ------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Desktop | main, for every process (Sentry's Electron IPC)                             | `apps/otter-desktop/src/error-reports.ts`, `backend.ts`, `preload.ts` |
-| Web     | the page; the worker hands it its lines                                     | `apps/otter-web/src/main/error-reports.ts`, `src/web/worker-host.ts`  |
-| Relay   | the Worker and its Durable Objects                                          | `apps/otter-server/src/error-reports.ts`                              |
-| iPhone  | Otter Mail for iPhone, core's lines through `reportLog`; Settings › Support | `packages/mobile/src/error-reports.ts`                                |
-| Agents  | Otter Agents for iPhone, core's lines through `reportLog`                   | `packages/mobile/src/error-reports.ts`                                |
-| Site    | the site Worker                                                             | `apps/otter-web-server/src/worker.ts`                                 |
+| Part    | Sends from                                                                 | Code                                                                  |
+| ------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Desktop | main, for every process (Sentry's Electron IPC)                            | `apps/otter-desktop/src/error-reports.ts`, `backend.ts`, `preload.ts` |
+| Web     | the page applies consent to scrubbed worker events and traces              | `apps/otter-web/src/main/error-reports.ts`, `src/web/worker-host.ts`  |
+| Relay   | the Worker and its Durable Objects                                         | `apps/otter-server/src/error-reports.ts`                              |
+| iPhone  | Otter Mail for iPhone, with the shared Effect layer and Settings › Support | `packages/mobile/src/error-reports.ts`                                |
+| Agents  | Otter Agents for iPhone, with the shared Effect layer                      | `packages/mobile/src/error-reports.ts`                                |
+| Site    | the site Worker                                                            | `apps/otter-web-server/src/worker.ts`                                 |
 
 The relay logs its push pipeline as one JSON line per event (`apps/otter-server/src/log.ts`):
 `push.received`, `push.fanout`, `mail.arrived`, `mail.check_failed`, `watch.renewed`,

@@ -30,9 +30,10 @@
     "@otter/shared": "workspace:*",
     "@otter/ui": "workspace:*",
     "@otterware/sdk": "workspace:*",
-    "@sentry/core": "11.28.0",
+    "@sentry/browser": "11.29.0",
+    "@sentry/core": "11.29.0",
     "@sentry/electron": "8.6.0",
-    "@sentry/react": "11.28.0",
+    "@sentry/react": "11.29.0",
     "@sqlite.org/sqlite-wasm": "3.55.0-build1",
     "@tanstack/react-hotkeys": "1.1.0",
     "@tanstack/react-query": "catalog:",
@@ -57,6 +58,7 @@
     "zustand": "catalog:"
   },
   "devDependencies": {
+    "@effect/vitest": "catalog:",
     "@rolldown/plugin-babel": "^0.2.4",
     "@tailwindcss/vite": "catalog:",
     "@testing-library/dom": "10.4.2",

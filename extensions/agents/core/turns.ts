@@ -1,4 +1,3 @@
-import { measureEffect } from "@otter/shared/error-reports";
 import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -147,11 +146,8 @@ export const makeTurns = Effect.gen(function* () {
     launch(
       supervised(
         "Agents.turn",
-        measureEffect(
-          `${kind} turn`,
-          "agent.turn",
-          Effect.scoped(Effect.flatMap(Effect.abortSignal, follow)),
-          { agent: kind },
+        Effect.scoped(Effect.flatMap(Effect.abortSignal, follow)).pipe(
+          Effect.withSpan("agent.turn", { attributes: { "sentry.op": "agent.turn", agent: kind } }),
         ),
       ),
     );

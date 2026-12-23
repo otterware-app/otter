@@ -1,4 +1,3 @@
-import { measureEffect } from "@otter/shared/error-reports";
 import { syncReason } from "@otter/runtime/connections/provider-failure";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
@@ -246,7 +245,9 @@ const startSync = Effect.fnUntraced(function* (session: CalendarSession) {
   }
   const sync = runSync(session).pipe(
     Effect.provideService(CurrentLane, "sync"),
-    (work) => measureEffect("calendar sync", "calendar.sync", work, syncTags(accountId)),
+    Effect.withSpan("calendar.sync", {
+      attributes: { "sentry.op": "calendar.sync", ...syncTags(accountId) },
+    }),
     Effect.catchTag("Superseded", () => Effect.void),
     Effect.catch((error) =>
       Effect.sync(() => {

@@ -1,0 +1,15 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -31,6 +31,11 @@
+         "import": "./build/esm/index.server.js",
+         "require": "./build/cjs/index.server.js"
+       }
++    },
++    "./tracer": {
++      "types": "./build/types/server/tracer.d.ts",
++      "import": "./build/esm/server/tracer.js",
++      "require": "./build/cjs/server/tracer.js"
+     },
+     "./server": {
+       "types": "./build/types/index.server.d.ts",

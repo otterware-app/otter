@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { tellGraph } from "@otter/runtime/connections/graph";
 import { type Platform } from "@otter/runtime/platform";
 import { setTestHost } from "@otter/runtime/test-host";
-import * as reports from "@otter/shared/error-reports";
+import * as Tracer from "effect/Tracer";
 import { getProfile } from "@otter/extension-mail/core/providers/gmail/history";
 import { takeQuota } from "@otter/extension-mail/core/providers/gmail/quota";
 import { submitGmail } from "@otter/extension-mail/core/providers/gmail/request";
@@ -61,20 +61,26 @@ afterEach(async () => {
 });
 
 it("reports sync and backfill timing with the provider and full-sync flag", async () => {
-  const timing = vi.spyOn(reports, "measureEffect");
-  try {
-    const started = gate();
-    backfill = () => Effect.sync(started.resolve);
-    await timer.run(syncAccount(id));
-    await started.promise;
-    for (const name of ["gmail sync", "gmail backfill"]) {
-      expect(timing).toHaveBeenCalledWith(name, "mail.sync", expect.anything(), {
-        provider: "gmail",
-        full: true,
-      });
-    }
-  } finally {
-    timing.mockRestore();
+  const spans: Tracer.Span[] = [];
+  const tracer = Tracer.make({
+    span(options) {
+      const span = Tracer.nativeTracer.span(options);
+      spans.push(span);
+      return span;
+    },
+  });
+  const started = gate();
+  backfill = () => Effect.sync(started.resolve);
+  await timer.run(syncAccount(id).pipe(Effect.provideService(Tracer.Tracer, tracer)));
+  await started.promise;
+  for (const name of ["gmail sync", "gmail backfill"]) {
+    expect(spans.find((span) => span.name === name)?.attributes).toEqual(
+      new Map<string, unknown>([
+        ["sentry.op", "mail.sync"],
+        ["provider", "gmail"],
+        ["full", true],
+      ]),
+    );
   }
 });
 

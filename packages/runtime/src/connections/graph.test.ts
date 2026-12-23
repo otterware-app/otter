@@ -1,176 +1,157 @@
+import { layer } from "@effect/vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { SendUncertain } from "@otter/contracts/failures";
-import * as S from "effect/Schema";
-import { unlessAborted } from "../pool.ts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-
-import { testClock, gate, setTestHttpClient, testHttpClient } from "../testing.ts";
-import { closeMailbox } from "./session.ts";
-
-import { type Platform } from "../platform.ts";
-import { setTestHost, testHost } from "../test-host.ts";
+import * as Fiber from "effect/Fiber";
+import * as S from "effect/Schema";
+import { TestClock } from "effect/testing";
+import { unlessAborted } from "../pool.ts";
+import { Graph, graphLayer, ME } from "./graph-fixture.ts";
 import {
-  forgetGraph,
   askGraph,
   graphBatch,
   graphFailure,
   isUnresolvedNotificationUrl,
   type GraphInit,
 } from "./graph.ts";
-
 import { CurrentLane } from "./requests.ts";
-const graph = (id: string, path: string, init?: GraphInit, deadline?: AbortSignal) =>
-  time.run(unlessAborted(askGraph(S.Unknown, id, path, init), deadline));
-const ME = "me@contoso.test";
+import { closeMailbox } from "./session.ts";
 
-let pending: { path: string; answer: () => void }[];
+const opened = { mark: () => {} };
+const openMessage = (signal: AbortSignal) =>
+  Effect.forkChild(unlessAborted(askGraph(S.Unknown, ME, "/me/messages/m1", { opened }), signal), {
+    startImmediately: true,
+  });
 
-let time: Awaited<ReturnType<typeof testClock>>;
-beforeEach(async () => {
-  time = await testClock();
-  pending = [];
-  setTestHost({
-    microsoft: { getAccessToken: () => Effect.succeed("token") },
-  } as unknown as Platform);
-  setTestHttpClient(
-    testHttpClient(
-      (url) =>
-        new Promise<Response>((resolve) =>
-          pending.push({
-            path: new URL(String(url)).pathname,
-            answer: () => resolve(new Response("{}")),
-          }),
-        ),
-    ),
+const timeOut = Effect.fnUntraced(function* (
+  deadline: AbortController,
+  fiber: Fiber.Fiber<unknown, Error>,
+) {
+  deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
+  const failure = yield* Effect.flip(Fiber.join(fiber));
+  expect(failure).toMatchObject({ name: "TimeoutError", message: "The request timed out." });
+});
+
+const inFlight = Effect.fnUntraced(function* (path: string, count: number, init?: GraphInit) {
+  const { fetch } = yield* Graph;
+  const pending: { path: string; answer: () => void }[] = [];
+  fetch.mockImplementation(
+    (url) =>
+      new Promise<Response>((resolve) =>
+        pending.push({
+          path: new URL(String(url)).pathname,
+          answer: () => resolve(new Response("{}")),
+        }),
+      ),
   );
+  const fibers = yield* Effect.forEach(Array.from({ length: count }), (_, i) =>
+    Effect.forkChild(askGraph(S.Unknown, ME, `${path}/${i}`, init)),
+  );
+  yield* TestClock.adjust(0);
+  const finish = Effect.gen(function* () {
+    while (pending.length) {
+      pending.shift()!.answer();
+      yield* TestClock.adjust(0);
+    }
+    yield* Fiber.joinAll(fibers);
+  });
+  return { pending, finish };
 });
 
-afterEach(async () => {
-  forgetGraph(ME);
-  await time.close();
-  setTestHttpClient();
+const checkAllSlots = Effect.fnUntraced(function* (path = "/after") {
+  const { pending, finish } = yield* inFlight(path, 4);
+  expect(pending).toHaveLength(4);
+  yield* finish;
 });
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-describe("Graph's requests in flight", () => {
-  it("keeps a slot for the user while sync fills the rest", async () => {
-    const sync = Array.from({ length: 5 }, (_, i) =>
-      time.run(
-        askGraph(S.Unknown, ME, `/sync/${i}`).pipe(Effect.provideService(CurrentLane, "sync")),
-      ),
+layer(graphLayer, { buildPerTest: true })((it) => {
+  describe("Graph's requests in flight", () => {
+    it.effect("keeps a slot for the user while sync fills the rest", () =>
+      Effect.gen(function* () {
+        const { pending, finish } = yield* inFlight("/sync", 5).pipe(
+          Effect.provideService(CurrentLane, "sync"),
+        );
+        expect(pending.map((p) => p.path)).toEqual([
+          "/v1.0/sync/0",
+          "/v1.0/sync/1",
+          "/v1.0/sync/2",
+        ]);
+        const calendar = yield* Effect.forkChild(askGraph(S.Unknown, ME, "/me/calendarView"));
+        yield* TestClock.adjust(0);
+        expect(pending.at(-1)?.path).toBe("/v1.0/me/calendarView");
+        pending.pop()!.answer();
+        yield* Fiber.join(calendar);
+        yield* finish;
+      }),
     );
-    await settle();
-    expect(pending.map((p) => p.path)).toEqual(["/v1.0/sync/0", "/v1.0/sync/1", "/v1.0/sync/2"]);
 
-    const opened = graph(ME, "/me/calendarView");
-    await settle();
-    expect(pending.at(-1)?.path).toBe("/v1.0/me/calendarView");
-    pending.at(-1)!.answer();
-    await opened;
-
-    while (pending.length) {
-      pending.shift()!.answer();
-      await settle();
-    }
-    await Promise.all(sync);
-  });
-
-  it("puts what the user opened first, when nothing tells sync from the user", async () => {
-    const opened = { mark: () => {} };
-    const sync = Array.from({ length: 6 }, (_, i) => graph(ME, `/sync/${i}`));
-    await settle();
-    expect(pending).toHaveLength(4);
-
-    const message = graph(ME, "/me/messages/m1", { opened });
-    await settle();
-    pending.shift()!.answer();
-    await settle();
-    expect(pending.at(-1)?.path).toBe("/v1.0/me/messages/m1");
-    pending.at(-1)!.answer();
-    await message;
-
-    while (pending.length) {
-      pending.shift()!.answer();
-      await settle();
-    }
-    await Promise.all(sync);
-  });
-
-  it("gives up on an opened message once its deadline passes", async () => {
-    const deadline = new AbortController();
-    const opened = { mark: () => {} };
-    setTestHttpClient(
-      testHttpClient(
-        (_url, init = {}) =>
-          new Promise((_, reject) =>
-            init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
-          ),
-      ),
+    it.effect("puts what the user opened first, when nothing tells sync from the user", () =>
+      Effect.gen(function* () {
+        const { pending, finish } = yield* inFlight("/sync", 6);
+        expect(pending).toHaveLength(4);
+        const message = yield* Effect.forkChild(
+          askGraph(S.Unknown, ME, "/me/messages/m1", { opened }),
+        );
+        yield* TestClock.adjust(0);
+        pending.shift()!.answer();
+        yield* TestClock.adjust(0);
+        expect(pending.at(-1)?.path).toBe("/v1.0/me/messages/m1");
+        pending.pop()!.answer();
+        yield* Fiber.join(message);
+        yield* finish;
+      }),
     );
-    const message = graph(ME, "/me/messages/m1", { opened }, deadline.signal).catch(
-      (error: unknown) => error,
+
+    it.effect("gives up on an opened message once its deadline passes", () =>
+      Effect.gen(function* () {
+        const { fetch } = yield* Graph;
+        const deadline = new AbortController();
+        fetch.mockImplementation(
+          (_url, init = {}) =>
+            new Promise((_, reject) =>
+              init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
+            ),
+        );
+        const message = yield* openMessage(deadline.signal);
+        yield* TestClock.adjust(0);
+        expect(fetch).toHaveBeenCalledOnce();
+        yield* timeOut(deadline, message);
+      }),
     );
-    await settle();
-    deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
-    expect(await message).toMatchObject({ name: "TimeoutError" });
-  });
 
-  it("removes an aborted opened waiter from the queue immediately without waiting for busy slots", async () => {
-    const busy = Array.from({ length: 4 }, (_, i) => graph(ME, `/busy/${i}`));
-    await settle();
-    expect(pending).toHaveLength(4);
+    it.effect("removes an aborted opened waiter without waiting for busy slots", () =>
+      Effect.gen(function* () {
+        const { pending, finish } = yield* inFlight("/busy", 4);
+        expect(pending).toHaveLength(4);
+        const deadline = new AbortController();
+        const waiting = yield* openMessage(deadline.signal);
+        yield* TestClock.adjust(0);
+        yield* timeOut(deadline, waiting);
+        yield* finish;
+      }),
+    );
 
-    const deadline = new AbortController();
-    const opened = { mark: () => {} };
-    const waiting = graph(ME, "/me/messages/m1", { opened }, deadline.signal);
-    await settle();
-    deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
-    await expect(waiting).rejects.toThrow("timed out");
+    it.effect("releases the Graph slot when token refresh stalls past the opened deadline", () =>
+      Effect.gen(function* () {
+        const { getAccessToken } = yield* Graph;
+        getAccessToken.mockReturnValueOnce(Effect.never);
+        const deadline = new AbortController();
+        const stalled = yield* openMessage(deadline.signal);
+        yield* TestClock.adjust(0);
+        expect(getAccessToken).toHaveBeenCalledOnce();
+        yield* timeOut(deadline, stalled);
+        yield* checkAllSlots();
+      }),
+    );
 
-    while (pending.length) {
-      pending.shift()!.answer();
-      await settle();
-    }
-    await Promise.all(busy);
-  });
+    it.effect("lets the user's requests use every slot", () => checkAllSlots("/me/events"));
 
-  it("releases the Graph slot when token refresh stalls past the opened deadline", async () => {
-    setTestHost({
-      microsoft: {
-        getAccessToken: () => Effect.never,
-      },
-    } as unknown as Platform);
-
-    const deadline = new AbortController();
-    const stalled = graph(ME, "/me/messages/m1", { opened: { mark: () => {} } }, deadline.signal);
-    await settle();
-    deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
-    await expect(stalled).rejects.toThrow("timed out");
-
-    // Restore auth and confirm all 4 slots are free (none leaked by the aborted token wait).
-    setTestHost({
-      microsoft: { getAccessToken: () => Effect.succeed("token") },
-    } as unknown as Platform);
-    const allFour = Array.from({ length: 4 }, (_, i) => graph(ME, `/after/${i}`));
-    await settle();
-    expect(pending).toHaveLength(4);
-    for (const p of pending) p.answer();
-    await Promise.all(allFour);
-  });
-
-  it("lets the user's requests use every slot", async () => {
-    void Promise.all(Array.from({ length: 4 }, (_, i) => graph(ME, `/me/events/${i}`)));
-    await settle();
-    expect(pending).toHaveLength(4);
-    for (const p of pending) p.answer();
-  });
-
-  it("aborts a /$batch inner 429 Retry-After sleep immediately without leaving dangling timers", async () => {
-    const fetchMock = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
+    it.effect("aborts a /$batch inner 429 Retry-After sleep without leaving dangling timers", () =>
+      Effect.gen(function* () {
+        const { fetch } = yield* Graph;
+        fetch.mockImplementation(async () =>
+          Response.json({
             responses: [
               {
                 id: "0",
@@ -180,81 +161,130 @@ describe("Graph's requests in flight", () => {
               },
             ],
           }),
-          { status: 200 },
+        );
+        const clock = yield* TestClock.testClockWith(Effect.succeed);
+        const deadline = new AbortController();
+        const batch = graphBatch(ME, [{ method: "GET", url: "/me/mailFolders/inbox?$select=id" }], {
+          opened,
+        });
+        const running = yield* Effect.forkChild(unlessAborted(batch, deadline.signal));
+        yield* TestClock.adjust(0);
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(clock.stateUnsafe().sleeps).toHaveLength(1);
+        yield* timeOut(deadline, running);
+        expect(clock.stateUnsafe().sleeps).toHaveLength(0);
+        expect(fetch).toHaveBeenCalledOnce();
+      }),
+    );
+
+    it.effect("skips authorization and releases the slot when aborted before slot resumption", () =>
+      Effect.gen(function* () {
+        const { getAccessToken } = yield* Graph;
+        const deadline = new AbortController();
+        const opening = yield* openMessage(deadline.signal);
+        yield* timeOut(deadline, opening);
+        expect(getAccessToken).not.toHaveBeenCalled();
+        yield* checkAllSlots();
+      }),
+    );
+
+    it.effect("keeps a slot for the user with an explicit prefetch lane and no AsyncContext", () =>
+      Effect.gen(function* () {
+        const { pending, finish } = yield* inFlight("/prefetch", 4, { lane: "prefetch" });
+        expect(pending.map((p) => p.path)).toEqual([
+          "/v1.0/prefetch/0",
+          "/v1.0/prefetch/1",
+          "/v1.0/prefetch/2",
+        ]);
+        const message = yield* Effect.forkChild(
+          askGraph(S.Unknown, ME, "/me/messages/clicked", { opened }),
+        );
+        yield* TestClock.adjust(0);
+        expect(pending.at(-1)?.path).toBe("/v1.0/me/messages/clicked");
+        pending.pop()!.answer();
+        yield* Fiber.join(message);
+        yield* finish;
+      }),
+    );
+  });
+
+  it.effect("waits for the connection when Expo's fetch drops an answer it was still reading", () =>
+    Effect.gen(function* () {
+      const { fetch } = yield* Graph;
+      fetch.mockResolvedValue(
+        new Response(
+          new ReadableStream({
+            start: (controller) => controller.error(new Error("Fetch request has been canceled")),
+          }),
         ),
-    );
-    setTestHttpClient(testHttpClient(fetchMock));
+      );
+      const failed = yield* Effect.flip(askGraph(S.Unknown, ME, "/me/messages"));
+      expect(failed).toMatchObject({ _tag: "ProviderOffline" });
+    }),
+  );
 
-    const deadline = new AbortController();
-    const running = time.run(
-      unlessAborted(
-        graphBatch(ME, [{ method: "GET", url: "/me/mailFolders/inbox?$select=id" }], {
-          opened: { mark: () => {} },
+  it.effect(
+    "waits for the connection when the iPhone can't reach Microsoft to refresh the sign-in",
+    () =>
+      Effect.gen(function* () {
+        const { getAccessToken } = yield* Graph;
+        getAccessToken.mockReturnValue(
+          Effect.fail(
+            new Error("Couldn't reach Microsoft to refresh the sign-in: network error -1005."),
+          ),
+        );
+        const failed = yield* Effect.flip(askGraph(S.Unknown, ME, "/me/messages"));
+        expect(failed).toMatchObject({ _tag: "ProviderOffline" });
+      }),
+  );
+
+  it.effect.each(["gateway", "network", "stalled body"])(
+    "doesn't replay a background send on a %s failure",
+    (failure) =>
+      Effect.gen(function* () {
+        const { fetch } = yield* Graph;
+        fetch.mockImplementation(async () => {
+          if (failure === "network") throw new TypeError("fetch failed");
+          if (failure === "stalled body") return new Response(new ReadableStream());
+          return new Response("", { status: 503 });
+        });
+        const send = askGraph(S.Unknown, ME, "/me/messages/message/send", {
+          method: "POST",
+          onUncertain: (cause) => new SendUncertain({ cause }),
+          lane: "sync",
+        });
+        const result = yield* Effect.forkChild(Effect.flip(send));
+        yield* TestClock.adjust(90_000);
+        expect(yield* Fiber.join(result)).toBeInstanceOf(SendUncertain);
+        expect(fetch).toHaveBeenCalledOnce();
+      }),
+  );
+
+  it.effect("checks mailbox ownership before sending with a delayed access token", () =>
+    Effect.gen(function* () {
+      const { fetch, getAccessToken } = yield* Graph;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      fetch.mockResolvedValue(new Response(""));
+      getAccessToken.mockReturnValue(
+        Effect.gen(function* () {
+          yield* Deferred.succeed(started, undefined);
+          yield* Deferred.await(release);
+          return "token";
         }),
-        deadline.signal,
-      ),
-    );
-
-    await time.adjust(0);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(time.pending()).toBe(1);
-
-    deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
-    await expect(running).rejects.toThrow("timed out");
-    expect(time.pending()).toBe(0);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not call getAccessToken and releases the slot when aborted synchronously before slot resumption", async () => {
-    const getAccessToken = vi.fn(() => Effect.succeed("token"));
-    setTestHost({
-      microsoft: { getAccessToken },
-    } as unknown as Platform);
-
-    const deadline = new AbortController();
-    const opening = graph(ME, "/me/messages/m1", { opened: { mark: () => {} } }, deadline.signal);
-    // Abort synchronously before await takeSlot resumes on the next microtask.
-    deadline.abort(new DOMException("The request timed out.", "TimeoutError"));
-    await expect(opening).rejects.toThrow("timed out");
-    expect(getAccessToken).not.toHaveBeenCalled();
-
-    // Confirm no slot was leaked: all 4 concurrent requests start immediately.
-    const allFour = Array.from({ length: 4 }, (_, i) => graph(ME, `/after/${i}`));
-    await settle();
-    expect(pending).toHaveLength(4);
-    for (const p of pending) p.answer();
-    await Promise.all(allFour);
-  });
-
-  it("honors explicit lane: 'prefetch' even without AsyncContext (Web Worker) so a foreground open keeps a free slot", async () => {
-    setTestHost({
-      microsoft: { getAccessToken: () => Effect.succeed("token") },
-    } as unknown as Platform);
-
-    const prefetches = Array.from({ length: 4 }, (_, i) =>
-      graph(ME, `/prefetch/${i}`, { lane: "prefetch" }),
-    );
-    await settle();
-    expect(pending.map((p) => p.path)).toEqual([
-      "/v1.0/prefetch/0",
-      "/v1.0/prefetch/1",
-      "/v1.0/prefetch/2",
-    ]);
-
-    const opened = graph(ME, "/me/messages/clicked", {
-      opened: { mark: () => {} },
-    });
-    await settle();
-    expect(pending.at(-1)?.path).toBe("/v1.0/me/messages/clicked");
-    pending.pop()!.answer();
-    await opened;
-
-    while (pending.length) {
-      pending.shift()!.answer();
-      await settle();
-    }
-    await Promise.all(prefetches);
-  });
+      );
+      const send = askGraph(S.Unknown, ME, "/me/messages/message/send", {
+        method: "POST",
+        onUncertain: (cause) => new SendUncertain({ cause }),
+      });
+      const result = yield* Effect.forkChild(Effect.flip(send));
+      yield* Deferred.await(started);
+      yield* closeMailbox(ME);
+      yield* Deferred.succeed(release, undefined);
+      expect(yield* Fiber.join(result)).toBeInstanceOf(Error);
+      expect(fetch).not.toHaveBeenCalled();
+    }),
+  );
 });
 
 describe("Graph failures", () => {
@@ -262,38 +292,6 @@ describe("Graph failures", () => {
     expect(graphFailure(504, "UnknownError", "")).toMatchObject({ _tag: "ProviderTimedOut" });
     expect(graphFailure(502, "", "")).toMatchObject({ _tag: "ProviderOffline" });
     expect(graphFailure(503, "", "")).toMatchObject({ _tag: "ProviderRateLimited" });
-  });
-
-  it("waits for the connection when Expo's fetch drops an answer it was still reading", async () => {
-    setTestHttpClient(
-      testHttpClient(
-        async () =>
-          new Response(
-            new ReadableStream({
-              start(controller) {
-                controller.error(new Error("Fetch request has been canceled"));
-              },
-            }),
-          ),
-      ),
-    );
-    const failed = await graph(ME, "/me/messages").catch((error: unknown) => error);
-    expect(failed).toMatchObject({ _tag: "ProviderOffline" });
-  });
-
-  it("waits for the connection when the iPhone can't reach Microsoft to refresh the sign-in", async () => {
-    setTestHost({
-      ...testHost(),
-      microsoft: {
-        // What packages/mobile/ios/MailAuth.swift throws on a URLError.
-        getAccessToken: () =>
-          Effect.fail(
-            new Error("Couldn't reach Microsoft to refresh the sign-in: network error -1005."),
-          ),
-      },
-    } as unknown as Platform);
-    const failed = await graph(ME, "/me/messages").catch((error: unknown) => error);
-    expect(failed).toMatchObject({ _tag: "ProviderOffline" });
   });
 
   it("leaves Outlook's own errors to be reported", () => {
@@ -314,51 +312,4 @@ it("tells Microsoft failing to resolve a notification address from other refusal
   ).toBe(false);
   expect(isUnresolvedNotificationUrl(graphFailure(403, "Forbidden", resolve))).toBe(false);
   expect(isUnresolvedNotificationUrl(new Error(resolve))).toBe(false);
-});
-
-it.each(["gateway", "network", "stalled body"])(
-  "doesn't replay a background send on a %s failure",
-  async (failure) => {
-    const post = vi.fn(async () => {
-      if (failure === "network") throw new TypeError("fetch failed");
-      if (failure === "stalled body") return new Response(new ReadableStream());
-      return new Response("", { status: 503 });
-    });
-    setTestHttpClient(testHttpClient(post));
-    const result = graph(ME, "/me/messages/message/send", {
-      method: "POST",
-      onUncertain: (cause) => new SendUncertain({ cause }),
-      lane: "sync",
-    }).catch((error: unknown) => error);
-    await time.adjust(90_000);
-    expect(await result).toBeInstanceOf(SendUncertain);
-    expect(post).toHaveBeenCalledOnce();
-  },
-);
-
-it("checks mailbox ownership before sending with a delayed access token", async () => {
-  const started = gate(),
-    release = gate();
-  const post = vi.fn(async () => new Response(""));
-  setTestHttpClient(testHttpClient(post));
-  setTestHost({
-    ...testHost(),
-    microsoft: {
-      getAccessToken: () =>
-        Effect.promise(async () => {
-          started.resolve();
-          await release.promise;
-          return "token";
-        }),
-    },
-  } as unknown as Platform);
-  const result = graph(ME, "/me/messages/message/send", {
-    method: "POST",
-    onUncertain: (cause) => new SendUncertain({ cause }),
-  });
-  await started.promise;
-  await time.run(closeMailbox(ME));
-  release.resolve();
-  await expect(result).rejects.toThrow();
-  expect(post).not.toHaveBeenCalled();
 });

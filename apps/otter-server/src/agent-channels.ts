@@ -3,6 +3,7 @@ import * as G from "effect/SchemaGetter";
 import { input, respond, Refused } from "./route-input.ts";
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
+import { runRelay } from "./error-reports.ts";
 
 import { D1Client } from "@effect/sql-d1/D1Client";
 
@@ -168,9 +169,10 @@ export function gatewayRoutes(
           // from before this kind would take it for something the agent sent.
           if (told.kind !== "finished") yield* attempt(() => publish(c.env, channel.userId, told));
           c.executionCtx.waitUntil(
-            Effect.runPromise(
+            runRelay(
               notify(c.env, channel.userId, told).pipe(
                 Effect.provideService(D1Client, sql),
+                Effect.withErrorReporting,
                 Effect.ignore,
               ),
             ),

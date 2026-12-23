@@ -7,8 +7,9 @@
 
 import sqlite3InitModule from "@sqlite.org/sqlite-wasm";
 import type { FileInfo, Interactions, Platform, SqlDatabase, SqlValue } from "@otter/core";
-import { SENTRY_DSN, type LogLevel } from "@otter/shared/error-reports";
+import { reportLog } from "@otter/shared/error-reports";
 
+import { webReportsAvailable } from "./error-reports";
 import { webGoogleAuth, webMicrosoftAuth } from "./mail-oauth";
 import { connectMailSocket } from "./mail-socket";
 import { webSecrets } from "./secrets";
@@ -24,7 +25,6 @@ export type Page = {
   effect(effect: PageEffect, origin?: number): void;
   broadcast(channel: string, params?: unknown): void;
   onResume(listener: () => void): () => void;
-  report(level: LogLevel, scope: string, message: string, data?: unknown): void;
 };
 
 /**
@@ -112,8 +112,6 @@ const files: Platform["files"] = {
   },
 };
 
-const sendsErrorReports = Boolean(SENTRY_DSN.web) && __ERROR_REPORTS__;
-
 export async function webPlatform(page: Page): Promise<Platform> {
   const database = await openDatabase();
   const platform: Platform = {
@@ -121,10 +119,10 @@ export async function webPlatform(page: Page): Promise<Platform> {
     supportDiagnostics: async () => ({ environment: navigator.userAgent }),
     appVersion: __APP_VERSION__,
     releaseTrack: import.meta.env.DEV ? "dev" : "stable",
-    errorReports: sendsErrorReports,
+    errorReports: webReportsAvailable,
     log: (level, scope, message, data) => {
       console[level === "debug" ? "log" : level](`[${scope}] ${message}`, data ?? "");
-      if (sendsErrorReports) page.report(level, scope, message, data);
+      if (webReportsAvailable) reportLog(level, scope, message, data);
     },
 
     database: () => database,

@@ -1,5 +1,6 @@
 import { defect, type Input, type Output } from "@otter/contracts/rpc/transport";
-import { reportLog } from "@otter/shared/error-reports";
+import { captureEvent } from "@sentry/core";
+import { webConsent } from "./error-reports";
 import type { FromWorker, PageEffect, PageRequests, ToWorker } from "./protocol";
 
 export const ALL_TABS = "*";
@@ -176,11 +177,6 @@ export function hostWorker(
     deliver({ type: "effect", tab: effect.kind === "notify" ? tab : ALL_TABS, effect });
   }
 
-  function report(entry: Extract<FromWorker, { type: "report" }>) {
-    const { level, scope, message, tags, error } = entry;
-    reportLog(level, scope, message, tags ? { error, tags } : error);
-  }
-
   function fromWorker({ data: message }: MessageEvent<FromWorker>) {
     switch (message.type) {
       case "ready":
@@ -217,7 +213,7 @@ export function hostWorker(
         applyInPage(message);
         break;
       case "report":
-        report(message);
+        if (webConsent.allowed(message.event)) captureEvent(message.event);
         break;
     }
   }

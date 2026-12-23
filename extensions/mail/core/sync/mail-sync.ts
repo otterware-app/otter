@@ -10,7 +10,6 @@ import * as Result from "effect/Result";
 
 import { supervised } from "@otter/runtime/background";
 import { backendState } from "@otter/runtime/scope";
-import { measureEffect } from "@otter/shared/error-reports";
 import * as Clock from "effect/Clock";
 import { evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
@@ -329,11 +328,11 @@ function measured(
   full: boolean,
   work: Effect.Effect<void, Error>,
 ) {
-  return measureEffect(
-    `${provider.kind} ${lane}`,
-    "mail.sync",
-    work.pipe(Effect.provideService(CurrentLane, lane)),
-    { provider: provider.kind, full },
+  return work.pipe(
+    Effect.provideService(CurrentLane, lane),
+    Effect.withSpan(`${provider.kind} ${lane}`, {
+      attributes: { "sentry.op": "mail.sync", provider: provider.kind, full },
+    }),
   );
 }
 

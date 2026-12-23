@@ -2,7 +2,9 @@ import { D1Client } from "@effect/sql-d1/D1Client";
 import { runDb } from "./database.ts";
 import { HTTPException } from "hono/http-exception";
 import { attempt, evaluate } from "@otter/shared/effects";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as ErrorReporter from "effect/ErrorReporter";
 import { mailboxRoutes } from "./mailbox-routes.ts";
 import { providerRoutes } from "./provider-routes.ts";
 import { accountRoutes } from "./account-routes.ts";
@@ -27,7 +29,7 @@ import identity from "./identity.ts";
 import * as store from "./store.ts";
 import * as push from "./push.ts";
 import * as notificationConnections from "./notification-connections.ts";
-import { errorReports } from "./error-reports.ts";
+import { errorReports, runRelay } from "./error-reports.ts";
 import { NotificationMailbox as NotificationMailboxObject } from "./notification-mailbox.ts";
 import * as apns from "./apns.ts";
 import { forHost } from "./hosts.ts";
@@ -87,10 +89,10 @@ app.use((c, next) =>
   ),
 );
 
-app.onError((err, c) => {
+app.onError(async (err, c) => {
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
-  console.error("Unhandled error", err);
-  Sentry.captureException(err);
+  console.error("Unhandled error", err.name);
+  await runRelay(ErrorReporter.report(Cause.fail(err)));
   return c.json({ error: "Something went wrong." }, 500);
 });
 
@@ -276,7 +278,7 @@ app.route(
 
 app.route("/", pushRoutes);
 
-export class IdentityLifecycle extends WorkerEntrypoint<Env> implements IdentityLifecycleRpc {
+class IdentityLifecycleService extends WorkerEntrypoint<Env> implements IdentityLifecycleRpc {
   disconnect(userId: string, sessionId?: string) {
     return runDb(this.env, this.revoke(userId, sessionId));
   }
@@ -301,4 +303,5 @@ export class IdentityLifecycle extends WorkerEntrypoint<Env> implements Identity
   }
 }
 
+export const IdentityLifecycle = Sentry.withSentry(errorReports, IdentityLifecycleService);
 export default Sentry.withSentry(errorReports, app);

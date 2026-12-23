@@ -23,6 +23,7 @@ catalog:
   "@types/react-dom": 19.3.0
   "@effect/sql-d1": 4.2.1
   "@effect/sql-sqlite-do": 4.2.1
+  "@effect/vitest": 4.2.1
   effect: 4.2.1
   expo: ~58.1.4
   expo-glass-effect: ~58.0.6
@@ -47,17 +48,23 @@ catalog:
 patchedDependencies:
   "@better-auth/oauth-provider@1.7.31": patches/@better-auth__oauth-provider@1.7.31.patch
   "@expo/dom-webview@58.0.2": patches/@expo__dom-webview@58.0.2.patch
+  "@sentry/effect@11.29.0": patches/@sentry__effect@11.29.0.patch
   "@shopify/flash-list@2.3.3": patches/@shopify__flash-list@2.3.3.patch
   expo-dev-launcher@58.1.1: patches/expo-dev-launcher@58.1.1.patch
   expo-symbols@58.0.5: patches/expo-symbols@58.0.5.patch
   postal-mime@4.2.2: patches/postal-mime@4.2.2.patch
 
 overrides:
+  "@sentry/electron>@sentry/browser": 11.29.0
+  "@sentry/electron>@sentry/core": 11.29.0
+  "@sentry/electron>@sentry/node": 11.29.0
+  "@sentry/electron>@sentry/server-utils": 11.29.0
   # One copy of the native module: an optional peer of Expo's, which pnpm would otherwise resolve
   # to its newest version where an app's pinned one isn't in reach.
   react-native-worklets: "catalog:"
   # Remove when Vite+ bundles Vitest 4.1.12+.
   "@vitest/mocker@4.1.11": 4.1.12
+  "@effect/vitest>vitest": 4.1.11
   # Remove when Univer, Chord and electron-updater loosen their exact or tilde pins.
   "@univerjs/core>nanoid": 5.1.16
   "@earendil-works/chord>ws": 8.23.4

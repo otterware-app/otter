@@ -37,6 +37,7 @@ if (appInfo().errorReports) {
         version: appInfo().version,
         environment: "",
       }),
+      orgId: "4512364656459776",
       integrations: (defaults) =>
         defaults.filter(({ name }) => name !== "Console" && name !== "LocalVariables"),
     });
@@ -46,7 +47,7 @@ if (appInfo().errorReports) {
 }
 
 async function start(): Promise<Core> {
-  const { platform, extensions } = await services();
+  const [{ platform, extensions }] = await Promise.all([services(), sentryReady.catch(() => null)]);
   const core = await startCore(hostLayer(platform), extensions, { operations: backendOperations });
   const offSettings = core.runSync(
     Effect.sync(() =>

@@ -21,6 +21,7 @@
     "./chat-search": "./src/chat-search.ts",
     "./sign-in-page": "./src/sign-in-page.ts",
     "./verification-code": "./src/verification-code.ts",
+    "./effect-reports": "./src/effect-reports.ts",
     "./error-reports": "./src/error-reports.ts",
     "./third-party-licenses": "./src/third-party-licenses.ts",
     "./google-jwt": "./src/google-jwt.ts",
@@ -33,11 +34,13 @@
   },
   "dependencies": {
     "@otter/contracts": "workspace:*",
-    "@sentry/core": "11.28.0",
+    "@sentry/core": "11.29.0",
+    "@sentry/effect": "11.29.0",
     "effect": "catalog:",
     "jose": "^6.3.1"
   },
   "devDependencies": {
+    "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:"

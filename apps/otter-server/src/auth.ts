@@ -1,5 +1,6 @@
 import { attempt } from "@otter/shared/effects";
 import * as Effect from "effect/Effect";
+import { runRelay } from "./error-reports.ts";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -30,9 +31,7 @@ const hub = (env: Env, userId: string) => env.USER_HUB.get(env.USER_HUB.idFromNa
 export function createAuth(env: Env, client: typeof D1Client.Service) {
   const db = drizzle(env.DB, { schema, casing: "snake_case" });
   const run = <A, E>(work: Effect.Effect<A, E, D1Client>) =>
-    Effect.runPromise(
-      work.pipe(Effect.provideService(D1Client, client), Effect.mapError(databaseCause)),
-    );
+    runRelay(work.pipe(Effect.provideService(D1Client, client), Effect.mapError(databaseCause)));
   return betterAuth({
     appName: "Otter",
     baseURL: env.BETTER_AUTH_URL,
@@ -45,9 +44,7 @@ export function createAuth(env: Env, client: typeof D1Client.Service) {
         clientId: googleClientIds(env),
         clientSecret: env.GOOGLE_GMAIL_CLIENT_SECRET,
         verifyIdToken: (token) =>
-          Effect.runPromise(
-            Effect.isSuccess(verifyGoogleJwt(token, googleClientIds(env), googleKeys(env))),
-          ),
+          runRelay(Effect.isSuccess(verifyGoogleJwt(token, googleClientIds(env), googleKeys(env)))),
       },
     },
     session: {
@@ -116,12 +113,7 @@ export function createAuth(env: Env, client: typeof D1Client.Service) {
       },
       user: {
         delete: {
-          after: (user) =>
-            Effect.runPromise(
-              Effect.gen(function* () {
-                yield* attempt(() => hub(env, user.id).disconnect());
-              }),
-            ),
+          after: (user) => runRelay(attempt(() => hub(env, user.id).disconnect())),
         },
       },
     },
