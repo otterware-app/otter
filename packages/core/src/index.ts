@@ -1,3 +1,4 @@
+export { requestFailure } from "@otter/runtime/connections/provider-failure";
 export { startCore, type Core, type CoreOptions } from "./core.ts";
 export { backendCache } from "@otter/runtime/cache";
 export { localState } from "@otter/runtime/local-state";

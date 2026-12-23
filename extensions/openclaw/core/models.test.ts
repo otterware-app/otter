@@ -1,4 +1,4 @@
-import { evaluate } from "@otter/core/extension-kit";
+import { providerFailure, evaluate } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -15,7 +15,7 @@ function fakeGateway(answer: (method: string, params: Record<string, unknown>) =
     evaluate(() => {
       calls.push({ method, params: params as { raw?: string } });
       return answer(method, params as Record<string, unknown>);
-    });
+    }).pipe(Effect.mapError(providerFailure));
   const patches = () =>
     calls.filter((c) => c.method === "config.patch").map((c) => JSON.parse(c.params.raw!));
   return { request, calls, patches };

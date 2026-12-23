@@ -1,3 +1,5 @@
+import { isMailProtocolError } from "@otter/runtime/connections/protocol-errors";
+import * as Predicate from "effect/Predicate";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
@@ -27,6 +29,9 @@ const END_OF_DATA_LENGTH = "\r\n.\r\n".length;
 
 export class SmtpError extends MailProtocolError {
   readonly _tag = "SmtpError";
+  static is(error: unknown): error is SmtpError {
+    return isMailProtocolError(error) && Predicate.isTagged(error, "SmtpError");
+  }
   readonly code?: number;
   /** RFC 3463's status, when the server gives one: "5.7.8". */
   readonly enhancedCode?: string;
@@ -452,7 +457,7 @@ function stuff(message: Uint8Array, out: Uint8Array | null): number {
 }
 
 function asSmtpError(err: unknown): SmtpError {
-  if (err instanceof SmtpError) return err;
-  if (err instanceof MailProtocolError) return new SmtpError(err.message, err.kind, { cause: err });
+  if (SmtpError.is(err)) return err;
+  if (isMailProtocolError(err)) return new SmtpError(err.message, err.kind, { cause: err });
   return new SmtpError(errorText(err), "network", { cause: err });
 }

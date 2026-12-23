@@ -394,10 +394,19 @@ app, replay that pointer in the renderer's DevTools console using the recorded s
 Check that the chat contains the delivery once and has the same key.
 
 ```js
-await window.desktopBridge.invoke("agent:delivered", {
-  kind: "message",
-  sessionKey: "agent:main:otter-mail:<id>",
-});
+window.desktopBridge.rpc(
+  {
+    _tag: "Request",
+    id: Date.now(),
+    tag: "agent:delivered",
+    headers: [],
+    payload: {
+      kind: "message",
+      sessionKey: "agent:main:otter-mail:<id>",
+    },
+  },
+  console.log,
+);
 ```
 
 To finish a run in an existing Otter chat, use `node openclaw.mjs agent --session-key

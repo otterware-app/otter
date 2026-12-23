@@ -1,3 +1,5 @@
+import type { Operations } from "./rpc/schema.ts";
+import type { Support, ErrorReports } from "./rpc/support.ts";
 export type SupportError = {
   at: string;
   scope: string;
@@ -49,14 +51,9 @@ export type ErrorReportsConfig = {
   user: ReportUser;
 };
 
-export interface SupportOperations {
-  diagnostics(): SupportDiagnostics;
-  saveReport(params: { contents: string; filename?: "Otter diagnostics.json" }): boolean;
-}
+export type SupportOperations = Operations<typeof Support>;
 
-export interface ErrorReportOperations {
-  config(): ErrorReportsConfig;
-}
+export type ErrorReportOperations = Operations<typeof ErrorReports>;
 
 export const SUPPORT_TYPES = { bug: "Bug report", feature: "Feature request" } as const;
 export const SUPPORT_PLATFORMS = {

@@ -1,8 +1,10 @@
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import { useEffect } from "react";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { OtterAccountState, ResourceKind, SharedMailAccess } from "@otter/contracts";
 import type { MailAccount } from "@otter/contracts/mail-model";
-import { ipc, listen } from "./bridge.ts";
+import { eventStream, ipc, listen } from "./bridge.ts";
 import { useOtterAccount } from "./otter-account.ts";
 import { shareQuerySubscription } from "./query-subscription.ts";
 
@@ -30,15 +32,24 @@ export function useConnectionAccounts() {
 const CONNECTIONS = ["connections"] as const;
 
 const follow = shareQuerySubscription((client) => {
-  const refresh = () => void client.invalidateQueries({ queryKey: CONNECTIONS });
-  const stop = [
-    listen("connections:changed", refresh),
-    listen("gmail:accounts-changed", refresh),
-    listen("agent:providersChanged", refresh),
-    listen("catalog:changed", refresh),
-    listen("preferences:uiChanged", refresh),
-  ];
-  return () => stop.forEach((unsubscribe) => unsubscribe());
+  const changes = [
+    "connections:changed",
+    "gmail:accounts-changed",
+    "agent:providersChanged",
+    "catalog:changed",
+    "preferences:uiChanged",
+  ] as const;
+  const fiber = Effect.runFork(
+    Stream.mergeAll(
+      changes.map((channel) => eventStream(channel)),
+      { concurrency: "unbounded" },
+    ).pipe(
+      Stream.runForEach(() =>
+        Effect.sync(() => void client.invalidateQueries({ queryKey: CONNECTIONS })),
+      ),
+    ),
+  );
+  return () => fiber.interruptUnsafe();
 });
 
 export function useConnections() {

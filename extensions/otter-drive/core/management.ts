@@ -67,7 +67,8 @@ export const storage = Effect.fnUntraced(function* (id: string) {
 export const changeStorage = Effect.fnUntraced(function* (id: string, change: StorageChange) {
   const auth = yield* signedIn;
   const base = `${API}/folders/${ref(id)}/storage`;
-  const send = (path: string, init: RequestInit) => request(path, { init, auth });
+  const send = (path: string, init: RequestInit) =>
+    Effect.as(request(path, { init, auth }), undefined);
   switch (change.action) {
     case "connect":
       return (yield* ask(readBackend, base, { init: post(change.input), auth })).data;

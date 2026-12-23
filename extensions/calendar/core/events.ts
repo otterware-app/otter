@@ -5,7 +5,8 @@ import type {
   RsvpResponse,
 } from "@otter/contracts/calendar";
 import * as Effect from "effect/Effect";
-import { evaluate } from "@otter/runtime/effects";
+import { OperationFailed } from "@otter/contracts/failures";
+import { calendarValue, type CalendarFailure } from "./providers/provider.ts";
 import { answerSeries } from "./calendar-store.ts";
 import { changeEvent, createEvent, patched } from "./edits.ts";
 import { calendarSession } from "./session.ts";
@@ -25,7 +26,9 @@ function eventInput(value: EventInput): EventInput {
       !Array.isArray(minutes) ||
       !minutes.every((m) => Number.isInteger(m) && m >= 0 && m <= MAX_REMINDER_MINUTES)
     )
-      throw new Error("reminders must be minutes before the start, up to four weeks.");
+      throw new OperationFailed({
+        message: "reminders must be minutes before the start, up to four weeks.",
+      });
     input.reminders = [...new Set(minutes)].sort((a, b) => a - b);
   }
   return Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
@@ -33,13 +36,13 @@ function eventInput(value: EventInput): EventInput {
 
 function readCalendar<A>(
   accountId: string,
-  read: (provider: ReturnType<typeof calendarOf>) => Effect.Effect<A, Error>,
+  read: (provider: ReturnType<typeof calendarOf>) => Effect.Effect<A, CalendarFailure>,
 ) {
   return Effect.gen(function* () {
-    const provider = yield* evaluate(() => calendarOf(accountId));
+    const provider = yield* calendarValue(() => calendarOf(accountId));
     const owner = calendarSession(accountId);
     const result = yield* read(provider);
-    yield* evaluate(owner.assertActive);
+    yield* calendarValue(owner.assertActive);
     return result;
   });
 }
@@ -58,7 +61,7 @@ export const events = {
     notify,
   }: Parameters<CalendarOperations["createEvent"]>[0]) =>
     Effect.gen(function* () {
-      const prepared = yield* evaluate(() => eventInput(input));
+      const prepared = yield* calendarValue(() => eventInput(input));
       return yield* createEvent(accountId, calendarId, () =>
         calendarOf(accountId).createEvent(accountId, prepared, notify === true, calendarId),
       );
@@ -67,7 +70,7 @@ export const events = {
   update: (params: Target & { patch: EventInput; notify?: boolean }) =>
     Effect.gen(function* () {
       const { accountId, eventId, calendarId, notify } = params;
-      const patch = yield* evaluate(() => eventInput(params.patch));
+      const patch = yield* calendarValue(() => eventInput(params.patch));
       return yield* changeEvent(
         params,
         (before) => patched(before, patch),
@@ -90,7 +93,9 @@ export const events = {
     Effect.gen(function* () {
       const { accountId, eventId, calendarId, response } = params;
       if (!["accepted", "declined", "tentative"].includes(response))
-        return yield* Effect.fail(new Error("A valid response is required."));
+        return yield* Effect.fail(
+          new OperationFailed({ message: "A valid response is required." }),
+        );
       const allEvents = params.allEvents === true;
       const comment =
         typeof params.comment === "string" ? params.comment.trim() || undefined : undefined;

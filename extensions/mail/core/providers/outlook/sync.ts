@@ -1,3 +1,4 @@
+import { isSyncCancelled } from "@otter/runtime/connections/requests";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as G from "effect/SchemaGetter";
 import * as Option from "effect/Option";
@@ -13,7 +14,7 @@ import { yieldThread } from "@otter/runtime/pool";
 import * as store from "../../storage/mail-store.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import { hasPendingLabelWrites } from "../../storage/pending-label-writes.ts";
-import { SyncCancelled, type SyncContext } from "../provider.ts";
+import type { SyncContext } from "../provider.ts";
 import {
   FOLDER_PREFIX,
   isSyncedFolder,
@@ -341,8 +342,8 @@ const followDelta = Effect.fnUntraced(function* (
       askGraph(deltaPage, accountId, next, {
         prefer: [`odata.maxpagesize=${PAGE_SIZE}`],
       }).pipe(
-        Effect.catchTag("GraphError", (error) =>
-          error.status === 410 || /syncState|resync/i.test(error.code)
+        Effect.catchTag("ProviderRefused", (error) =>
+          error.status === 410 || /syncState|resync/i.test(error.code ?? "")
             ? Effect.succeed(null)
             : Effect.fail(error),
         ),
@@ -625,7 +626,7 @@ const repairRegularIds = Effect.fnUntraced(function* (
   );
   if (Result.isFailure(repair)) {
     const err = repair.failure;
-    if (err instanceof SyncCancelled) return yield* Effect.fail(err);
+    if (isSyncCancelled(err)) return yield* Effect.fail(err);
     logger.warn("outlook-sync", `couldn't repair regular ids of ${accountId}; trying next sync`, {
       error: (err as Error).message,
     });

@@ -42,8 +42,7 @@ async function boot() {
   vi.resetModules();
   vi.stubGlobal("fetch", async () => new Response("{}", { status: 401 }));
   const fake = await import("@otter/core/fake");
-  const { startCore } = await import("@otter/core");
-  const { mailStore } = await import("@otter/core/testing");
+  const { startCore, mailStore } = await import("@otter/core/testing");
   const sqlite = "node:sqlite";
   const { DatabaseSync } = (await import(/* @vite-ignore */ sqlite)) as {
     DatabaseSync: new (path: string) => SqlDatabase;
@@ -76,8 +75,7 @@ async function boot() {
   const { webExtensions } = await import("./extensions");
   const backend = await startCore(platform, webExtensions);
   shutdown = backend.shutdown;
-  const invoke = <T>(channel: string, params?: unknown) =>
-    backend.invoke(channel, params) as Promise<T>;
+  const { invoke } = backend;
   const gmail = (path: string, init: RequestInit = {}) =>
     fetch(`${GMAIL}${path}`, { ...init, headers: { Authorization: `Bearer demo:${EMAIL}` } });
   return { mailStore, invoke, gmail };
@@ -104,7 +102,11 @@ describe("core's Gmail provider on the made-up mailbox", { timeout: 60_000 }, ()
         messageId: (await inbox())[0],
         addLabelIds: ["NO_SUCH_LABEL"],
       }),
-    ).rejects.toThrow(/400/);
+    ).rejects.toMatchObject({
+      _tag: "ProviderRefused",
+      status: 400,
+      message: expect.stringMatching(/400/),
+    });
   });
 
   it("marks every unread message in a label read, on Gmail too", async () => {

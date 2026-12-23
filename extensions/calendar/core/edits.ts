@@ -2,19 +2,24 @@ import type { CalendarEvent, EventInput } from "@otter/contracts/calendar";
 import * as Effect from "effect/Effect";
 import { undisturbed } from "@otter/runtime/sql-client";
 import { providerKindOf } from "@otter/runtime/connections/account-store";
-import { evaluate } from "@otter/runtime/effects";
+import { OperationFailed } from "@otter/contracts/failures";
+import {
+  calendarValue,
+  type CalendarFailure,
+  type CalendarStorageFailure,
+} from "./providers/provider.ts";
 import * as store from "./calendar-store.ts";
 import { calendarOf } from "./windows.ts";
 import { syncAccountSoon } from "./calendar-sync.ts";
 import { calendarSession, calendarState, changed, type CalendarSession } from "./session.ts";
 
-const editing = Effect.fnUntraced(function* <A>(
+const editing = Effect.fnUntraced(function* <A, E>(
   session: CalendarSession,
   calendarId: string,
-  work: Effect.Effect<A, Error>,
+  work: Effect.Effect<A, E>,
 ) {
-  yield* evaluate(session.assertActive);
-  yield* evaluate(() => calendarOf(session.accountId));
+  yield* calendarValue(session.assertActive);
+  yield* calendarValue(() => calendarOf(session.accountId));
   const state = calendarState(session, calendarId);
   state.editing++;
   state.revision++;
@@ -32,11 +37,11 @@ const editing = Effect.fnUntraced(function* <A>(
 export const changeEvent = Effect.fnUntraced(function* <A extends CalendarEvent | void>(
   target: { accountId: string; eventId: string; calendarId?: string },
   preview: (before: CalendarEvent) => CalendarEvent | null,
-  write: () => Effect.Effect<A, Error>,
-  committed?: (before: CalendarEvent | null) => Effect.Effect<void, Error>,
+  write: () => Effect.Effect<A, CalendarFailure>,
+  committed?: (before: CalendarEvent | null) => Effect.Effect<void, CalendarStorageFailure>,
 ) {
   const { accountId, eventId } = target;
-  if (!eventId) return yield* Effect.fail(new Error("eventId is required."));
+  if (!eventId) return yield* Effect.fail(new OperationFailed({ message: "eventId is required." }));
   const session = calendarSession(accountId);
   const calendarId =
     target.calendarId ??
@@ -44,12 +49,12 @@ export const changeEvent = Effect.fnUntraced(function* <A extends CalendarEvent 
       ? "primary"
       : yield* store.calendarHolding(accountId, eventId));
 
-  const whileCurrent = (work: Effect.Effect<void, Error>) =>
+  const whileCurrent = (work: Effect.Effect<void, CalendarStorageFailure>) =>
     undisturbed(Effect.suspend(() => (session.current() ? work : Effect.void)));
   const save = Effect.gen(function* () {
-    yield* evaluate(session.assertActive);
+    yield* calendarValue(session.assertActive);
     if (!calendarId) {
-      return yield* evaluate(write).pipe(
+      return yield* calendarValue(write).pipe(
         Effect.flatten,
         Effect.ensuring(Effect.sync(() => syncAccountSoon(session))),
       );
@@ -60,10 +65,10 @@ export const changeEvent = Effect.fnUntraced(function* <A extends CalendarEvent 
       Effect.gen(function* () {
         const before = yield* undisturbed(
           Effect.gen(function* () {
-            yield* evaluate(session.assertActive);
+            yield* calendarValue(session.assertActive);
             const before = yield* store.getEvent(accountId, calendarId, eventId);
             if (!before) return null;
-            const next = yield* evaluate(() => preview(before));
+            const next = yield* calendarValue(() => preview(before));
             yield* next
               ? store.putEvent(accountId, calendarId, next)
               : store.deleteEvent(accountId, calendarId, eventId);
@@ -71,7 +76,7 @@ export const changeEvent = Effect.fnUntraced(function* <A extends CalendarEvent 
           }),
         );
         if (before) changed(session);
-        const done = yield* evaluate(write).pipe(
+        const done = yield* calendarValue(write).pipe(
           Effect.flatten,
           Effect.tapError(() =>
             whileCurrent(before ? store.putEvent(accountId, calendarId, before) : Effect.void),
@@ -96,7 +101,7 @@ export const changeEvent = Effect.fnUntraced(function* <A extends CalendarEvent 
 export function createEvent(
   accountId: string,
   calendarId: string,
-  write: () => Effect.Effect<CalendarEvent, Error>,
+  write: () => Effect.Effect<CalendarEvent, CalendarFailure>,
 ) {
   const session = calendarSession(accountId);
   return Effect.gen(function* () {
@@ -104,7 +109,7 @@ export function createEvent(
       session,
       calendarId,
       Effect.gen(function* () {
-        const event = yield* evaluate(write).pipe(Effect.flatten);
+        const event = yield* calendarValue(write).pipe(Effect.flatten);
         yield* undisturbed(
           Effect.suspend(() =>
             session.current() && event.seriesId !== event.id

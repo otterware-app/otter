@@ -1,7 +1,12 @@
+import { ProviderSignedOut, SendUncertain, withCause } from "@otter/contracts/failures";
+import { requestFailure } from "@otter/runtime/connections/provider-failure";
+import { isMailProtocolError, protocolFailure } from "@otter/runtime/connections/protocol-errors";
+import * as S from "effect/Schema";
+import * as Predicate from "effect/Predicate";
 import * as Data from "effect/Data";
-import type * as Effect from "effect/Effect";
-import type { ErrorKind, Opened } from "@otter/runtime/connections/requests";
-export { SyncCancelled, type ErrorKind, type Opened } from "@otter/runtime/connections/requests";
+import * as Effect from "effect/Effect";
+import { isSyncCancelled, type Opened } from "@otter/runtime/connections/requests";
+export { SyncCancelled, type Opened } from "@otter/runtime/connections/requests";
 
 import type { MailCapabilities, MailProviderKind } from "@otter/contracts";
 
@@ -70,16 +75,32 @@ export class SignatureNotAllowed extends Data.TaggedError("SignatureNotAllowed")
     "Otter needs permission to change this account's Gmail settings. Sign in to it again to allow it.";
 }
 
-export class SendUncertain extends Data.TaggedError("SendUncertain")<{
-  cause?: unknown;
-  draftId?: string;
-}> {
-  override readonly message = "May have been sent. Check Sent before sending again.";
+export { SendUncertain };
 
-  constructor(options: { cause?: unknown; draftId?: string } = {}) {
-    super(options);
+export function mailFailure(error: Error) {
+  if (isSyncCancelled(error) || Predicate.isTagged(error, "UserError")) return error;
+  if (Predicate.isTagged(error, "NeedsPassword"))
+    return new ProviderSignedOut({ message: error.message });
+  if (isMailProtocolError(error)) {
+    return withCause(protocolFailure(error), error);
   }
+  return requestFailure(error);
 }
+
+export const deliveryFailure = (error: Error) =>
+  S.is(SendUncertain)(error) ? error : mailFailure(error);
+export const draftFailure = (error: Error) =>
+  Predicate.isTagged(error, "DraftChanged") ? error : mailFailure(error);
+
+export function mailRequest<Args extends unknown[], A>(
+  run: (...args: Args) => Effect.Effect<A, Error>,
+) {
+  return (...args: Args) => run(...args).pipe(Effect.mapError(mailFailure));
+}
+
+type MailFailure = ReturnType<typeof mailFailure>;
+type DeliveryFailure = ReturnType<typeof deliveryFailure>;
+type DraftFailure = ReturnType<typeof draftFailure>;
 
 export type ScheduleOutcome = "cancelled" | "sent";
 
@@ -90,7 +111,7 @@ export type SavedDraft = {
   revision?: string;
 };
 
-type Sent = Effect.Effect<{ messageId?: string }, Error | SendUncertain>;
+type Sent = Effect.Effect<{ messageId?: string }, DeliveryFailure>;
 
 export interface MailProvider {
   readonly kind: MailProviderKind;
@@ -98,79 +119,83 @@ export interface MailProvider {
 
   isSignedIn(accountId: string): boolean;
   readonly signedOutMessage: string;
-  removeAccount?(accountId: string): Effect.Effect<void, Error>;
+  removeAccount?(accountId: string): Effect.Effect<void, MailFailure>;
 
-  sync(accountId: string, ctx: SyncContext): Effect.Effect<void, Error>;
-  needsBackfill?(accountId: string): Effect.Effect<boolean, Error>;
-  backfill?(accountId: string, ctx: SyncContext): Effect.Effect<void, Error>;
+  sync(accountId: string, ctx: SyncContext): Effect.Effect<void, MailFailure>;
+  needsBackfill?(accountId: string): Effect.Effect<boolean, MailFailure>;
+  backfill?(accountId: string, ctx: SyncContext): Effect.Effect<void, MailFailure>;
   isCoolingDown?(accountId: string): boolean;
-  errorKind(err: unknown): ErrorKind | null;
-  describeError(err: unknown): string;
 
-  watchViaRelay?(accountId: string, topic: string): Effect.Effect<boolean, Error>;
+  watchViaRelay?(accountId: string, topic: string): Effect.Effect<boolean, MailFailure>;
   watch?(accountId: string, onChange: () => void): () => Effect.Effect<void>;
 
-  listLabels(accountId: string): Effect.Effect<MailLabel[], Error>;
+  listLabels(accountId: string): Effect.Effect<MailLabel[], MailFailure>;
   currentMessageId?(accountId: string, messageId: string): string;
-  getSummaries(accountId: string, messageIds: string[]): Effect.Effect<MessageSummary[], Error>;
+  getSummaries(
+    accountId: string,
+    messageIds: string[],
+  ): Effect.Effect<MessageSummary[], MailFailure>;
   getMessage(
     accountId: string,
     messageId: string,
     opened?: Opened,
-  ): Effect.Effect<MessageDetail, Error>;
-  getThread?(accountId: string, threadId: string): Effect.Effect<MessageDetail[], Error>;
+  ): Effect.Effect<MessageDetail, MailFailure>;
+  getThread?(accountId: string, threadId: string): Effect.Effect<MessageDetail[], MailFailure>;
   webLink?(
     accountId: string,
     threadId: string,
     messageId: string,
-  ): Effect.Effect<string | null, Error>;
+  ): Effect.Effect<string | null, MailFailure>;
   fetchAttachment(
     accountId: string,
     messageId: string,
     attachmentId: string,
-  ): Effect.Effect<Uint8Array, Error>;
-  getReplyHeaders(accountId: string, messageId: string): Effect.Effect<ReplyHeaders, Error>;
+  ): Effect.Effect<Uint8Array, MailFailure>;
+  getReplyHeaders(accountId: string, messageId: string): Effect.Effect<ReplyHeaders, MailFailure>;
   getUnsubscribeHeaders(
     accountId: string,
     messageId: string,
-  ): Effect.Effect<UnsubscribeHeaders, Error>;
+  ): Effect.Effect<UnsubscribeHeaders, MailFailure>;
   listIds?(
     accountId: string,
     params: { labelIds?: string[]; pageToken?: string; maxResults?: number; spamTrash?: boolean },
-  ): Effect.Effect<{ ids: string[]; nextPageToken?: string }, Error>;
+  ): Effect.Effect<{ ids: string[]; nextPageToken?: string }, MailFailure>;
   search?(
     accountId: string,
     q: string,
     pageToken: string | undefined,
     maxResults: number,
-  ): Effect.Effect<FoundMail, Error>;
+  ): Effect.Effect<FoundMail, MailFailure>;
 
   modifyMessage(
     accountId: string,
     messageId: string,
     change: LabelChange,
-  ): Effect.Effect<void, Error>;
+  ): Effect.Effect<void, MailFailure>;
   modifyThread(
     accountId: string,
     threadId: string,
     change: LabelChange,
     from?: string,
-  ): Effect.Effect<void, Error>;
-  trashMessage(accountId: string, messageId: string): Effect.Effect<void, Error>;
-  trashThread(accountId: string, threadId: string, from?: string): Effect.Effect<void, Error>;
-  untrashMessage(accountId: string, messageId: string): Effect.Effect<MessageSummary[], Error>;
-  untrashThread(accountId: string, threadId: string): Effect.Effect<MessageSummary[], Error>;
-  markRead(accountId: string, messageIds: string[]): Effect.Effect<void, Error>;
-  deleteForever(accountId: string, messageIds: string[]): Effect.Effect<void, Error>;
+  ): Effect.Effect<void, MailFailure>;
+  trashMessage(accountId: string, messageId: string): Effect.Effect<void, MailFailure>;
+  trashThread(accountId: string, threadId: string, from?: string): Effect.Effect<void, MailFailure>;
+  untrashMessage(
+    accountId: string,
+    messageId: string,
+  ): Effect.Effect<MessageSummary[], MailFailure>;
+  untrashThread(accountId: string, threadId: string): Effect.Effect<MessageSummary[], MailFailure>;
+  markRead(accountId: string, messageIds: string[]): Effect.Effect<void, MailFailure>;
+  deleteForever(accountId: string, messageIds: string[]): Effect.Effect<void, MailFailure>;
   emptyFolder(
     accountId: string,
     labelId: "SPAM" | "TRASH",
     cachedIds: string[],
-  ): Effect.Effect<string[], Error>;
+  ): Effect.Effect<string[], MailFailure>;
 
-  createLabel(accountId: string, name: string): Effect.Effect<MailLabel, Error>;
-  updateLabel(accountId: string, edit: LabelEdit): Effect.Effect<void, Error>;
-  deleteLabel(accountId: string, labelId: string): Effect.Effect<void, Error>;
+  createLabel(accountId: string, name: string): Effect.Effect<MailLabel, MailFailure>;
+  updateLabel(accountId: string, edit: LabelEdit): Effect.Effect<void, MailFailure>;
+  deleteLabel(accountId: string, labelId: string): Effect.Effect<void, MailFailure>;
 
   // The submission itself is never interrupted: a server may already have accepted it.
   send(accountId: string, mail: OutgoingMail, context?: SubmissionContext): Sent;
@@ -186,35 +211,31 @@ export interface MailProvider {
     sendAt: number,
     draftId?: string,
     context?: SubmissionContext,
-  ): Effect.Effect<{ messageId: string }, Error | SendUncertain>;
+  ): Effect.Effect<{ messageId: string }, DeliveryFailure>;
   cancelScheduledSend?(
     accountId: string,
     messageId: string,
-  ): Effect.Effect<ScheduleOutcome, Error | SendUncertain>;
-  sendRaw(
-    accountId: string,
-    raw: string,
-    threadId?: string,
-  ): Effect.Effect<void, Error | SendUncertain>;
+  ): Effect.Effect<ScheduleOutcome, DeliveryFailure>;
+  sendRaw(accountId: string, raw: string, threadId?: string): Effect.Effect<void, DeliveryFailure>;
 
-  saveDraft(accountId: string, draft: DraftSave): Effect.Effect<SavedDraft, Error | DraftChanged>;
+  saveDraft(accountId: string, draft: DraftSave): Effect.Effect<SavedDraft, DraftFailure>;
   deleteDraft(
     accountId: string,
     draftId: string,
     expectRevision?: string,
-  ): Effect.Effect<{ messageId?: string }, Error | DraftChanged>;
-  getDraftVersion(accountId: string, draftId: string): Effect.Effect<string | null, Error>;
-  getDraftRevision?(accountId: string, draftId: string): Effect.Effect<string | null, Error>;
-  findDraftId(accountId: string, messageId: string): Effect.Effect<string | null, Error>;
+  ): Effect.Effect<{ messageId?: string }, DraftFailure>;
+  getDraftVersion(accountId: string, draftId: string): Effect.Effect<string | null, MailFailure>;
+  getDraftRevision?(accountId: string, draftId: string): Effect.Effect<string | null, MailFailure>;
+  findDraftId(accountId: string, messageId: string): Effect.Effect<string | null, MailFailure>;
 
   signatures?: {
-    get(accountId: string, email: string): Effect.Effect<string, Error>;
+    get(accountId: string, email: string): Effect.Effect<string, MailFailure>;
     set(
       accountId: string,
       email: string,
       html: string,
-    ): Effect.Effect<string, Error | SignatureNotAllowed>;
+    ): Effect.Effect<string, MailFailure | SignatureNotAllowed>;
   };
 
-  sendAs?(accountId: string, email: string): Effect.Effect<string[], Error>;
+  sendAs?(accountId: string, email: string): Effect.Effect<string[], MailFailure>;
 }

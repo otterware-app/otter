@@ -1,7 +1,3 @@
-import * as Effect from "effect/Effect";
-import * as Semaphore from "effect/Semaphore";
-
-import * as Scope from "effect/Scope";
 /**
  * An IMAP client (RFC 9051, RFC 3501 and the extensions mail apps lean on:
  * CONDSTORE/QRESYNC, SPECIAL-USE, MOVE, UIDPLUS, IDLE, LITERAL+, ENABLE,
@@ -10,13 +6,19 @@ import * as Scope from "effect/Scope";
  * STARTTLS upgrade, and an IDLE connection holds the queue until it stops.
  */
 
+import { isMailProtocolError } from "@otter/runtime/connections/protocol-errors";
+import * as Predicate from "effect/Predicate";
+import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
+
+import * as Scope from "effect/Scope";
+
 import { utf8Encode } from "@otter/shared/bytes";
 import type { ByteStream } from "@otter/runtime/platform";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import {
   DEFAULT_TIMEOUT_MS,
-  protocolFailure,
   errorText,
   MailProtocolError,
   openStream,
@@ -54,7 +56,10 @@ export interface ImapOptions extends ServerOptions {
 
 export class ImapError extends MailProtocolError {
   readonly _tag = "ImapError";
-  readonly reason;
+  static is(error: unknown): error is ImapError {
+    return isMailProtocolError(error) && Predicate.isTagged(error, "ImapError");
+  }
+
   readonly status?: string;
   readonly code?: string;
   readonly serverText?: string;
@@ -69,7 +74,6 @@ export class ImapError extends MailProtocolError {
     this.status = details.status;
     this.code = details.code;
     this.serverText = details.serverText;
-    this.reason = protocolFailure(this);
   }
 }
 
@@ -1003,8 +1007,8 @@ function failure(command: string, response: ImapResponse, kind: MailErrorKind): 
 }
 
 function asImapError(err: unknown): ImapError {
-  if (err instanceof ImapError) return err;
-  if (err instanceof MailProtocolError) return new ImapError(err.message, err.kind, { cause: err });
+  if (ImapError.is(err)) return err;
+  if (isMailProtocolError(err)) return new ImapError(err.message, err.kind, { cause: err });
   return new ImapError(errorText(err), "network", { cause: err });
 }
 

@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { Outlet, RouterProvider, useMatch } from "@tanstack/react-router";
@@ -44,7 +45,11 @@ afterEach(() => {
 });
 
 it("resolves a cold link after registration, hidden sibling routes, and their Settings deep links", async () => {
-  vi.stubGlobal("desktopBridge", { platform: "web", on: () => () => {}, invoke: async () => {} });
+  vi.stubGlobal("desktopBridge", {
+    platform: "web",
+    on: () => () => {},
+    rpc: testPort(async () => {}),
+  });
   vi.stubGlobal("scrollTo", vi.fn());
   const storage = new Map<string, string>();
   setHost({

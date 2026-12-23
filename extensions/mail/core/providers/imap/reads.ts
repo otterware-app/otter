@@ -1,20 +1,17 @@
 import { parseMessage } from "../../protocols/mime.ts";
-import * as Data from "effect/Data";
+import { ProviderNotFound } from "@otter/contracts/failures";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { backendCache } from "@otter/runtime/cache";
-import { type FetchQuery } from "../../protocols/index.ts";
+import type { FetchQuery } from "../../protocols/index.ts";
 import type { MessageSummary } from "@otter/contracts/mail-model";
 import type { Opened, ReplyHeaders, UnsubscribeHeaders } from "../provider.ts";
 import { selectFolder, useImapClient } from "./connection.ts";
 import { byFolder, foldersOf, parseMessageId, type MessageRef } from "./folders.ts";
 import { DETAIL_QUERY, SUMMARY_QUERY, toDetail, toSummary } from "./messages.ts";
 
-export class MessageGone extends Data.TaggedError("MessageGone")<{ id: string }> {
-  override get message() {
-    return `Message ${this.id} is no longer on the server.`;
-  }
-}
+const missing = (id: string) =>
+  new ProviderNotFound({ message: `Message ${id} is no longer on the server.` });
 
 const movedTo = backendCache(() => new Map<string, Map<string, string>>());
 
@@ -52,7 +49,7 @@ const fetchOne = (accountId: string, id: string, query: FetchQuery, opened?: Ope
     accountId,
     (client) =>
       Effect.gen(function* () {
-        const gone = new MessageGone({ id });
+        const gone = missing(id);
         const ref = yield* evaluate(() => parseMessageId(currentId(accountId, id)));
         const mailbox = yield* selectFolder(client, ref.path).pipe(
           Effect.catchTag("FolderGone", () => Effect.fail(gone)),
@@ -102,8 +99,7 @@ export const fetchAttachment = Effect.fnUntraced(function* (
   const { message } = yield* fetchOne(accountId, id, { source: true });
   const parsed = yield* parseMessage(message.source ?? new Uint8Array());
   const attachment = parsed.attachments[Number(attachmentId)];
-  if (!attachment)
-    return yield* Effect.fail(new MessageGone({ id: `${id} attachment ${attachmentId}` }));
+  if (!attachment) return yield* Effect.fail(missing(`${id} attachment ${attachmentId}`));
   return attachment.bytes;
 });
 

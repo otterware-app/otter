@@ -1,3 +1,4 @@
+import { ProviderSignedOut } from "@otter/contracts/failures";
 import { cacheFor, releaseCache, current, type DriveCache } from "./cache.ts";
 import * as local from "./local.ts";
 import * as Effect from "effect/Effect";
@@ -33,7 +34,9 @@ export const readHidden: Effect.Effect<string[]> = attempt(async () => {
 }).pipe(Effect.catch(() => Effect.succeed([])));
 
 export const SIGN_IN = "Sign in to Otter to use Otter Drive.";
-export const signedOut = Effect.suspend(() => Effect.fail(new Error(SIGN_IN)));
+export const signedOut = Effect.suspend(() =>
+  Effect.fail(new ProviderSignedOut({ message: SIGN_IN })),
+);
 
 export const credentials = serviceSession({
   key: SECRET,

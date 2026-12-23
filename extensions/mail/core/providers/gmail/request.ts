@@ -1,29 +1,26 @@
 import {
-  connectionFailure,
-  retryAt,
-  type ProviderOffline,
-  type ProviderTimedOut,
-} from "@otter/runtime/connections/provider-failure";
+  isProviderFailure,
+  OperationFailed,
+  ProviderSignedOut,
+  type ProviderRateLimited,
+} from "@otter/contracts/failures";
+
+import { retryAt } from "@otter/runtime/connections/provider-failure";
 
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import type * as S from "effect/Schema";
+import * as S from "effect/Schema";
 import { GMAIL_ACCESS_MISSING_MESSAGE } from "@otter/runtime/identity/google";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { platform, type Platform } from "@otter/runtime/platform";
 import { nextTurn } from "@otter/runtime/pool";
 import { duringActivity, mailActivity } from "../../activity.ts";
-import { CurrentLane } from "@otter/runtime/connections/requests";
+import { CurrentLane, isSyncCancelled } from "@otter/runtime/connections/requests";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { SendUncertain, type Opened } from "../provider.ts";
 import { readSent } from "./answers.ts";
-import {
-  GmailApiError,
-  gmailErrorMessage,
-  isSyncPreconditionFailure,
-  isNetworkError,
-} from "./errors.ts";
+import { gmailFailure, googleFailure } from "./errors.ts";
 import { budgetOf, quotaCost, reportQuotaExceeded, spentLastMinute, takeQuota } from "./quota.ts";
 
 const BASE_URL = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -43,14 +40,7 @@ type Exchange = { method: string; body?: string; opened?: Opened };
 
 function refusal(response: Response, detail: string) {
   const header = response.headers.get("Retry-After");
-  const seconds = Number(header);
-  return new GmailApiError(
-    response.status,
-    response.statusText,
-    detail,
-    Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0,
-    retryAt(header),
-  );
+  return gmailFailure(response.status, response.statusText, detail, retryAt(header));
 }
 
 function exchange(path: string, token: string, { method, body, opened }: Exchange) {
@@ -79,15 +69,21 @@ function exchange(path: string, token: string, { method, body, opened }: Exchang
             : new DOMException("The request timed out.", "TimeoutError"),
         ),
     }),
-    Effect.mapError((error) => (isNetworkError(error) ? connectionFailure(error) : error)),
+    Effect.mapError(googleFailure),
   );
 }
 
-function quotaDelay(accountId: string, error: GmailApiError, retries: number, background: boolean) {
-  const { status, body, retryAfterMs } = error;
+function quotaDelay(
+  accountId: string,
+  error: ProviderRateLimited,
+  retries: number,
+  background: boolean,
+) {
+  const { status } = error;
+  const retryAfterMs = error.retryAt === null ? 0 : error.retryAt - Date.now();
   const spent = spentLastMinute(accountId);
   if (reportQuotaExceeded(accountId, retryAfterMs)) {
-    logger.info("gmail", `rate limited (${status}): ${gmailErrorMessage(body)}`, {
+    logger.info("gmail", `rate limited (${status}): ${error.message}`, {
       spentLastMinute: spent,
       budgetNow: budgetOf(accountId),
     });
@@ -113,7 +109,12 @@ const isCreation = (method: string, path: string) =>
   method === "POST" && (path === "/drafts" || path === "/labels");
 
 function isConfirmedRefusal(error: unknown): boolean {
-  return error instanceof GmailApiError && error.status !== 408 && error.status < 500;
+  return (
+    isProviderFailure(error) &&
+    error.status !== undefined &&
+    error.status !== 408 &&
+    error.status < 500
+  );
 }
 
 const tokenWithinQuota = Effect.fnUntraced(function* (call: GmailCall) {
@@ -128,10 +129,13 @@ const tokenWithinQuota = Effect.fnUntraced(function* (call: GmailCall) {
 });
 
 function isTransient({ method, path }: GmailCall, error: unknown): boolean {
-  if (!(error instanceof GmailApiError)) return isNetworkError(error);
+  if (!isProviderFailure(error)) return false;
+  if (!error.status) return error._tag === "ProviderTimedOut" || error._tag === "ProviderOffline";
   return (
     error.status >= 500 ||
-    (method === "GET" && isSyncPreconditionFailure(path, error.status, error.body))
+    (method === "GET" &&
+      error.code === "failedPrecondition" &&
+      (path === "/labels" || path.startsWith("/history?")))
   );
 }
 
@@ -139,7 +143,7 @@ function transientDelay(call: GmailCall, error: unknown, retries: number): numbe
   const { method, path, background } = call;
   if (!background || isCreation(method, path)) return;
   if (retries >= BACKGROUND_TRANSIENT_RETRIES || !isTransient(call, error)) return;
-  return (error instanceof GmailApiError ? 1000 : 2000) * 2 ** retries;
+  return (isProviderFailure(error) && error.status ? 1000 : 2000) * 2 ** retries;
 }
 
 const recoverOrFail = Effect.fnUntraced(function* (
@@ -148,62 +152,67 @@ const recoverOrFail = Effect.fnUntraced(function* (
   retries: Retries,
 ) {
   const { google, accountId, path, background } = call;
-  const api = error instanceof GmailApiError ? error : undefined;
-  if (api?.reason._tag === "ProviderSignedOut" && !api.missingScope && !retries.signedInAgain) {
+  const api = isProviderFailure(error) ? error : undefined;
+  if (api?._tag === "ProviderSignedOut" && api.status === 401 && !retries.signedInAgain) {
     retries.signedInAgain = true;
     yield* attempt(() => google.getAccessToken(accountId, { forceRefresh: true }));
     return;
   }
-  const rateLimited = api?.rateLimited;
+  const rateLimited = api?._tag === "ProviderRateLimited";
   const delay = rateLimited
     ? quotaDelay(accountId, api, retries.quota++, background)
     : transientDelay(call, error, retries.transient++);
   if (delay !== undefined) return yield* Effect.sleep(delay);
   if (rateLimited) return yield* Effect.fail(api);
   const settingsHaveTheirOwnScope = path.startsWith("/settings/");
-  if (api?.missingScope && !settingsHaveTheirOwnScope)
-    return yield* Effect.fail(new Error(GMAIL_ACCESS_MISSING_MESSAGE, { cause: error }));
+  if (api?.code === "insufficientPermissions" && !settingsHaveTheirOwnScope)
+    return yield* Effect.fail(
+      new ProviderSignedOut({
+        message: GMAIL_ACCESS_MISSING_MESSAGE,
+        code: api.code,
+        status: api.status,
+      }),
+    );
   return yield* Effect.fail(error);
 });
 
-const request = Effect.fnUntraced(function* (
-  accountId: string,
-  path: string,
-  init: GmailRequest,
-): Effect.fn.Return<
-  unknown,
-  Error | GmailApiError | ProviderOffline | ProviderTimedOut | SendUncertain
-> {
-  const { method = "GET", opened } = init;
-  const body = yield* evaluate(() => JSON.stringify(init.body));
-  const background = (yield* CurrentLane) !== undefined;
-  const owner =
-    method === "GET" && (opened || background)
-      ? mailActivity(accountId)
-      : mailboxSession(accountId);
-  const check = evaluate(owner.assertActive);
-  const { google } = platform();
-  const call: GmailCall = { google, accountId, method, path, background, opened, check };
-  const submitting = isSubmission(path);
+const request = Effect.fnUntraced(
+  function* (accountId: string, path: string, init: GmailRequest) {
+    const { method = "GET", opened } = init;
+    const body = JSON.stringify(init.body);
+    const background = (yield* CurrentLane) !== undefined;
+    const owner =
+      method === "GET" && (opened || background)
+        ? mailActivity(accountId)
+        : mailboxSession(accountId);
+    const check = evaluate(owner.assertActive);
+    const { google } = platform();
+    const call: GmailCall = { google, accountId, method, path, background, opened, check };
+    const submitting = isSubmission(path);
 
-  const retries: Retries = { signedInAgain: false, quota: 0, transient: 0 };
+    const retries: Retries = { signedInAgain: false, quota: 0, transient: 0 };
 
-  for (;;) {
-    const token = yield* duringActivity(owner, tokenWithinQuota(call));
-    yield* check;
-    opened?.mark("signedIn");
-    const sent = exchange(path, token, { method, body, opened });
-    const answer = yield* Effect.result(submitting ? sent : duringActivity(owner, sent));
-    if (Result.isSuccess(answer)) {
-      if (!submitting) yield* check;
-      return answer.success;
+    for (;;) {
+      const token = yield* duringActivity(owner, tokenWithinQuota(call));
+      yield* check;
+      opened?.mark("signedIn");
+      const sent = exchange(path, token, { method, body, opened });
+      const answer = yield* Effect.result(submitting ? sent : duringActivity(owner, sent));
+      if (Result.isSuccess(answer)) {
+        if (!submitting) yield* check;
+        return answer.success;
+      }
+      const error = answer.failure;
+      if (submitting && !isConfirmedRefusal(error))
+        return yield* new SendUncertain({ cause: error });
+      yield* check;
+      yield* duringActivity(owner, recoverOrFail(call, error, retries));
     }
-    const error = answer.failure;
-    if (submitting && !isConfirmedRefusal(error)) return yield* new SendUncertain({ cause: error });
-    yield* check;
-    yield* duringActivity(owner, recoverOrFail(call, error, retries));
-  }
-});
+  },
+  Effect.mapError((error) =>
+    isSyncCancelled(error) || S.is(SendUncertain)(error) ? error : googleFailure(error),
+  ),
+);
 
 /** Gmail's answer, read by `answer`. */
 export const askGmail = <A>(
@@ -211,12 +220,13 @@ export const askGmail = <A>(
   accountId: string,
   path: string,
   init: GmailRequest = {},
-): Effect.Effect<A, Error | GmailApiError | ProviderOffline | ProviderTimedOut | SendUncertain> =>
+) =>
   request(accountId, path, init).pipe(
     Effect.flatMap((value) =>
       answer(value).pipe(
         Effect.mapError(
-          (cause) => new Error("Gmail answered in a way Otter doesn't understand.", { cause }),
+          () =>
+            new OperationFailed({ message: "Gmail answered in a way Otter doesn't understand." }),
         ),
       ),
     ),
@@ -226,11 +236,7 @@ export const askGmail = <A>(
  * Gmail accepted the message: its id, when the answer names it. An answer that can't be read
  * never turns an accepted message into a failure, which would invite a second one.
  */
-export const submitGmail = (
-  accountId: string,
-  path: string,
-  init: GmailRequest,
-): Effect.Effect<string | undefined, Error | SendUncertain> =>
+export const submitGmail = (accountId: string, path: string, init: GmailRequest) =>
   Effect.uninterruptible(request(accountId, path, init)).pipe(
     Effect.flatMap((answer) =>
       readSent(answer).pipe(

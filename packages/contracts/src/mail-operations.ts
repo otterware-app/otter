@@ -1,14 +1,7 @@
-import type { AliasMailbox, MailSchedule, ResourceKind, ImapSettings } from "./index.ts";
-import type {
-  ContactSuggestion,
-  MailAccount,
-  MailLabel,
-  MessageDetail,
-  SyncStatus,
-  ComposeAttachment,
-  MessageSummary,
-  CombinedRule,
-} from "./mail-model.ts";
+import type { Operations } from "./rpc/schema.ts";
+import type { Mail } from "./rpc/mail.ts";
+import type { AliasMailbox, ImapSettings } from "./index.ts";
+import type { ComposeAttachment, MessageSummary, CombinedRule } from "./mail-model.ts";
 
 export type ListMessagesParams = {
   accountId: string;
@@ -189,111 +182,8 @@ export type AddImapAccountParams = {
   imap: ImapSettings;
 };
 
-type AccountRef = { accountId: string };
-type ThreadRef = AccountRef & { threadId: string };
-type MessageRef = AccountRef & { messageId: string };
 export type LabelWrite = { ok: true; pending?: boolean };
 
 export type SenderAvatarResult = { dataUrl: string | null; isLogo?: boolean };
 
-export interface MailOperations {
-  listAccounts(): MailAccount[];
-  listSharedFolders(params: AccountRef): { path: string; included: boolean }[];
-  setSharedFolder(params: AccountRef & { path: string; enabled: boolean }): void;
-  listSharedMailboxes(params: AccountRef & { pageToken?: string }): {
-    mailboxes: { email: string; name: string; userId: string }[];
-    pageToken?: string;
-  };
-  addSharedMailbox(params: AccountRef & { email: string; userId?: string }): MailAccount;
-  addAccount(params?: { email?: string; services?: ResourceKind[] }): MailAccount | null;
-  refreshSignatures(): void;
-  cancelAddAccount(): void;
-  addOutlookAccount(params?: { email?: string; services?: ResourceKind[] }): MailAccount | null;
-  mailProviders(): { outlook: boolean };
-  discoverImap(params: { email: string }): ImapSettings | null;
-  addImapAccount(params: AddImapAccountParams): MailAccount;
-  signInImap(params: { accountId: string; password: string }): void;
-  removeAccount(params: AccountRef): { ok: boolean };
-  updateAccount(params: UpdateAccountParams): MailAccount;
-  suggestSendAs(params: AccountRef): string[];
-  listLabels(params: { accountId: string; alias?: string }): MailLabel[];
-  createLabel(params: { accountId: string; name: string }): MailLabel;
-  updateLabel(params: {
-    accountId: string;
-    labelId: string;
-    name?: string;
-    color?: { backgroundColor: string; textColor: string };
-  }): { ok: boolean };
-  deleteLabel(params: { accountId: string; labelId: string }): { ok: boolean };
-  listMessages(params: ListMessagesParams): ListMessagesResult;
-  listCombinedMessages(params: ListCombinedMessagesParams): ListMessagesResult;
-  search(params: {
-    q: string;
-    accountIds: string[];
-    cursors?: Record<string, string | null>;
-    localOnly?: boolean;
-  }): MailSearchResult;
-  searchMessages(params: SearchMessagesParams): ListMessagesResult;
-  countCombinedMessages(params: { rules: CombinedRule[] }): CombinedCounts;
-  getCachedMessages(params: {
-    items: Array<{ accountId: string; messageId: string; threadId?: string }>;
-    alias?: string;
-  }): {
-    messages: Array<{ accountId: string; messageId: string; detail: MessageDetail }>;
-    threads: Array<{ accountId: string; threadId: string; messages: MessageSummary[] }>;
-  };
-  getCachedLabelIds(params: MessageRef): string[] | null;
-  getMessage(params: MessageRef & { prefetch?: boolean }): MessageDetail | null;
-  getWebLink(params: { accountId: string; threadId: string; messageId: string }): string | null;
-  modifyMessage(params: ModifyMessageParams): LabelWrite;
-  trashMessage(params: MessageRef): LabelWrite;
-  getThread(params: ThreadRef & GetThreadOptions & { alias?: string }): MessageSummary[];
-  modifyThread(params: ModifyThreadParams): LabelWrite;
-  trashThread(params: { accountId: string; threadId: string; from?: string }): LabelWrite;
-  discardThreadDrafts(params: MessageRef): { ok: boolean };
-  untrashThread(params: ThreadRef): LabelWrite;
-  untrashMessage(params: MessageRef): LabelWrite;
-  deleteThreadsForever(params: { accountId: string; threadIds: string[] }): { ok: boolean };
-  markLabelRead(params: { accountId: string; labelId: string }): { count: number };
-  emptyFolder(params: { accountId: string; labelId: "SPAM" | "TRASH" }): { deleted: number };
-  getUnsubscribe(params: { accountId: string; messageId: string; fromEmail: string }): {
-    method: "oneClick" | "mailto" | "web";
-    target: string;
-    unsubscribed: boolean;
-  } | null;
-  unsubscribe(params: MessageRef): { done: true } | { openUrl: string };
-  listSchedules(): MailSchedule[];
-  cancelSchedule(params: { id: string }): "cancelled" | "sent" | undefined;
-  snoozeThread(params: { accountId: string; threadId: string; dueAt: number }): void;
-  sendMessage(params: SendMessageParams): SendResult;
-  scheduleMessage(params: SendMessageParams & { scheduledAt: number }): SendResult;
-  saveDraft(params: SaveDraftParams): SaveDraftResult;
-  getDraftForSession(params: {
-    accountId: string;
-    sessionKey: string;
-  }): { draftId: string; messageId: string } | null;
-  getDraftVersion(params: { accountId: string; draftId: string }): {
-    messageId: string | null;
-    revision?: string | null;
-  };
-  loadDraftVersion(params: {
-    accountId: string;
-    draftId: string;
-    messageId: string;
-  }): MessageDetail;
-  deleteDraft(params: DeleteDraftParams): { ok: boolean };
-  getDraftForMessage(params: MessageRef): {
-    draftId: string | null;
-    gone?: true;
-  };
-  getAttachment(params: GetAttachmentParams): GetAttachmentResult;
-  getAttachmentData(params: GetAttachmentDataParams): { base64: string; size: number };
-  openComposeAttachment(params: { name: string; base64: string }): { ok: boolean };
-  proxyImage(params: { url: string }): { dataUrl: string | null };
-  openAttachment(params: AttachmentFileParams): { ok: boolean };
-  pickAttachments(params: { existingBytes: number }): PickAttachmentsResult;
-  suggestContacts(params: { q: string; limit?: number }): ContactSuggestion[];
-  syncAccount(params: AccountRef): SyncStatus;
-  getSyncStatus(params: AccountRef): SyncStatus;
-  getSenderAvatar(params: { accountId: string; email: string }): SenderAvatarResult;
-}
+export type MailOperations = Operations<typeof Mail>;

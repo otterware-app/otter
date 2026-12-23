@@ -119,7 +119,7 @@ const hostTabView = Effect.fnUntraced(function* (
     })
     .pipe(
       readView,
-      Effect.mapError((error): Error | ScreencastUnsupported | BrowserTabGone => {
+      Effect.mapError((error) => {
         if (isScreencastUnsupported(error))
           return new ScreencastUnsupported({ message: screencastUnsupportedMessage(error) });
         return TAB_GONE.test(String(error)) ? new BrowserTabGone() : error;

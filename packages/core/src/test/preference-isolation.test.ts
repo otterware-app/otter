@@ -1,3 +1,4 @@
+import { ProviderSignedOut } from "@otter/contracts/failures";
 import * as S from "effect/Schema";
 import { storedMutation } from "@otter/runtime/identity/outbox";
 import { answering } from "@otter/runtime/testing";
@@ -15,7 +16,7 @@ import {
   selectAccountData,
   syncAccountData,
 } from "@otter/runtime/identity/account-sync";
-import { RelayError } from "@otter/runtime/identity/errors";
+
 import {
   forgetSession,
   loadOtterAccount,
@@ -53,7 +54,7 @@ vi.mock("@otter/runtime/identity/relay-transport", () => ({
           more: false,
         };
       }
-      throw new RelayError(401, "Session expired");
+      throw new ProviderSignedOut({ status: 401, message: "Session expired" });
     },
   ),
 }));

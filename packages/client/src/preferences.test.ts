@@ -1,3 +1,4 @@
+import { testPort } from "./testing.ts";
 import { UI_PREFERENCE_FIELDS as fields } from "@otter/contracts/operations";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -32,7 +33,7 @@ beforeEach(() => {
   storage.clear();
   events.clear();
   invoke.mockReset();
-  (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke, on };
+  (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke), on };
 });
 
 function saved() {
@@ -122,7 +123,11 @@ const personal = {
   "otter:theme": "private",
 };
 const account = (owner?: string, signedIn = !!owner) =>
-  events.get("otter:state")!({ user: signedIn ? { id: owner } : null, accountDataId: owner });
+  events.get("otter:state")!({
+    user: signedIn ? { id: owner, email: "a@example.test", name: null, picture: null } : null,
+    accountDataId: owner,
+    realtime: signedIn ? "live" : "off",
+  });
 const arrived = (ui: Record<string, string>) => events.get("preferences:uiChanged")!(ui);
 const writes = () => invoke.mock.calls.filter(([name]) => name === "preferences:setUi");
 

@@ -1,3 +1,4 @@
+import { OperationFailed } from "@otter/contracts/failures";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { current } from "./cache.ts";
@@ -10,6 +11,7 @@ import {
   utf8Encode,
   connectionFailure,
   providerRefusal,
+  providerFailure,
   retryAt,
   ProviderOffline,
   ProviderTimedOut,
@@ -52,7 +54,7 @@ const whileSignedIn = <A, E>(work: Effect.Effect<A, E>, auth?: Session) =>
 export const call = Effect.fnUntraced(function* (
   path: string,
   { init = {}, auth, folder }: Call,
-): Effect.fn.Return<Response, Error | ProviderFailure> {
+): Effect.fn.Return<Response, OperationFailed | ProviderFailure> {
   const headers = new Headers(init.headers);
   if (!headers.has("accept")) headers.set("accept", "application/json");
   if (typeof init.body === "string") headers.set("content-type", "application/json");
@@ -61,7 +63,7 @@ export const call = Effect.fnUntraced(function* (
   const ask = Effect.fnUntraced(function* (
     token?: string,
     refresh = false,
-  ): Effect.fn.Return<Response, Error | ProviderSignedOut> {
+  ): Effect.fn.Return<Response, OperationFailed | ProviderFailure> {
     if (token) headers.set("authorization", `Bearer ${token}`);
     if (auth) yield* assertCurrent(auth);
     const response = yield* attempt((signal) =>
@@ -84,11 +86,11 @@ export const call = Effect.fnUntraced(function* (
       (work) => whileSignedIn(work, auth),
     );
     if (auth && !current(auth.cache)) {
-      yield* attempt(async () => response.body?.cancel());
+      yield* attempt(async () => response.body?.cancel()).pipe(Effect.mapError(providerFailure));
       return yield* signedOut;
     }
     if (refresh && response.status === 401) {
-      yield* attempt(async () => response.body?.cancel());
+      yield* attempt(async () => response.body?.cancel()).pipe(Effect.mapError(providerFailure));
       return yield* new ProviderSignedOut({ status: 401, message: rejected });
     }
     return response;
@@ -96,9 +98,9 @@ export const call = Effect.fnUntraced(function* (
 
   let response = yield* ask(auth?.token, !!auth).pipe(
     Effect.catchTag("ProviderSignedOut", (error) =>
-      auth
+      auth && error.status === 401
         ? Effect.gen(function* () {
-            const fresh = yield* credentials.get(auth.token);
+            const fresh = yield* credentials.get(auth.token).pipe(Effect.mapError(providerFailure));
             if (fresh.user !== auth.user) return yield* signedOut;
             return yield* ask(fresh.token);
           })
@@ -200,11 +202,13 @@ function receive<A>(
   path: string,
   how: Call,
   read: (response: Response) => Promise<A>,
-): Effect.Effect<A, Error | ProviderFailure> {
+): Effect.Effect<A, OperationFailed | ProviderFailure> {
   return Effect.suspend(() => {
     const stop = new AbortController();
     return call(path, { ...how, init: { ...how.init, signal: stop.signal } }).pipe(
-      Effect.flatMap((response) => attempt(() => read(response))),
+      Effect.flatMap((response) =>
+        attempt(() => read(response)).pipe(Effect.mapError(providerFailure)),
+      ),
       Effect.tap(() => (how.auth ? assertCurrent(how.auth) : Effect.void)),
       Effect.onInterrupt(() => Effect.sync(() => stop.abort())),
     );
@@ -218,7 +222,10 @@ export const download = (path: string, accept: string, how: Call = {}) =>
   }));
 
 /** A request whose answer may be no JSON at all, as an upload's PUT. */
-export const request = (path: string, how: Call): Effect.Effect<unknown, Error | ProviderFailure> =>
+export const request = (
+  path: string,
+  how: Call,
+): Effect.Effect<unknown, OperationFailed | ProviderFailure> =>
   receive(path, how, async (response) => {
     const text = await response.text();
     return text.trim() ? JSON.parse(text) : undefined;
@@ -230,8 +237,10 @@ export const ask = <A>(answer: Answer<A>, path: string, how: Call) =>
     Effect.flatMap((value) =>
       answer(value).pipe(
         Effect.mapError(
-          (cause) =>
-            new Error("Otter Drive answered in a way Otter doesn't understand.", { cause }),
+          () =>
+            new OperationFailed({
+              message: "Otter Drive answered in a way Otter doesn't understand.",
+            }),
         ),
       ),
     ),

@@ -98,8 +98,10 @@ expires when the mailbox is disabled, even if the user re-enables it before the 
 Follow `gmail:getMessage` from the reader to the local cache. The `gmail:` prefix serves all
 mail providers, including IMAP and Microsoft Graph.
 
-1. Declare the input and result in [MailOperations](../packages/contracts/src/mail-operations.ts).
-   [DomainOperations](../packages/contracts/src/operations.ts) derives typed channel names.
+1. Add an RPC to the [Mail group](../packages/contracts/src/rpc/mail.ts). Declare schemas for
+   its payload, success and failures. Both ends check the values. For a long list, set
+   `stream: true` and declare the item schema. The [call signatures](../packages/contracts/src/rpc/schema.ts)
+   come from the group.
 2. Validate input and access in the [owning operation](../extensions/mail/core/operations/reading.ts).
    Return an Effect and include it in the [Mail table](../extensions/mail/core/operations/mail.ts).
    Core binds the table once. Keep storage and provider calls inside the owning domain.
@@ -107,8 +109,8 @@ mail providers, including IMAP and Microsoft Graph.
    provides `ipc` for Promise callers, `request` for Effect callers and `clientFor` for an
    extension contract. Keep query keys, invalidation and optimistic updates in the client.
    [Mail tools](../extensions/mail/core/tools/reading.ts) reuse the same operations or queries.
-4. Declare events other views need in [Events](../packages/contracts/src/events.ts). Call
-   `broadcast` in the backend and `listen` in the client. Dispose the subscription with its
+4. Declare events other views need in [event schemas](../packages/contracts/src/rpc/events.ts). Call
+   `broadcast` in the backend. In the client, use `eventStream` or `listen` for a synchronous callback. Dispose the subscription with its
    owner. Return a result directly to the caller. Test validation, permissions, lifecycle,
    recovery and what observers see.
 
@@ -124,12 +126,12 @@ in its types. The apps' backend and the four servers all are. Write new work thi
 - **Plain React** for screens, through `@otter/client`.
 - **One way out.** `Effect.runPromise` belongs at an edge that needs a Promise: a screen, an SDK's
   callback, the platform. Backend code calling backend code yields the Effect.
-- **Named failures.** A failure some caller treats differently is a `Data.TaggedError`, kept in the
-  Effect's type and handled with `catchTag`. `attempt` and `evaluate` type a failure as `Error`:
-  right when every caller only reports it, otherwise map it where it happens. Declare it in the
-  function's return type (`Error | DriveRefused`): inferred beside `Error`, TypeScript folds it away.
-  [Drive's transport](../extensions/otter-drive/core/transport.ts) is an example. What Gmail, Graph,
-  calendars and gateways refuse has [shared names](../packages/runtime/src/connections/provider-failure.ts).
+- **Named failures.** Use `Data.TaggedError` inside one process and [Schema.TaggedError](../packages/contracts/src/failures.ts)
+  for failures a caller needs across RPC. Use `Effect.catchTag` for recovery. Translate an external
+  failure at the boundary, as in [Drive](../extensions/otter-drive/core/transport.ts). Keep plain
+  `Error` out of a named union because it erases the distinction. Reserve `attempt` and `evaluate`
+  without an error mapping for failures that every caller just reports. Let bugs surface as defects.
+  Preserve uncertain delivery or calendar writes when a request loses confirmation.
 
 A type has one owner:
 

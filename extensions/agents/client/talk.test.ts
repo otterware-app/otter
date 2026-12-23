@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { Host, Notice } from "@otter/client/host";
 import type { TalkEvent } from "./api.ts";
@@ -29,7 +30,7 @@ function fakeCore() {
     bridge: {
       platform: "test",
       features: {},
-      invoke,
+      rpc: testPort(invoke),
       on: (channel: string, listener: (params: unknown) => void) => {
         const set = listeners.get(channel) ?? new Set();
         set.add(listener);

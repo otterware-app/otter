@@ -1,5 +1,5 @@
 import { extensionPreference } from "@otter/contracts/modules";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi, afterEach } from "vite-plus/test";
 
 const host = vi.hoisted(() => ({ browser: { run: async () => "ok" } }));
 
@@ -14,8 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import { activateExtensions } from "@otter/runtime/extensions";
-import { createRouter } from "@otter/runtime/ipc";
-import { afterEach } from "vite-plus/test";
+import { operationRegistry } from "@otter/runtime/operations";
 const { agentTools, hostsTools } = await import("@otter/extension-agents/core/tools/index");
 const { followUiPreferences } = await import("@otter/runtime/modules");
 const { default: browser } = await import("@otter/extension-browser/core");
@@ -42,7 +41,7 @@ beforeEach(async () => {
   followUiPreferences({});
   scope = Scope.makeUnsafe();
   await Effect.runPromise(
-    Scope.provide(activateExtensions(createRouter(), [mail, calendar, browser]), scope),
+    Scope.provide(activateExtensions(operationRegistry(), [mail, calendar, browser]), scope),
   );
 });
 afterEach(() => Effect.runPromise(Scope.close(scope, Exit.void)));

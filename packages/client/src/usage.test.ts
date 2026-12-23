@@ -1,3 +1,5 @@
+import { DEFAULT_SETTINGS } from "@otter/contracts/settings";
+import { testPort } from "./testing.ts";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import type { UsageTransport } from "./usage.ts";
@@ -40,8 +42,8 @@ async function load(choice: boolean | null | "pending" = true): Promise<Usage> {
         ? new Promise((resolve) => {
             resolveStartup = resolve;
           })
-        : Promise.resolve({ usageAnalytics: choice })
-      : Promise.resolve(patch ?? {}),
+        : Promise.resolve({ ...DEFAULT_SETTINGS, usageAnalytics: choice })
+      : Promise.resolve({ ...DEFAULT_SETTINGS, ...patch }),
   );
   const usage = await import("./usage.ts");
   startup = usage.startUsage();
@@ -58,7 +60,7 @@ beforeEach(() => {
   send.mockReset();
   stop.mockReset();
   (globalThis as { desktopBridge?: unknown }).desktopBridge = {
-    invoke,
+    rpc: testPort(invoke),
     on: (channel: string, listener: (params: unknown) => void) => {
       listeners.set(channel, listener);
       return () => listeners.delete(channel);
@@ -138,7 +140,7 @@ it("sends nothing after the user says no, and forgets the install", async () => 
 it("holds what happens before the choice is known, and drops it on no", async () => {
   const { track } = await load("pending");
   track("search");
-  listeners.get("settings:changed")?.({ usageAnalytics: false });
+  listeners.get("settings:changed")?.({ ...DEFAULT_SETTINGS, usageAnalytics: false });
   expect(send).not.toHaveBeenCalled();
 });
 
@@ -146,7 +148,7 @@ it("sends what it held once the choice is a yes", async () => {
   const { track } = await load("pending");
   track("search");
   expect(send).not.toHaveBeenCalled();
-  listeners.get("settings:changed")?.({ usageAnalytics: true });
+  listeners.get("settings:changed")?.({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   expect(sentEvents()).toEqual(["search"]);
 });
 
@@ -190,9 +192,9 @@ it("keeps one install id across events and launches", async () => {
 it("keeps the install id when the choice reads as unasked for a moment", async () => {
   const { track } = await load(true);
   track("search");
-  listeners.get("settings:changed")!({ usageAnalytics: null });
+  listeners.get("settings:changed")!({ ...DEFAULT_SETTINGS, usageAnalytics: null });
   track("search");
-  listeners.get("settings:changed")!({ usageAnalytics: true });
+  listeners.get("settings:changed")!({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   track("search");
   const [a, b] = send.mock.calls.map(([id]) => id as string);
   expect(sentEvents()).toEqual(["search", "search"]);
@@ -304,7 +306,12 @@ it("sends the settings' values with the day's heartbeat, and counts minutes in f
   vi.setSystemTime(new Date(2026, 11, 2, 9));
   const { startHeartbeat } = await load();
   invoke.mockImplementation(() =>
-    Promise.resolve({ usageAnalytics: true, notificationsMode: "inbox", syncIntervalSeconds: 60 }),
+    Promise.resolve({
+      ...DEFAULT_SETTINGS,
+      usageAnalytics: true,
+      notificationsMode: "inbox",
+      syncIntervalSeconds: 60,
+    }),
   );
   storage.set("otter:mail-layout", "split");
   storage.set("otter:full-width-rows", "true");
@@ -340,8 +347,8 @@ it("gives ranges between edges", async () => {
 
 it("keeps a more recent opt-out when the initial settings reply arrives late", async () => {
   const { track } = await load("pending");
-  listeners.get("settings:changed")!({ usageAnalytics: false });
-  resolveStartup({ usageAnalytics: true });
+  listeners.get("settings:changed")!({ ...DEFAULT_SETTINGS, usageAnalytics: false });
+  resolveStartup({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   await startup;
   track("command_run", { command: "compose" });
   expect(send).not.toHaveBeenCalled();
@@ -356,10 +363,10 @@ it("waits for the opt-in write before sending, even if a settings event arrives 
     }),
   );
   const choosing = chooseUsage(true, "setup");
-  listeners.get("settings:changed")!({ usageAnalytics: true });
+  listeners.get("settings:changed")!({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   track("search");
   expect(send).not.toHaveBeenCalled();
-  commit({ usageAnalytics: true });
+  commit({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   await choosing;
   track("search");
   expect(sentEvents()).toEqual(["usage_enabled", "search"]);
@@ -370,9 +377,9 @@ it("never enables tracking or flushes a held event on a failed opt-in", async ()
   track("search");
   invoke.mockRejectedValueOnce(new Error("not saved"));
   const rejected = chooseUsage(true, "setup");
-  listeners.get("settings:changed")!({ usageAnalytics: true });
+  listeners.get("settings:changed")!({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   await expect(rejected).rejects.toThrow("not saved");
-  resolveStartup({ usageAnalytics: true });
+  resolveStartup({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   await startup;
   track("search");
   expect(send).not.toHaveBeenCalled();
@@ -385,7 +392,7 @@ it("honors an opt-out immediately even when saving fails and a stale yes follows
   track("search");
   expect(stop).toHaveBeenCalledOnce();
   await expect(rejected).rejects.toThrow("not saved");
-  listeners.get("settings:changed")!({ usageAnalytics: true });
+  listeners.get("settings:changed")!({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   track("search");
   expect(send).not.toHaveBeenCalled();
   await chooseUsage(true, "settings");
@@ -403,7 +410,7 @@ it("does not revive a delayed opt-in over a later opt-out", async () => {
   );
   const enabling = chooseUsage(true, "settings");
   await chooseUsage(false, "settings");
-  commit({ usageAnalytics: true });
+  commit({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   await enabling;
   track("search");
   expect(send).not.toHaveBeenCalled();
@@ -418,9 +425,9 @@ it("follows a more recent remote opt-out while an opt-in reply is in flight", as
     }),
   );
   const enabling = chooseUsage(true, "settings");
-  listeners.get("settings:changed")!({ usageAnalytics: true });
-  listeners.get("settings:changed")!({ usageAnalytics: false });
-  commit({ usageAnalytics: true });
+  listeners.get("settings:changed")!({ ...DEFAULT_SETTINGS, usageAnalytics: true });
+  listeners.get("settings:changed")!({ ...DEFAULT_SETTINGS, usageAnalytics: false });
+  commit({ ...DEFAULT_SETTINGS, usageAnalytics: true });
   await enabling;
   track("search");
   expect(send).not.toHaveBeenCalled();

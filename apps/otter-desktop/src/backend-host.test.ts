@@ -27,7 +27,7 @@ vi.mock("electron", async () => {
     app: fixture.app,
     clipboard: {},
     dialog: {},
-    ipcMain: { handle: vi.fn() },
+    ipcMain: { on: vi.fn() },
     nativeImage: {},
     Notification: {},
     powerMonitor: { on: vi.fn(), getSystemIdleTime: () => 0 },
@@ -78,27 +78,77 @@ describe("the mail backend's exit", () => {
   it("forwards renderer calls once and keeps process-only operations in main", async () => {
     const child = await start();
     const { ipcMain } = await import("electron");
-    const channels = [
-      "gmail:listAccounts",
-      "mcp:listAgents",
-      "desktop:syncAll",
-      "desktop:attachmentBytes",
-    ];
-    child.emit("message", { type: "ready", channels });
-    child.emit("message", { type: "ready", channels });
-    const registered = vi.mocked(ipcMain.handle).mock.calls.map(([channel]) => channel);
-    expect(registered).toContain("mcp:listAgents");
-    expect(registered.filter((channel) => channel === "gmail:listAccounts")).toHaveLength(1);
-    expect(registered).not.toContain("desktop:syncAll");
-    expect(registered).not.toContain("desktop:attachmentBytes");
+    child.emit("message", { type: "ready" });
+    const registered = vi.mocked(ipcMain.on).mock.calls.filter(([name]) => name === "otter:rpc");
+    expect(registered).toHaveLength(1);
+    const reply = vi.fn();
+    const dispatch = registered[0]![1];
+    for (const tag of ["desktop:syncAll", "desktop:attachmentBytes"]) {
+      dispatch({ reply } as never, {
+        _tag: "Request",
+        tag,
+        id: 1,
+        payload: undefined,
+        headers: [],
+      });
+      expect(reply).toHaveBeenLastCalledWith(
+        "otter:rpc",
+        expect.objectContaining({ exit: expect.objectContaining({ _tag: "Failure" }) }),
+      );
+    }
     const { invokeBackend } = await import("./backend-host.ts");
     const call = invokeBackend("desktop:syncAll");
     await Promise.resolve();
     expect(child.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "invoke", channel: "desktop:syncAll" }),
+      expect.objectContaining({
+        type: "rpc",
+        message: expect.objectContaining({ tag: "desktop:syncAll" }),
+      }),
     );
-    child.emit("message", { type: "result", id: 1, result: { ok: true } });
+    child.emit("message", {
+      type: "rpc",
+      response: { _tag: "Exit", requestId: 1, exit: { _tag: "Success", value: { ok: true } } },
+    });
     await expect(call).resolves.toEqual({ ok: true });
+  });
+
+  it("retires the old renderer's streams without cancelling accepted writes on reload", async () => {
+    const child = await start();
+    const { ipcMain } = await import("electron");
+    const { EventEmitter } = await import("node:events");
+    child.emit("message", { type: "ready" });
+    const dispatch = vi
+      .mocked(ipcMain.on)
+      .mock.calls.findLast(([name]) => name === "otter:rpc")![1];
+    const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+    const reply = vi.fn();
+    const request = (id: number, tag: string) =>
+      dispatch({ sender, reply } as never, { _tag: "Request", id, tag, headers: [], payload: {} });
+    request(1, "agent:sessionMessages");
+    request(2, "gmail:sendMessage");
+    await vi.advanceTimersByTimeAsync(0);
+    sender.emit("did-navigate");
+    expect(child.postMessage).toHaveBeenCalledWith({
+      type: "rpc",
+      message: { _tag: "Interrupt", requestId: 1 },
+    });
+    expect(child.postMessage).not.toHaveBeenCalledWith({
+      type: "rpc",
+      message: { _tag: "Interrupt", requestId: 2 },
+    });
+    request(1, "gmail:listAccounts");
+    await vi.advanceTimersByTimeAsync(0);
+    for (const requestId of [1, 2, 3]) {
+      child.emit("message", {
+        type: "rpc",
+        response: { _tag: "Exit", requestId, exit: { _tag: "Success", value: requestId } },
+      });
+    }
+    expect(reply).toHaveBeenCalledExactlyOnceWith("otter:rpc", {
+      _tag: "Exit",
+      requestId: 1,
+      exit: { _tag: "Success", value: 3 },
+    });
   });
 
   it("reports and restarts a backend that dies while the app runs", async () => {
@@ -124,16 +174,19 @@ describe("the mail backend's exit", () => {
   it("keeps callers waiting through a failed startup and rejects accepted writes only once", async () => {
     const first = await start();
     const { invokeBackend } = await import("./backend-host.ts");
-    const reading = invokeBackend("settings:get");
+    const reading = invokeBackend("desktop:syncAll");
     first.emit("exit", 1);
     vi.advanceTimersByTime(1_000);
     const second = fixture.children[1]!;
     second.emit("message", { type: "ready", channels: [] });
     await Promise.resolve();
     expect(second.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "invoke", id: 1 }),
+      expect.objectContaining({ type: "rpc", message: expect.objectContaining({ id: 1 }) }),
     );
-    second.emit("message", { type: "result", id: 1, result: { ok: true } });
+    second.emit("message", {
+      type: "rpc",
+      response: { _tag: "Exit", requestId: 1, exit: { _tag: "Success", value: { ok: true } } },
+    });
     await expect(reading).resolves.toEqual({ ok: true });
     const write = invokeBackend("gmail:sendMessage", {
       accountId: "demo@otter.example",
@@ -150,12 +203,15 @@ describe("the mail backend's exit", () => {
     replacement.emit("message", { type: "ready", channels: [] });
     await Promise.resolve();
     expect(replacement.postMessage).not.toHaveBeenCalledWith(
-      expect.objectContaining({ channel: "gmail:sendMessage" }),
+      expect.objectContaining({ message: expect.objectContaining({ tag: "gmail:sendMessage" }) }),
     );
     expect(replacement.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "invoke", id: 3 }),
+      expect.objectContaining({ type: "rpc", message: expect.objectContaining({ id: 3 }) }),
     );
-    replacement.emit("message", { type: "result", id: 3, result: [] });
+    replacement.emit("message", {
+      type: "rpc",
+      response: { _tag: "Exit", requestId: 3, exit: { _tag: "Success", value: [] } },
+    });
     await expect(retry).resolves.toEqual([]);
   });
 

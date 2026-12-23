@@ -84,7 +84,7 @@ describe("listConnections", () => {
   });
 
   it("asks once whether the calendar may list every calendar, and says what's missing", async () => {
-    mocks.listCalendars.mockRejectedValue(new NoCalendarAccess("insufficient scopes"));
+    mocks.listCalendars.mockRejectedValue(new NoCalendarAccess({ message: "insufficient scopes" }));
     const [first] = await listConnections();
     expect(first!.resources[1]!.needs.map((n) => n.allow)).toEqual(["Allow calendar access"]);
     await listConnections();
@@ -93,7 +93,7 @@ describe("listConnections", () => {
   });
 
   it("forgets a refusal once the calendar works or the mailbox signs in again", async () => {
-    mocks.listCalendars.mockRejectedValue(new NoCalendarAccess("insufficient scopes"));
+    mocks.listCalendars.mockRejectedValue(new NoCalendarAccess({ message: "insufficient scopes" }));
     await listConnections();
     noteAllowed(gmail.id, "listCalendars", generationOf(gmail.id));
     expect((await listConnections())[0]!.resources[1]!.needs).toEqual([]);
@@ -115,7 +115,7 @@ describe("listConnections", () => {
     let refuse!: () => void;
     mocks.listCalendars.mockReturnValueOnce(
       new Promise((_, reject) => {
-        refuse = () => reject(new NoCalendarAccess("insufficient scopes"));
+        refuse = () => reject(new NoCalendarAccess({ message: "insufficient scopes" }));
       }),
     );
     const listing = listConnections();

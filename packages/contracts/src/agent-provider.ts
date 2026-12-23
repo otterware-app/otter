@@ -1,3 +1,4 @@
+import type { OperationFailed, ProviderFailure } from "./failures.ts";
 import type * as Effect from "effect/Effect";
 import type {
   ProviderKind,
@@ -104,11 +105,13 @@ export interface TurnRefused extends Error {
   readonly error: Error & { readonly reported?: string };
 }
 
+export type TurnFailure = TurnRefused | ProviderFailure | OperationFailed;
+
 export interface ChatProvider<S extends AgentSettings = AgentSettings> {
   /** What the settings form needs beyond the settings: whether a key is saved, a pairing request. */
   settingsView?(settings: S): Effect.Effect<Record<string, unknown>, Error>;
   checkStatus(settings: S): Effect.Effect<CheckedStatus, Error>;
-  sendTurn(input: SendTurnInput, settings: S, emit: Emit): Effect.Effect<void, Error | TurnRefused>;
+  sendTurn(input: SendTurnInput, settings: S, emit: Emit): Effect.Effect<void, TurnFailure>;
   /**
    * Picks up a run sent earlier with this request id, which the panel lost
    * (the app quit, the window closed): emits the run so far as a
@@ -117,11 +120,7 @@ export interface ChatProvider<S extends AgentSettings = AgentSettings> {
    * when the message never got there. Only providers whose runs outlive
    * the app have it.
    */
-  resume?(
-    input: ResumeTurnInput,
-    settings: S,
-    emit: Emit,
-  ): Effect.Effect<void, Error | TurnRefused>;
+  resume?(input: ResumeTurnInput, settings: S, emit: Emit): Effect.Effect<void, TurnFailure>;
   /**
    * Watches these chats' sessions (replacing the last list) for runs no turn
    * started: a completion the agent was woken for, a scheduled job. Each is

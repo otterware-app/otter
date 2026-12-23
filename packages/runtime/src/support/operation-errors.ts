@@ -1,24 +1,39 @@
+import {
+  operationFailure as classify,
+  isBackendFailure,
+  ProviderSignedOut,
+  type BackendFailure,
+} from "@otter/contracts/failures";
 import type { ReportTags } from "@otter/shared/error-reports";
-import { AccountChanged } from "../account-copy.ts";
-import { SignInCancelledError, SignInTimedOutError } from "../identity/google.ts";
 import { logger } from "../logger.ts";
-import { isSignInFailure } from "../connections/protocol-errors.ts";
-import { SyncCancelled } from "../connections/requests.ts";
+import { isMailProtocolError, protocolFailure } from "../connections/protocol-errors.ts";
+import * as Predicate from "effect/Predicate";
 import { imapHostOf, isAccountId, providerKindOf } from "../connections/account-store.ts";
 import { knownImapServer } from "../connections/imap-discovery.ts";
 
-export function describeFailure(channel: string, params: unknown, err: unknown): { error: string } {
-  const message = err instanceof Error ? err.message : String(err);
-  if (err instanceof AccountChanged || err instanceof SignInTimedOutError || needsSignIn(err))
-    logger.info("handlers", `${channel}: ${message}`);
-  else if (!(err instanceof SignInCancelledError || err instanceof SyncCancelled))
-    logger.failure("handlers", `${channel} failed`, err, reportTags(params));
-  return { error: message };
+export function operationFailure(error: Error): BackendFailure {
+  if (isBackendFailure(error)) return error;
+  if (
+    Predicate.isTagged(error, "NeedsPassword") ||
+    Predicate.isTagged(error.cause, "NeedsPassword")
+  )
+    return new ProviderSignedOut({ message: error.message });
+  if (isMailProtocolError(error)) return protocolFailure(error);
+  if (isMailProtocolError(error.cause)) return protocolFailure(error.cause, error.message);
+  return classify(error);
 }
 
-/** A missing or refused IMAP password: the mailbox asks for it, and adding one says why. */
-const needsSignIn = (err: unknown): boolean =>
-  isSignInFailure(err) || (err instanceof Error && isSignInFailure(err.cause));
+export function reportFailure(channel: string, params: unknown, error: unknown) {
+  const failure = error instanceof Error ? operationFailure(error) : undefined;
+  if (
+    failure?._tag === "AccountChanged" ||
+    failure?._tag === "SignInTimedOutError" ||
+    failure?._tag === "ProviderSignedOut"
+  )
+    logger.info("handlers", `${channel}: ${failure.message}`);
+  else if (failure?._tag !== "SignInCancelledError" && !Predicate.isTagged(error, "SyncCancelled"))
+    logger.failure("handlers", `${channel} failed`, error, reportTags(params));
+}
 
 function reportTags(params: unknown): ReportTags | undefined {
   const accountId = (params as { accountId?: unknown } | null)?.accountId;

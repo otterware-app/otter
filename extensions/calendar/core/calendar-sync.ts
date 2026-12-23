@@ -1,3 +1,4 @@
+import { syncReason } from "@otter/runtime/connections/provider-failure";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -13,11 +14,10 @@ import { platform } from "@otter/runtime/platform";
 import { captureBackend } from "@otter/runtime/cache";
 import { measure } from "@otter/shared/error-reports";
 import { undisturbed } from "@otter/runtime/sql-client";
-import { asError, evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
-import { calendarProvider, providerForAccount, calendarErrorKind } from "./providers/index.ts";
+import { calendarProvider, providerForAccount } from "./providers/index.ts";
 import { isSignedIn } from "@otter/runtime/connections/sign-in-state";
-import { NoCalendarAccess } from "./providers/provider.ts";
+import { calendarValue, type CalendarSyncFailure } from "./providers/provider.ts";
 import { isAccountId, listAccounts } from "@otter/runtime/connections/account-store";
 import { syncFailed, syncSucceeded, syncTags } from "@otter/runtime/connections/sync-health";
 import {
@@ -38,7 +38,6 @@ import {
   calendarState,
   closeCalendarAccount,
   changed,
-  Superseded,
 } from "./session.ts";
 
 const TICK_MS = 60_000;
@@ -77,23 +76,23 @@ const syncable = (account: MailAccount) =>
 
 const refreshList = Effect.fnUntraced(function* (
   session: CalendarSession,
-): Effect.fn.Return<store.StoredList | null, Error> {
+): Effect.fn.Return<store.StoredList | null, CalendarSyncFailure> {
   const { accountId, assertActive: check } = session;
   const generation = generationOf(accountId);
   let list: store.StoredList;
   const result = yield* Effect.result(
-    evaluate(() => calendarOf(accountId)).pipe(
+    calendarValue(() => calendarOf(accountId)).pipe(
       Effect.flatMap((provider) => provider.listCalendars(accountId, check)),
     ),
   );
-  yield* evaluate(check);
+  yield* calendarValue(check);
   if (Result.isSuccess(result)) {
     const calendars = result.success;
     noteAllowed(accountId, "listCalendars", generation);
     list = { calendars, syncedAt: Date.now() };
   } else {
     const error = result.failure;
-    if (!(error instanceof NoCalendarAccess)) {
+    if (error._tag !== "NoCalendarAccess") {
       logger.failure(
         "calendar-sync",
         `Couldn't list ${accountId}'s calendars`,
@@ -119,7 +118,7 @@ const refreshList = Effect.fnUntraced(function* (
   }
   const before = yield* undisturbed(
     Effect.gen(function* () {
-      yield* evaluate(check);
+      yield* calendarValue(check);
       const before = yield* store.getList(accountId);
       yield* store.saveList(accountId, list);
       return before;
@@ -136,12 +135,12 @@ const listStale = (list: store.StoredList) =>
 
 export const accountCalendars = Effect.fnUntraced(function* (
   session: CalendarSession,
-): Effect.fn.Return<AccountCalendars, Error> {
-  yield* evaluate(session.assertActive);
+): Effect.fn.Return<AccountCalendars, CalendarSyncFailure> {
+  yield* calendarValue(session.assertActive);
   const { accountId } = session;
   const stored = yield* store.getList(accountId);
   const list = stored ?? (yield* refreshList(session));
-  yield* evaluate(session.assertActive);
+  yield* calendarValue(session.assertActive);
   if (stored && listStale(stored)) syncAccountSoon(session, 0);
   if (!list) return { accountId, calendars: [], error: "failed" };
   return {
@@ -153,16 +152,16 @@ export const accountCalendars = Effect.fnUntraced(function* (
 
 const runSync = Effect.fnUntraced(function* (
   session: CalendarSession,
-): Effect.fn.Return<void, Error | Superseded> {
+): Effect.fn.Return<void, CalendarSyncFailure> {
   const { accountId, assertActive: check } = session;
-  yield* evaluate(check);
+  yield* calendarValue(check);
   let list = yield* store.getList(accountId);
   if (!list || list.needsAccess || listStale(list)) list = (yield* refreshList(session)) ?? list;
   if (!list) return;
   let any = false;
-  let failed: unknown = null;
+  let failed: CalendarSyncFailure | null = null;
   for (const calendar of list.calendars) {
-    yield* evaluate(check);
+    yield* calendarValue(check);
     const result = yield* Effect.result(
       syncCalendar(session, calendar.id).pipe(
         Effect.catchTag("Superseded", () => Effect.succeed(null)),
@@ -174,20 +173,20 @@ const runSync = Effect.fnUntraced(function* (
       calendarState(session, calendar.id).failure = undefined;
     } else {
       const error = result.failure;
-      yield* evaluate(check);
+      yield* calendarValue(check);
       noteFailure(session, calendar.id, error);
-      if (!(error instanceof NoCalendarAccess)) failed ??= error;
+      if (error._tag !== "NoCalendarAccess") failed ??= error;
       logger.info("calendar-sync", "A calendar didn't sync", {
         accountId,
         error: String(error).slice(0, 200),
       });
     }
   }
-  yield* evaluate(check);
+  yield* calendarValue(check);
   if (any) changed(session);
-  if (failed) syncFailed("calendar", accountId, failed, calendarErrorKind(accountId, failed));
+  if (failed) syncFailed("calendar", accountId, failed, syncReason(failed));
   else syncSucceeded("calendar", accountId);
-  yield* evaluate(check);
+  yield* calendarValue(check);
   yield* watch(session, list.calendars).pipe(
     Effect.catch((err) =>
       Effect.sync(() => {
@@ -206,13 +205,10 @@ const readPushTarget = S.decodeUnknownEffect(
   S.Struct({ notificationUrl: S.String, token: S.String }),
 );
 
-const watch = Effect.fnUntraced(function* (
-  session: CalendarSession,
-  calendars: CalendarInfo[],
-): Effect.fn.Return<void, Error> {
+const watch = Effect.fnUntraced(function* (session: CalendarSession, calendars: CalendarInfo[]) {
   const { accountId, assertActive: check } = session;
   const email = accountId.toLowerCase();
-  const calendar = yield* evaluate(() => calendarOf(accountId));
+  const calendar = yield* calendarValue(() => calendarOf(accountId));
   if (!getOtterUser() || !(yield* linkedAccountIds).has(email)) {
     session.pushed = false;
     session.target = undefined;
@@ -223,7 +219,7 @@ const watch = Effect.fnUntraced(function* (
     const target = yield* Effect.uninterruptible(
       relayRequest<unknown>("POST", "/v1/calendar/watch", { email }),
     ).pipe(Effect.flatMap(readPushTarget));
-    yield* evaluate(check);
+    yield* calendarValue(check);
     session.target = target;
   }
   const { notificationUrl, token } = session.target;
@@ -233,7 +229,7 @@ const watch = Effect.fnUntraced(function* (
     { notificationUrl, token },
     check,
   );
-  yield* evaluate(check);
+  yield* calendarValue(check);
   session.pushed = watching;
 });
 
@@ -247,15 +243,15 @@ function startSync(session: CalendarSession) {
     return current;
   }
   const sync = runSync(session).pipe(Effect.provideService(CurrentLane, "sync"));
-  const work = Effect.callback<void, Error | Superseded>((resume, signal) => {
+  const work = Effect.callback<void, Effect.Error<typeof sync>>((resume, signal) => {
     const done = measure(
       "calendar sync",
       "calendar.sync",
-      () => Effect.runPromise(sync, { signal }),
+      () => Effect.runPromiseExit(sync, { signal }),
       syncTags(accountId),
     ).then(
-      () => resume(Effect.void),
-      (error) => resume(Effect.fail(asError(error))),
+      (exit) => resume(exit),
+      (error) => resume(Effect.die(error)),
     );
     return Effect.promise(() => done);
   }).pipe(
@@ -264,7 +260,7 @@ function startSync(session: CalendarSession) {
     Effect.catch((error) =>
       Effect.sync(() => {
         if (!session.current()) return;
-        syncFailed("calendar", accountId, error, calendarErrorKind(accountId, error));
+        syncFailed("calendar", accountId, error, syncReason(error));
         logger.failure("calendar-sync", `${accountId} didn't sync`, error, syncTags(accountId));
       }),
     ),
@@ -294,9 +290,7 @@ export function syncAccountSoon(session: CalendarSession, delay = SETTLE_MS): vo
   );
 }
 
-export const calendarPushed = Effect.fnUntraced(function* (
-  email: string,
-): Effect.fn.Return<void, Error> {
+export const calendarPushed = Effect.fnUntraced(function* (email: string) {
   if (!isUserExtensionEnabled(manifest)) return;
   const current = captureBackend();
   const accounts = yield* listAccounts();
@@ -306,9 +300,7 @@ export const calendarPushed = Effect.fnUntraced(function* (
       startSync(calendarSession(account.id));
 });
 
-export const syncDueCalendars = Effect.fnUntraced(function* (
-  reason: "timer" | "asked" | "push",
-): Effect.fn.Return<void, Error> {
+export const syncDueCalendars = Effect.fnUntraced(function* (reason: "timer" | "asked" | "push") {
   if (!isUserExtensionEnabled(manifest)) return;
   const current = captureBackend();
   const live = realtime().state === "live";
@@ -345,7 +337,5 @@ export const forgetCalendarAccount = Effect.fnUntraced(function* (accountId: str
   const provider = providerForAccount(accountId);
   if (provider) Effect.runFork(provider.stopWatchingEvents(accountId).pipe(Effect.ignore));
   yield* store.removeAccount(accountId);
-  yield* evaluate(() => {
-    for (const listener of calendarRuntime().listeners) listener(accountId);
-  });
+  for (const listener of calendarRuntime().listeners) listener(accountId);
 }, undisturbed);

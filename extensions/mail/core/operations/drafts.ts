@@ -6,7 +6,7 @@ import { UserError } from "@otter/runtime/logger";
 import { guardSubmittedDraft } from "../storage/delivery-receipts.ts";
 import { readFor, mailActivity } from "../activity.ts";
 import { providerFor } from "../providers/index.ts";
-import { DraftChanged, type MailProvider } from "../providers/provider.ts";
+import type { MailProvider } from "../providers/provider.ts";
 import * as mailStore from "../storage/mail-store.ts";
 import { draftFingerprint, draftSession, mirrorDraft } from "./draft-sessions.ts";
 import { asString, parseAttachments, requiredMailbox, requiredString } from "./input.ts";
@@ -98,7 +98,7 @@ export const drafts = {
         );
         yield* evaluate(owner.assertActive);
         if (saved._tag === "Failure") {
-          if (saved.failure instanceof DraftChanged && draftId)
+          if (saved.failure._tag === "DraftChanged" && draftId)
             return yield* conflict(provider, accountId, draftId);
           return yield* Effect.fail(saved.failure);
         }

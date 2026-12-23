@@ -223,9 +223,7 @@ const storedList = S.StructWithRest(
 const readStoredList = S.decodeUnknownOption(S.fromJsonString(storedList));
 const readLists = S.decodeUnknownEffect(S.Array(S.Struct({ list: S.String })));
 
-export const getList = Effect.fnUntraced(function* (
-  accountId: string,
-): Effect.fn.Return<StoredList | null, Error> {
+export const getList = Effect.fnUntraced(function* (accountId: string) {
   const sql = yield* database;
   const [row] = yield* readLists(
     yield* sql`SELECT list FROM calendar_lists WHERE accountId = ${accountId}`,

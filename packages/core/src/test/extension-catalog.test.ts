@@ -29,7 +29,7 @@ import { claimPlatform, type Platform } from "@otter/runtime/platform";
 import { listConnectionsTool } from "@otter/extension-agents/core/tools/connections";
 import { runAgentTool } from "@otter/extension-agents/core/tools/index";
 import { gate } from "@otter/runtime/testing";
-import { startCore } from "../core.ts";
+import { startCore } from "../testing.ts";
 
 const run = Effect.runPromise;
 const owner = "copy-a";

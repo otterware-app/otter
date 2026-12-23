@@ -1,3 +1,4 @@
+import { ProviderRateLimited } from "@otter/contracts/failures";
 import { getKv, setKv } from "@otter/runtime/connections/state";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
@@ -28,7 +29,6 @@ const provider = {
   getSummaries: vi.fn<Promised<MailProvider["getSummaries"]>>(),
   scheduleSend: undefined as Promised<NonNullable<MailProvider["scheduleSend"]>> | undefined,
   cancelScheduledSend: vi.fn<Promised<NonNullable<MailProvider["cancelScheduledSend"]>>>(),
-  errorKind: () => null,
 };
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: () => mailProvider(provider),
@@ -346,9 +346,10 @@ it("protects the draft created during an ambiguous send, then allows a restored 
   expect(await send()).toEqual({ status: "uncertain" });
 });
 
-it("reuses the recovery draft after an explicit refusal", async () => {
-  provider.send.mockRejectedValueOnce(new Error("Refused"));
-  await expect(send()).rejects.toThrow("Refused");
+it("keeps the retry deadline when a rate-limited send saves a recovery draft", async () => {
+  const refusal = new ProviderRateLimited({ message: "Refused", retryAt: Date.now() + 60_000 });
+  provider.send.mockRejectedValueOnce(refusal);
+  await expect(send()).rejects.toBe(refusal);
   expect(await send()).toEqual(sent);
   expect(provider.saveDraft).toHaveBeenCalledOnce();
   expect(provider.sendDraft).toHaveBeenCalledWith(params.accountId, "draft", expect.any(Object));

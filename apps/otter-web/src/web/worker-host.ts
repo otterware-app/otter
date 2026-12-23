@@ -1,3 +1,4 @@
+import { defect, type Input, type Output } from "@otter/contracts/rpc/transport";
 import { reportLog } from "@otter/shared/error-reports";
 import type { FromWorker, PageEffect, PageRequests, ToWorker } from "./protocol";
 
@@ -9,7 +10,7 @@ export type ToHost =
   | { type: "hello" }
   | { type: "resume" }
   | { type: "depart"; tab: string }
-  | { type: "invoke"; host?: string; tab: string; id: number; channel: string; params: unknown }
+  | { type: "rpc"; host: string; tab: string; message: Input }
   | {
       type: "reply";
       host?: string;
@@ -20,10 +21,10 @@ export type ToHost =
     };
 
 export type ToPage =
-  | { type: "host"; host: string; routed?: true }
+  | { type: "host"; host: string; rpc: true }
   | { type: "failed"; tab?: typeof ALL_TABS; error: string }
   | { type: "event"; tab?: typeof ALL_TABS; channel: string; params: unknown }
-  | { type: "result"; tab: string; id: number; result?: unknown; error?: string }
+  | { type: "response"; host: string; tab: string; response: Output }
   | {
       type: "request";
       tab: string;
@@ -38,31 +39,6 @@ export type ToPage =
 export const disconnected = "The tab that requested this action closed.";
 export const reload = "Reload all open Otter tabs before continuing this action.";
 
-// These calls require per-invocation popup routing or the current delivery result shape.
-export function needsCurrentPeer(channel: string) {
-  return (
-    channel === "gmail:sendMessage" ||
-    channel === "gmail:scheduleMessage" ||
-    channel === "gmail:addAccount" ||
-    channel === "gmail:addOutlookAccount" ||
-    channel === "todoist:signIn" ||
-    channel === "connections:connect" ||
-    channel === "connections:reauthorize"
-  );
-}
-
-function awaitsTaskEvent(params: unknown) {
-  return (
-    typeof params === "object" &&
-    params !== null &&
-    "taskId" in params &&
-    typeof params.taskId === "string" &&
-    params.taskId.length > 0
-  );
-}
-
-const oneUseId = () => crypto.randomUUID();
-
 export function hostWorker(
   worker: Worker,
   tab: string,
@@ -70,7 +46,7 @@ export function hostWorker(
   release: (wasReady: boolean) => void,
 ) {
   const host = crypto.randomUUID();
-  const calls = new Map<number, { tab: string; id: number; legacy: boolean }>();
+  const calls = new Map<number, { tab: string; id: number }>();
   const requests = new Map<
     number | string,
     {
@@ -85,7 +61,7 @@ export function hostWorker(
   const { signal } = lifetime;
   let ready = false;
   const post = (message: ToWorker) => worker.postMessage(message, []);
-  const announce = () => deliver({ type: "host", host, routed: true });
+  const announce = () => deliver({ type: "host", host, rpc: true });
 
   function close(reason?: string) {
     if (signal.aborted) return;
@@ -93,11 +69,6 @@ export function hostWorker(
     worker.terminate();
     for (const request of requests.values()) clearTimeout(request.timeout);
     requests.clear();
-    if (reason !== undefined) {
-      for (const call of calls.values()) {
-        if (call.legacy) deliver({ type: "result", tab: call.tab, id: call.id, error: reason });
-      }
-    }
     calls.clear();
     release(ready);
     if (reason !== undefined) deliver({ type: "failed", error: reason });
@@ -121,43 +92,39 @@ export function hostWorker(
     }
   }
 
-  function invoke(message: Extract<ToHost, { type: "invoke" }>) {
+  function rpc({ tab, host: to, message }: Extract<ToHost, { type: "rpc" }>) {
     if (!ready) return;
-    const legacy = message.host === undefined;
-    if (!legacy && message.host !== host) {
-      announce();
-      return;
-    }
-    const answer = { type: "result", id: message.id, tab: message.tab } as const;
-    const callerNeedsCurrentPeer =
-      awaitsTaskEvent(message.params) || needsCurrentPeer(message.channel);
-    if (legacy && callerNeedsCurrentPeer) {
-      deliver({ ...answer, error: reload });
+    if (to !== host) return announce();
+    if (message._tag !== "Request") {
+      for (const [id, call] of calls) {
+        if (call.tab === tab && call.id === message.requestId) {
+          post({ type: "rpc", message: { ...message, requestId: id } });
+          break;
+        }
+      }
       return;
     }
     const id = nextId++;
-    calls.set(id, { tab: message.tab, id: message.id, legacy });
+    calls.set(id, { tab, id: Number(message.id) });
     try {
-      post({ type: "invoke", id, channel: message.channel, params: message.params });
+      post({ type: "rpc", message: { ...message, id } });
     } catch (error) {
       calls.delete(id);
-      deliver({ ...answer, error: String(error) });
+      deliver({ type: "response", host, tab, response: defect(message.id, error) });
     }
   }
 
   function acceptReply(message: Extract<ToHost, { type: "reply" }>) {
     const request = requests.get(message.id);
     if (!request) return;
-    const echoesOnlyItsOneUseId =
-      typeof message.id === "string" && message.host === undefined && message.tab === undefined;
-    const fromRequestedTab = message.host === host && message.tab === request.tab;
-    if (echoesOnlyItsOneUseId || fromRequestedTab) finish(message.id, message);
+    if (message.host === host && message.tab === request.tab) finish(message.id, message);
   }
 
   function forgetTab(tab: string) {
     for (const [id, call] of calls) {
       if (call.tab !== tab) continue;
       calls.delete(id);
+      post({ type: "rpc", message: { _tag: "Interrupt", requestId: id } });
       cancelRequests(id);
     }
   }
@@ -168,8 +135,8 @@ export function hostWorker(
       case "hello":
         if (ready) announce();
         break;
-      case "invoke":
-        invoke(message);
+      case "rpc":
+        rpc(message);
         break;
       case "reply":
         acceptReply(message);
@@ -183,13 +150,6 @@ export function hostWorker(
     }
   }
 
-  function settleCall({ id, result, error }: Extract<FromWorker, { type: "result" }>) {
-    const call = calls.get(id);
-    calls.delete(id);
-    cancelRequests(id);
-    if (call) deliver({ type: "result", tab: call.tab, id: call.id, result, error });
-  }
-
   function askPage({ origin, id, kind, params }: Extract<FromWorker, { type: "request" }>) {
     const call = origin === undefined ? undefined : calls.get(origin);
     if (origin !== undefined && !call) {
@@ -197,7 +157,7 @@ export function hostWorker(
       return;
     }
     const target = call?.tab ?? tab;
-    const key = call?.legacy ? oneUseId() : id;
+    const key = id;
     const timeout = setTimeout(
       () => finish(key, { error: "The Otter tab didn't respond in time." }),
       PAGE_TIMEOUT_MS,
@@ -230,9 +190,23 @@ export function hostWorker(
       case "failed":
         close(message.error);
         break;
-      case "result":
-        settleCall(message);
+      case "rpc": {
+        const { response } = message;
+        const id = Number(response.requestId);
+        const call = calls.get(id);
+        if (response._tag === "Exit") {
+          calls.delete(id);
+          cancelRequests(id);
+        }
+        if (call)
+          deliver({
+            type: "response",
+            host,
+            tab: call.tab,
+            response: { ...response, requestId: call.id },
+          });
         break;
+      }
       case "event":
         deliver({ type: "event", channel: message.channel, params: message.params });
         break;

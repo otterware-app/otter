@@ -1,4 +1,5 @@
 import * as Data from "effect/Data";
+import type { CalendarSyncFailure } from "./providers/provider.ts";
 import type { CalendarWatchResponse } from "@otter/contracts/relay";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
@@ -43,7 +44,7 @@ export const calendarRuntime = backendCache(() => ({
     fired: new Map<string, number>(),
   },
   running: jobsByKey<CalendarSession>(),
-  covering: jobsByKey<CalendarState, void, Error>(),
+  covering: jobsByKey<CalendarState, void, CalendarSyncFailure>(),
   listeners: new Set<(accountId: string) => void>(),
   turnedOff: new Set<string>(),
 }));

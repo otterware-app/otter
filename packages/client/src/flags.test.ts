@@ -1,3 +1,4 @@
+import { testPort } from "./testing.ts";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { LAB_FLAGS_BY_ID, type ReleaseTrack } from "@otter/contracts/flags";
 
@@ -29,7 +30,10 @@ beforeEach(() => {
   storage.clear();
   invoke.mockClear();
   track = undefined;
-  (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke, on: () => () => {} };
+  (globalThis as { desktopBridge?: unknown }).desktopBridge = {
+    rpc: testPort(invoke),
+    on: () => () => {},
+  };
 });
 
 it("reads defaults, and the track as stable without the host saying", async () => {

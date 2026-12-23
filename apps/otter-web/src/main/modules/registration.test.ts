@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 // @vitest-environment jsdom
 import { setHost } from "@otter/client/host";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -11,7 +12,7 @@ it("registers each shipped workspace once in manifest order and retains the rail
     platform: "darwin",
     features: { browser: true, translation: true },
     on: () => () => {},
-    invoke: async () => undefined,
+    rpc: testPort(async () => undefined),
   });
   setHost({
     storage: { get: () => null, set: () => {} },

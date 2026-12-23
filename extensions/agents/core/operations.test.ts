@@ -6,7 +6,7 @@ import * as Exit from "effect/Exit";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { bindAccountEvents } from "@otter/runtime/account-copy";
-import { createRouter } from "@otter/runtime/ipc";
+import { operationRegistry } from "@otter/runtime/operations";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { turnChat } from "./turn-chats.ts";
 
@@ -56,8 +56,8 @@ vi.mock("@otter/runtime/identity/realtime", () => ({
 }));
 const { agentOperations } = await import("./operations.ts");
 const scope = Scope.makeUnsafe();
-const router = createRouter();
-router.bind("agent", await Effect.runPromise(Scope.provide(agentOperations, scope)));
+const registry = operationRegistry();
+registry.bind("agent", await Effect.runPromise(Scope.provide(agentOperations, scope)));
 afterAll(() => Effect.runPromise(Scope.close(scope, Exit.void)));
 
 const write = vi.fn(async () => {});
@@ -67,7 +67,7 @@ beforeEach(() => {
   bindAccountEvents("current");
 });
 const call = (name: keyof AgentOperations, params: unknown) =>
-  Effect.runPromise(router.request("agent:" + name, params));
+  Effect.runPromise(registry.request("agent:" + name, params));
 const ref = { owner: "current", provider: " home " };
 const task = { name: " Brief ", prompt: " Go ", schedule: { kind: "every", everyMs: 60_000 } };
 

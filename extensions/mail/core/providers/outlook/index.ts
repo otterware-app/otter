@@ -6,10 +6,10 @@ import { OUTLOOK_SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/microsoft";
 import { isSignedIn } from "@otter/runtime/connections/sign-in-state";
 import { captureMailbox, sharedMailbox } from "@otter/runtime/connections/account-store";
 import * as mailStore from "../../storage/mail-store.ts";
-import type { MailProvider } from "../provider.ts";
+import { mailRequest, type MailProvider, mailFailure } from "../provider.ts";
 
 import { forgetFolders, labelsOf, readMailbox } from "./folders.ts";
-import { describeError, errorKind, isCoolingDown } from "@otter/runtime/connections/graph";
+import { isCoolingDown } from "@otter/runtime/connections/graph";
 import * as messages from "./messages.ts";
 
 import * as search from "./search.ts";
@@ -30,44 +30,45 @@ export const outlookProvider: MailProvider = {
     yield* evaluate(owner.assertActive);
     forgetOutlookSync(accountId);
     forgetFolders(accountId);
-  }),
+  }, Effect.mapError(mailFailure)),
 
-  sync: syncOutlook,
-  needsBackfill,
-  backfill: backfillOutlook,
+  sync: mailRequest(syncOutlook),
+  needsBackfill: mailRequest(needsBackfill),
+  backfill: mailRequest(backfillOutlook),
   isCoolingDown,
-  errorKind,
-  describeError,
 
-  watchViaRelay: (accountId) => renewSubscription(accountId),
+  watchViaRelay: (accountId) => renewSubscription(accountId).pipe(Effect.mapError(mailFailure)),
 
   listLabels: (accountId) =>
-    Effect.flatMap(readMailbox(accountId), (mailbox) => labelsOf(accountId, mailbox)),
-  getSummaries: messages.getSummaries,
-  getMessage: messages.getMessage,
-  webLink: (accountId, _threadId, messageId) => messages.getWebLink(accountId, messageId),
-  fetchAttachment: messages.fetchAttachment,
-  getReplyHeaders: messages.getReplyHeaders,
-  getUnsubscribeHeaders: messages.getUnsubscribeHeaders,
-  listIds: search.listIds,
+    Effect.flatMap(readMailbox(accountId), (mailbox) => labelsOf(accountId, mailbox)).pipe(
+      Effect.mapError(mailFailure),
+    ),
+  getSummaries: mailRequest(messages.getSummaries),
+  getMessage: mailRequest(messages.getMessage),
+  webLink: (accountId, _threadId, messageId) =>
+    messages.getWebLink(accountId, messageId).pipe(Effect.mapError(mailFailure)),
+  fetchAttachment: mailRequest(messages.fetchAttachment),
+  getReplyHeaders: mailRequest(messages.getReplyHeaders),
+  getUnsubscribeHeaders: mailRequest(messages.getUnsubscribeHeaders),
+  listIds: mailRequest(search.listIds),
   search: (accountId, q, pageToken, maxResults) =>
     Effect.flatMap(mailStore.getLabels(accountId), (labels) =>
       search.search(accountId, q, pageToken, maxResults, labels),
-    ),
+    ).pipe(Effect.mapError(mailFailure)),
 
-  modifyMessage: writes.modifyMessage,
-  modifyThread: writes.modifyThread,
-  trashMessage: writes.trashMessage,
-  trashThread: writes.trashThread,
-  untrashMessage: writes.untrashMessage,
-  untrashThread: writes.untrashThread,
-  markRead: writes.markRead,
-  deleteForever: writes.deleteForever,
-  emptyFolder: writes.emptyFolder,
+  modifyMessage: mailRequest(writes.modifyMessage),
+  modifyThread: mailRequest(writes.modifyThread),
+  trashMessage: mailRequest(writes.trashMessage),
+  trashThread: mailRequest(writes.trashThread),
+  untrashMessage: mailRequest(writes.untrashMessage),
+  untrashThread: mailRequest(writes.untrashThread),
+  markRead: mailRequest(writes.markRead),
+  deleteForever: mailRequest(writes.deleteForever),
+  emptyFolder: mailRequest(writes.emptyFolder),
 
-  createLabel: writes.createLabel,
-  updateLabel: writes.updateLabel,
-  deleteLabel: writes.deleteLabel,
+  createLabel: mailRequest(writes.createLabel),
+  updateLabel: mailRequest(writes.updateLabel),
+  deleteLabel: mailRequest(writes.deleteLabel),
 
   send: (accountId, mail, context) => send.send(accountId, mail, undefined, context),
   sendDraft: send.sendDraft,
@@ -77,7 +78,7 @@ export const outlookProvider: MailProvider = {
 
   saveDraft: send.saveDraft,
   deleteDraft: send.deleteDraft,
-  getDraftVersion: send.getDraftVersion,
-  getDraftRevision: send.getDraftRevision,
-  findDraftId: send.findDraftId,
+  getDraftVersion: mailRequest(send.getDraftVersion),
+  getDraftRevision: mailRequest(send.getDraftRevision),
+  findDraftId: mailRequest(send.findDraftId),
 };

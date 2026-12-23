@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 import type { BrowserStreamHandlers, BrowserStreamView } from "../../client/agent-browser.ts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createWebBrowserSession, type WebBrowserSessionState } from "./session";
@@ -34,7 +35,7 @@ describe("web live browser session visibility lifecycle", () => {
       }
       if (channel === "agent:browserInput") {
         inputCalls.push(params);
-        return {};
+        return { ok: true };
       }
       if (channel === "agent:browserEvents") {
         eventsCalls += 1;
@@ -46,7 +47,7 @@ describe("web live browser session visibility lifecycle", () => {
       }
       return null;
     });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: WebBrowserSessionState[] = [];
     const openedViews: BrowserStreamView[] = [];
@@ -164,7 +165,7 @@ describe("web live browser session visibility lifecycle", () => {
             resolveFirstTake = resolve;
           });
           timeline.push("take1:end");
-          return {};
+          return { ok: true };
         }
         if (params.take === false) {
           timeline.push("release:start");
@@ -172,16 +173,16 @@ describe("web live browser session visibility lifecycle", () => {
             resolveRelease = resolve;
           });
           timeline.push("release:end");
-          return {};
+          return { ok: true };
         }
         if (params.take === true) {
           timeline.push("take2:start");
-          return {};
+          return { ok: true };
         }
       }
       return null;
     });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: WebBrowserSessionState[] = [];
     let latestHandlers: BrowserStreamHandlers | undefined;
@@ -267,18 +268,18 @@ describe("web live browser session visibility lifecycle", () => {
           await new Promise<void>((resolve) => {
             resolveFirstTake = resolve;
           });
-          return {};
+          return { ok: true };
         }
         if (params.take === false) {
           await new Promise<void>((resolve) => {
             resolveRelease = resolve;
           });
-          return {};
+          return { ok: true };
         }
       }
       return null;
     });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: WebBrowserSessionState[] = [];
     let latestHandlers: BrowserStreamHandlers | undefined;
@@ -351,7 +352,7 @@ describe("web live browser session visibility lifecycle", () => {
       if (channel === "agent:browserInput") {
         if (params.take === true && timeline.length === 0) {
           timeline.push("mount1:take");
-          return {};
+          return { ok: true };
         }
         if (params.take === false) {
           timeline.push("mount1:release:start");
@@ -359,7 +360,7 @@ describe("web live browser session visibility lifecycle", () => {
             resolveRelease = resolve;
           });
           timeline.push("mount1:release:end");
-          return {};
+          return { ok: true };
         }
         if (params.take === true) {
           timeline.push("mount2:take:start");
@@ -367,12 +368,12 @@ describe("web live browser session visibility lifecycle", () => {
             resolveRemountTake = resolve;
           });
           timeline.push("mount2:take:end");
-          return {};
+          return { ok: true };
         }
       }
       return null;
     });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     let handlers1: BrowserStreamHandlers | undefined;
     const session1 = createWebBrowserSession({
@@ -483,22 +484,22 @@ describe("web live browser session visibility lifecycle", () => {
       if (channel === "agent:browserInput") {
         if (params.take === true) {
           takeCount += 1;
-          if (takeCount === 1) return {};
+          if (takeCount === 1) return { ok: true };
           await new Promise<void>((resolve) => {
             resolveSecondTake = resolve;
           });
-          return {};
+          return { ok: true };
         }
         if (params.take === false) {
           await new Promise<void>((resolve) => {
             resolveRelease = resolve;
           });
-          return {};
+          return { ok: true };
         }
       }
       return null;
     });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: WebBrowserSessionState[] = [];
     const sentEvents: unknown[] = [];
@@ -579,9 +580,9 @@ describe("remote browser file chooser", () => {
         return { targetId: tab, url: "wss://gateway.example/stream" };
       if (channel === "agent:browserEvents") return new Promise(() => {});
       if (channel === "agent:browserUpload") uploads.push(params);
-      return {};
+      return { ok: true };
     };
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
     let handlers!: BrowserStreamHandlers;
     const session = createWebBrowserSession({
       provider: "openclaw",

@@ -253,7 +253,7 @@ const productServices = new Map([
 function runtimeEntry(owner: string, entry: string, test: boolean) {
   const product = productServices.get(owner);
   if (!product) return false;
-  if (test && ["testing", "ipc"].includes(entry)) return true;
+  if (test && ["testing", "operations"].includes(entry)) return true;
   return (
     product.has(entry) ||
     (["agents", "mail", "calendar"].includes(owner) && runtimeServices.has(entry))
@@ -515,7 +515,7 @@ test("products cannot reach into each other's data, runtime internals or another
     ["extensions/agents/core/tool.ts", "@otter/extension-calendar/core/operations"],
     ["extensions/mail/ui/reader.tsx", "@otter/runtime/connections/account-store"],
     ["extensions/mail/client/use-mail.ts", "@otter/extension-agents/ui/chat-url"],
-    ["extensions/translation/core/index.ts", "@otter/runtime/ipc"],
+    ["extensions/translation/core/index.ts", "@otter/runtime/operations"],
     ["extensions/translation/core/index.ts", "@otter/runtime/identity/account-sync"],
     ["extensions/browser/core/index.ts", "@otter/runtime/connections/account-store"],
     ["extensions/mail/core/index.ts", "@otter/runtime/identity/account-sync"],

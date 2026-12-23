@@ -1,3 +1,5 @@
+import { syncReason } from "@otter/runtime/connections/provider-failure";
+import { isNotFound, ProviderTimedOut } from "@otter/contracts/failures";
 import { undisturbed } from "@otter/runtime/sql-client";
 import type { MessageDetail } from "@otter/contracts/mail-model";
 import * as Cause from "effect/Cause";
@@ -67,8 +69,7 @@ const download = Effect.fn("Mail.downloadMessage")(function* (
     Effect.gen(function* () {
       if (!session.current()) return null;
       if (result._tag === "Failure") {
-        if (provider.errorKind(result.failure) !== "notFound")
-          return yield* Effect.fail(result.failure);
+        if (!isNotFound(result.failure)) return yield* Effect.fail(result.failure);
         yield* forgetMessage(
           accountId,
           provider.currentMessageId?.(accountId, messageId) ?? messageId,
@@ -94,7 +95,7 @@ const explicitRead = Effect.fn("Mail.explicitRead")(function* (
   const result = yield* provider.getMessage(accountId, messageId, opened).pipe(
     Effect.timeoutOrElse({
       duration: OPEN_TIMEOUT_MS,
-      orElse: () => Effect.fail(new DOMException("The request timed out.", "TimeoutError")),
+      orElse: () => Effect.fail(new ProviderTimedOut({ message: "The request timed out." })),
     }),
     Effect.result,
   );
@@ -102,9 +103,9 @@ const explicitRead = Effect.fn("Mail.explicitRead")(function* (
   const outcome =
     result._tag === "Success"
       ? "ok"
-      : result.failure.name === "TimeoutError"
+      : result.failure._tag === "ProviderTimedOut"
         ? "timedOut"
-        : (provider.errorKind(result.failure) ?? "failed");
+        : (syncReason(result.failure) ?? "failed");
   if ((outcome !== "ok" && outcome !== "notFound") || ms > SLOW_MS) {
     logger.info("mail", `opening a message: ${outcome}`, { provider: provider.kind, ms, steps });
   }

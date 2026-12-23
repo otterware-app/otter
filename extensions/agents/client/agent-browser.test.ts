@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   awaitBrowserRelease,
@@ -186,7 +187,7 @@ it("drops pending file bytes, view results and input when the account changes", 
   vi.useFakeTimers();
   set({ owner: { id: "copy-a", userId: "a", legacy: false } });
   const invoke = vi.fn(async () => ({ targetId: "tab", url: "wss://example.test/stream" }));
-  (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+  (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
   const target = { targetId: "tab" };
   const hold = holdBrowser("agent", target, vi.fn());
   const pending = chooseBrowserFiles("agent", target, [
@@ -224,7 +225,7 @@ it("releases a tab after a pending take is acknowledged", async () => {
     acknowledge = resolve;
   });
   const invoke = vi.fn().mockReturnValueOnce(taking).mockResolvedValue(undefined);
-  (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+  (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
   const hold = holdBrowser("openclaw", { targetId: "t" }, vi.fn());
   const released = hold.release();
 
@@ -246,7 +247,7 @@ it("serializes delayed control releases across viewer remounts per (provider, pr
   const invoke = vi.fn(async (_channel: string, params: Record<string, unknown>) => {
     if (params.take === true && timeline.length === 0) {
       timeline.push("mount1:take");
-      return {};
+      return { ok: true };
     }
     if (params.take === false) {
       timeline.push("mount1:release:start");
@@ -254,15 +255,15 @@ it("serializes delayed control releases across viewer remounts per (provider, pr
         finishRelease = resolve;
       });
       timeline.push("mount1:release:end");
-      return {};
+      return { ok: true };
     }
     if (params.take === true) {
       timeline.push("mount2:take");
-      return {};
+      return { ok: true };
     }
-    return {};
+    return { ok: true };
   });
-  (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+  (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
   const target = { targetId: "tab-ios", profile: "openclaw" };
   const key = browserReleaseKey("openclaw", target);
@@ -301,7 +302,7 @@ it("serializes delayed control releases across viewer remounts per (provider, pr
   ]);
   expect(pendingBrowserRelease(key)).toBeUndefined();
 
-  invoke.mockResolvedValue({});
+  invoke.mockResolvedValue({ ok: true });
   await hold2.release();
 });
 
@@ -325,7 +326,7 @@ describe("following the agent's tab", () => {
       async (_channel: string, _params: { since?: number }) =>
         answers.shift() ?? new Promise(() => {}),
     );
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
     const events: unknown[] = [];
     const stop = followBrowser(
       "openclaw",
@@ -354,7 +355,7 @@ describe("live browser viewer lifecycle", () => {
       .fn()
       .mockRejectedValueOnce(new Error("Can't reach the gateway."))
       .mockResolvedValueOnce({ targetId: "tab-2", url: "wss://gw/screencast/2" });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const onChanged = vi.fn();
     const cancel = checkBrowserTabSwitch("openclaw", "s1", "tab-1", onChanged);
@@ -380,7 +381,7 @@ describe("live browser viewer lifecycle", () => {
         url: "wss://gw/screencast/b",
         page: "https://b.example",
       });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const onChanged = vi.fn();
     const cancel = checkBrowserTabSwitch("openclaw", "s1", "tab-a", onChanged);
@@ -402,7 +403,7 @@ describe("live browser viewer lifecycle", () => {
   it("cancels pending tab-switch retries cleanly", async () => {
     vi.useFakeTimers();
     const invoke = vi.fn().mockRejectedValue(new Error("Gateway restarting"));
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const onChanged = vi.fn();
     const cancel = checkBrowserTabSwitch("openclaw", "s1", "tab-1", onChanged);
@@ -423,7 +424,7 @@ describe("live browser viewer lifecycle", () => {
         url: "wss://gw/screencast/1",
         page: "https://example.com",
       });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: BrowserViewerState[] = [];
     let streamHandlers: BrowserStreamHandlers | undefined;
@@ -472,7 +473,7 @@ describe("live browser viewer lifecycle", () => {
       url: "wss://gw/screencast/1",
       page: "https://start.example",
     });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: BrowserViewerState[] = [];
     let streamHandlers: BrowserStreamHandlers | undefined;
@@ -507,7 +508,7 @@ describe("live browser viewer lifecycle", () => {
   it("settles to closed when a browser step finishes without opening a tab", async () => {
     vi.useFakeTimers();
     const invoke = vi.fn().mockResolvedValue(null);
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: BrowserViewerState[] = [];
     const controller = createBrowserViewController({
@@ -539,7 +540,7 @@ describe("live browser viewer lifecycle", () => {
       url: "wss://gw/screencast/1",
       page: "https://done.example",
     });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: BrowserViewerState[] = [];
     let streamHandlers: BrowserStreamHandlers | undefined;
@@ -593,7 +594,7 @@ describe("live browser viewer lifecycle", () => {
         url: "wss://gw/screencast/host",
         page: "https://host.example",
       });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: BrowserViewerState[] = [];
     let streamHandlers: BrowserStreamHandlers | undefined;
@@ -654,7 +655,7 @@ describe("live browser viewer lifecycle", () => {
         url: "wss://gw/screencast/2b",
         page: "https://two.example",
       });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: BrowserViewerState[] = [];
     const openedViews: BrowserStreamView[] = [];
@@ -726,7 +727,7 @@ describe("live browser viewer lifecycle", () => {
         url: "wss://gw/screencast/1",
         page: "https://launching.example",
       });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: BrowserViewerState[] = [];
     let streamHandlers: BrowserStreamHandlers | undefined;
@@ -773,7 +774,7 @@ describe("live browser viewer lifecycle", () => {
   it("bounds pending retries when browsing is false and settles to closed", async () => {
     vi.useFakeTimers();
     const invoke = vi.fn().mockResolvedValue({ url: null, pending: true });
-    (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke };
+    (globalThis as { desktopBridge?: unknown }).desktopBridge = { rpc: testPort(invoke) };
 
     const states: BrowserViewerState[] = [];
     const controller = createBrowserViewController({

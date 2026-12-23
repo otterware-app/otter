@@ -11,12 +11,14 @@ import * as S from "effect/Schema";
 import * as Option from "effect/Option";
 import { readableItems } from "@otter/shared/schema";
 
-import { evaluate, attempt, saveAgentSettings } from "@otter/core/extension-kit";
-import type {
-  AgentContext,
-  AgentId,
-  ChatSessionMessage,
-  ScheduleSupport,
+import {
+  evaluate,
+  attempt,
+  saveAgentSettings,
+  type AgentContext,
+  type AgentId,
+  type ChatSessionMessage,
+  type ScheduleSupport,
 } from "@otter/core/extension-kit";
 import type {
   DeliveryChannel,
@@ -35,8 +37,10 @@ import {
   type RawSession,
   type Ready,
   request,
+  timeout,
   field,
   readError,
+  hermesFailure,
   refusal,
 } from "./http.ts";
 import type { HermesSettings } from "./settings.ts";
@@ -192,19 +196,20 @@ const jobsRequest = Effect.fnUntraced(function* (
   });
   if (!response.ok) {
     const message = yield* readError(response, `Hermes answered ${response.status}.`);
-    if (response.status === 404 && path.startsWith("/"))
+    const failure = hermesFailure(response, message);
+    if (failure._tag === "ProviderNotFound" && path.startsWith("/"))
       return yield* refusal(response, "That task is gone from Hermes.");
-    if (response.status === 404 || response.status === 501)
+    if (failure._tag === "ProviderNotFound" || failure.code === "NOT_IMPLEMENTED")
       return yield* refusal(
         response,
         "This Hermes doesn't run scheduled tasks. Update it to manage them here.",
       );
-    return yield* refusal(response, message);
+    return yield* failure;
   }
   return yield* attempt((): Promise<unknown> => response.json()).pipe(
     Effect.orElseSucceed(() => ({})),
   );
-}, Effect.timeout(JOBS_TIMEOUT_MS));
+}, timeout(JOBS_TIMEOUT_MS));
 
 export const listJobs = (ready: Ready) =>
   jobsRequest(ready, "?include_disabled=true").pipe(Effect.flatMap(readJobsSchema));

@@ -20,12 +20,17 @@ import { SyncCancelled } from "./connections/requests.ts";
 import * as Effect from "effect/Effect";
 import { bindAccountEvents } from "./account-copy.ts";
 import { evaluate } from "./effects.ts";
-import { createRouter, transport } from "./ipc.ts";
+import { operationRegistry } from "./operations.ts";
 
-const router = createRouter();
+const registry = operationRegistry();
 const handle = (channel: string, handler: () => never) =>
-  router.contribute(channel, () => evaluate(handler));
-const { call: callHandler } = transport(router, Effect.runPromise);
+  registry.contribute(channel, () => evaluate(handler));
+import { reportFailure } from "./support/operation-errors.ts";
+const callHandler = async (channel: string, params: unknown) => {
+  const error = await Effect.runPromise(Effect.flip(registry.request(channel, params)));
+  reportFailure(channel, params, error);
+  return error.message;
+};
 import { MailProtocolError, NeedsPassword } from "./connections/protocol-errors.ts";
 
 describe("a handler that fails", () => {
@@ -35,9 +40,9 @@ describe("a handler that fails", () => {
     handle("test:broken", () => {
       throw new Error("Google OAuth authorization failed: invalid_grant");
     });
-    expect(await callHandler("test:broken", undefined)).toEqual({
-      error: "Google OAuth authorization failed: invalid_grant",
-    });
+    expect(await callHandler("test:broken", undefined)).toBe(
+      "Google OAuth authorization failed: invalid_grant",
+    );
     expect(logger.failure).toHaveBeenCalledOnce();
   });
 
@@ -68,23 +73,23 @@ describe("a handler that fails", () => {
     handle("test:removed", () => {
       throw cancellation;
     });
-    expect(await callHandler("test:removed", undefined)).toEqual({ error: cancellation.message });
+    expect(await callHandler("test:removed", undefined)).toBe(cancellation.message);
     expect(logger.failure).not.toHaveBeenCalled();
   });
 
   it("doesn't report a sign-in the user left or cancelled, and keeps its message", async () => {
     handle("test:timedOut", () => {
-      throw new SignInTimedOutError("Google sign-in timed out. Try adding the account again.");
+      throw new SignInTimedOutError({
+        message: "Google sign-in timed out. Try adding the account again.",
+      });
     });
     handle("test:cancelled", () => {
       throw new SignInCancelledError();
     });
-    expect(await callHandler("test:timedOut", undefined)).toEqual({
-      error: "Google sign-in timed out. Try adding the account again.",
-    });
-    expect(await callHandler("test:cancelled", undefined)).toEqual({
-      error: "Sign-in was cancelled.",
-    });
+    expect(await callHandler("test:timedOut", undefined)).toBe(
+      "Google sign-in timed out. Try adding the account again.",
+    );
+    expect(await callHandler("test:cancelled", undefined)).toBe("Sign-in was cancelled.");
     expect(logger.failure).not.toHaveBeenCalled();
     expect(logger.info).toHaveBeenCalledOnce();
   });
@@ -102,12 +107,12 @@ describe("a handler that fails", () => {
         },
       );
     });
-    expect(await callHandler("test:noPassword", undefined)).toEqual({
-      error: "Enter the password for me@icloud.com to sync it.",
-    });
-    expect(await callHandler("test:refused", undefined)).toEqual({
-      error: "imap.mail.me.com didn't accept the password for me. It needs an app password.",
-    });
+    expect(await callHandler("test:noPassword", undefined)).toBe(
+      "Enter the password for me@icloud.com to sync it.",
+    );
+    expect(await callHandler("test:refused", undefined)).toBe(
+      "imap.mail.me.com didn't accept the password for me. It needs an app password.",
+    );
     expect(logger.failure).not.toHaveBeenCalled();
     expect(logger.info).toHaveBeenCalledTimes(2);
   });
@@ -124,48 +129,45 @@ describe("a handler that fails", () => {
 });
 
 it("checks an agent request's active copy without forwarding the owner to a provider", async () => {
-  const router = createRouter();
+  const registry = operationRegistry();
   const run = vi.fn((params: unknown) => Effect.succeed(params));
-  router.contribute("fixture:connect", run, true);
-  router.bind("agent", { cancel: () => Effect.succeed({ ok: true }) });
-  const { call } = transport(router, Effect.runPromise);
+  registry.contribute("fixture:connect", run, true);
+  registry.bind("agent", { cancel: () => Effect.succeed({ ok: true }) });
+  const call = (name: string, input: unknown) => Effect.runPromise(registry.request(name, input));
   bindAccountEvents("first");
   const payload = { provider: "same", requestId: "ask", owner: "first" };
   await expect(call("fixture:connect", payload)).resolves.toEqual({
-    result: { provider: "same", requestId: "ask" },
+    provider: "same",
+    requestId: "ask",
   });
   bindAccountEvents("first", false);
-  await expect(call("fixture:connect", payload)).resolves.toEqual({
-    error: "The Otter account changed.",
-  });
+  await expect(call("fixture:connect", payload)).rejects.toThrow("The Otter account changed.");
   bindAccountEvents("second");
-  await expect(call("agent:cancel", payload)).resolves.toEqual({
-    error: "The Otter account changed.",
-  });
+  await expect(call("agent:cancel", payload)).rejects.toThrow("The Otter account changed.");
   expect(run).toHaveBeenCalledOnce();
   bindAccountEvents();
 });
 
 it("only accepts standalone requests when there is no active or retained copy", async () => {
-  const router = createRouter();
+  const registry = operationRegistry();
   const run = vi.fn((params: unknown) => Effect.succeed(params));
-  router.contribute("fixture:add", run, true);
-  const { call } = transport(router, Effect.runPromise);
+  registry.contribute("fixture:add", run, true);
+  const call = (name: string, input: unknown) => Effect.runPromise(registry.request(name, input));
   const request = () => call("fixture:add", { owner: null, title: "Test" });
   bindAccountEvents();
-  await expect(request()).resolves.toEqual({ result: { title: "Test" } });
+  await expect(request()).resolves.toEqual({ title: "Test" });
   for (const active of [true, false]) {
     bindAccountEvents("first", active);
-    await expect(request()).resolves.toEqual({ error: "The Otter account changed." });
+    await expect(request()).rejects.toThrow("The Otter account changed.");
   }
   expect(run).toHaveBeenCalledOnce();
   bindAccountEvents();
 });
 
 it("discards a late reply even if the owner reconnects to the same copy", async () => {
-  const router = createRouter();
+  const registry = operationRegistry();
   bindAccountEvents("first");
-  router.contribute(
+  registry.contribute(
     "fixture:connect",
     () =>
       Effect.sync(() => {
@@ -175,9 +177,9 @@ it("discards a late reply even if the owner reconnects to the same copy", async 
       }),
     true,
   );
-  const { call } = transport(router, Effect.runPromise);
-  await expect(call("fixture:connect", { owner: "first" })).resolves.toEqual({
-    error: "The Otter account changed.",
-  });
+  const call = (name: string, input: unknown) => Effect.runPromise(registry.request(name, input));
+  await expect(call("fixture:connect", { owner: "first" })).rejects.toThrow(
+    "The Otter account changed.",
+  );
   bindAccountEvents();
 });

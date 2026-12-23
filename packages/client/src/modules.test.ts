@@ -1,3 +1,4 @@
+import { testPort } from "./testing.ts";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import type { ModuleManifest } from "@otter/contracts/modules";
 
@@ -31,7 +32,10 @@ const mail: ModuleManifest = { id: "mail", title: "Mail", description: "", home:
 beforeEach(() => {
   storage.clear();
   invoke.mockClear();
-  (globalThis as { desktopBridge?: unknown }).desktopBridge = { invoke, on: () => () => {} };
+  (globalThis as { desktopBridge?: unknown }).desktopBridge = {
+    rpc: testPort(invoke),
+    on: () => () => {},
+  };
 });
 
 it("shows modules by default", async () => {

@@ -1,15 +1,32 @@
-import * as Data from "effect/Data";
-import * as Effect from "effect/Effect";
-import * as Scope from "effect/Scope";
-import * as Exit from "effect/Exit";
-import * as Semaphore from "effect/Semaphore";
 /**
  * One varys agent's connection: an SDK client for this device's grant, made when first needed.
  * It keeps a Live socket that follows threads, the inbox and routines as they change.
  */
 
+import {
+  ProviderRefused,
+  ProviderSignedOut,
+  ProviderNotFound,
+  ProviderRateLimited,
+  ProviderTimedOut,
+  ProviderOffline,
+  type ProviderFailure,
+} from "@otter/contracts/failures";
+import * as S from "effect/Schema";
+import * as Effect from "effect/Effect";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import * as Semaphore from "effect/Semaphore";
+
 import { connect, type Varys } from "@generalpursuit/varys";
-import { attempt, evaluate, logger, type AgentContext } from "@otter/core/extension-kit";
+import {
+  attempt,
+  evaluate,
+  logger,
+  type AgentContext,
+  connectionFailure,
+  providerFailure,
+} from "@otter/core/extension-kit";
 import type { ResultAsync } from "neverthrow";
 
 import type { VarysSettings } from "./settings.ts";
@@ -17,11 +34,7 @@ import type { VarysSettings } from "./settings.ts";
 /** The grant's token, in the agent's secrets. */
 export const TOKEN = "token";
 
-export type VarysConnection = {
-  /** The client for this device's grant; null while it isn't paired. */
-  client(settings: VarysSettings): Effect.Effect<Varys | null, Error>;
-  close(): void;
-};
+export type VarysConnection = Pick<ReturnType<typeof varysConnection>, "client" | "close">;
 
 export function varysConnection(agent: AgentContext) {
   let current: { key: string; varys: Varys; scope: Scope.Closeable } | undefined;
@@ -57,7 +70,7 @@ export function varysConnection(agent: AgentContext) {
         onError: () => logger.info("agent", "varys failed"),
       }),
     );
-    if (made.isErr()) return yield* Effect.fail(new Error(made.error.message));
+    if (made.isErr()) return yield* varysFailure(made.error);
     const scope = Scope.makeUnsafe();
     const varys = made.value;
     yield* Scope.addFinalizer(scope, attempt(() => varys.close()).pipe(Effect.ignore));
@@ -69,7 +82,7 @@ export function varysConnection(agent: AgentContext) {
     yield* Scope.addFinalizer(scope, Effect.sync(stop));
     current = { key, varys, scope };
     return made.value;
-  });
+  }, Effect.mapError(providerFailure));
   return {
     client(settings: VarysSettings) {
       return exclusive(clientFor(settings, version));
@@ -101,15 +114,52 @@ function followDefault(recheck: () => void, varys: Varys) {
   });
 }
 
-class VarysRefused extends Data.TaggedError("VarysRefused")<{ code: string; message: string }> {}
+const viewRefused = S.is(
+  S.Struct({ code: S.Literal("view_refused"), error: S.Struct({ code: S.String }) }),
+);
+
+function varysFailure({ code, message }: { code: string; message: string }): ProviderFailure {
+  const details = { code, message };
+  switch (code.toUpperCase()) {
+    case "SIGNED_OUT":
+    case "UNAUTHENTICATED":
+    case "UNAUTHORIZED":
+      return new ProviderSignedOut(details);
+    case "OFFLINE":
+    case "CLOSED":
+    case "UNREACHABLE":
+      return new ProviderOffline(details);
+    case "TIMEOUT":
+    case "TIMED_OUT":
+      return new ProviderTimedOut(details);
+    case "LIMIT_REACHED":
+    case "RATE_LIMITED":
+      return new ProviderRateLimited({ ...details, retryAt: null });
+    case "ROUTINE_NOT_FOUND":
+    case "THREAD_NOT_FOUND":
+    case "INBOX_ITEM_NOT_FOUND":
+    case "RECEIPT_NOT_FOUND":
+    case "NOT_FOUND":
+      return new ProviderNotFound(details);
+    default:
+      return new ProviderRefused(details);
+  }
+}
 
 /** What a call answered, or varys's own message as the error. */
 export const answered = Effect.fnUntraced(function* <T>(
   call: () => ResultAsync<T, { code: string; message: string }>,
-): Effect.fn.Return<T, Error | VarysRefused> {
-  const result = yield* attempt(call);
-  if (result.isErr())
-    return yield* new VarysRefused({ code: result.error.code, message: result.error.message });
+  redact?: string,
+): Effect.fn.Return<T, ProviderFailure> {
+  const message = (text: string) => (redact ? text.replaceAll(redact, "[redacted]") : text);
+  const result = yield* attempt(call).pipe(
+    Effect.mapError((error) => connectionFailure(error, message(error.message))),
+  );
+  if (result.isErr()) {
+    const failure = result.error;
+    const code = viewRefused(failure) ? failure.error.code : failure.code;
+    return yield* varysFailure({ code, message: message(failure.message) });
+  }
   return result.value;
 });
 

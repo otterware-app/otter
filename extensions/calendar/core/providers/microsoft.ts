@@ -1,21 +1,20 @@
 import { recordKey } from "@otter/contracts/formats";
+import { OperationFailed } from "@otter/contracts/failures";
 import * as Option from "effect/Option";
 import * as G from "effect/SchemaGetter";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import {
-  connectionFailure,
-  ProviderRefused,
-  ProviderSignedOut,
-} from "@otter/runtime/connections/provider-failure";
-import { OUTLOOK_SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/microsoft";
-import { evaluate, asError } from "@otter/runtime/effects";
+
+import { asError } from "@otter/runtime/effects";
 import {
   CalendarSyncExpired,
   CalendarWriteUncertain,
   NoCalendarAccess,
   type CalendarFailure,
+  type CalendarStorageFailure,
+  calendarValue,
+  isCalendarCancellation,
   type CalendarChanges,
   type CalendarPushTarget,
   type BusyBlock,
@@ -33,11 +32,10 @@ import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/
 import { beginCalendarWatch, calendarGuard } from "./calendar-watch.ts";
 import * as state from "@otter/runtime/connections/state";
 import {
-  GraphError,
+  type graphRequestFailure,
   askGraph,
   tellGraph,
   isNotFound,
-  isNetworkError,
   isUnresolvedNotificationUrl,
   type GraphInit,
   type Page,
@@ -45,19 +43,15 @@ import {
 
 const UTC = 'outlook.timezone="UTC"';
 
-function accessError(err: Error): Error | CalendarFailure {
-  if (err instanceof GraphError) {
-    if (
-      err.status === 403 &&
-      /AccessDenied|Authorization_RequestDenied|scope|privilege/i.test(`${err.code} ${err.message}`)
-    )
-      return new NoCalendarAccess(err.message);
-    return err.reason;
-  }
-  if (err instanceof CalendarWriteUncertain) return err;
-  if (isNetworkError(err)) return connectionFailure(err);
-  if (err.message.includes(OUTLOOK_SIGNED_OUT_MESSAGE))
-    return new ProviderSignedOut({ message: err.message });
+function accessError(err: ReturnType<typeof graphRequestFailure>): CalendarFailure {
+  if (
+    err._tag === "ProviderRefused" &&
+    err.status === 403 &&
+    /AccessDenied|Authorization_RequestDenied|scope|privilege/i.test(`${err.code} ${err.message}`)
+  )
+    return new NoCalendarAccess({ message: err.message });
+  if (err._tag === "OperationFailed" && isCalendarCancellation(err.cause)) return err.cause;
+  if (err._tag === "SendUncertain") throw err;
   return err;
 }
 const calendarGraph = <A>(
@@ -79,7 +73,7 @@ const writeGraph = Effect.fnUntraced(function* (accountId: string, path: string,
   yield* tellGraph(accountId, path, { ...init, prefer: [UTC], ...eventWrite }).pipe(
     Effect.mapError(accessError),
   );
-  yield* evaluate(owner.assertActive);
+  yield* calendarValue(owner.assertActive);
 });
 
 const str = S.optional(S.String).pipe(
@@ -155,7 +149,7 @@ const eventPath = (id: string) => `/me/events/${encodeURIComponent(id)}`;
 const lookup = Effect.fnUntraced(function* (
   accountId: string,
   uid: string,
-): Effect.fn.Return<ApiEvent | null, Error | CalendarFailure> {
+): Effect.fn.Return<ApiEvent | null, CalendarFailure> {
   const filter = encodeURIComponent(`iCalUId eq '${uid.replace(/'/g, "''")}'`);
   const found = yield* calendarGraph(
     eventPage,
@@ -170,7 +164,7 @@ export const findEvent = Effect.fnUntraced(function* (
   uid: string,
 ): Effect.fn.Return<
   { response: RsvpResponse | "needsAction"; htmlLink: string | null } | null,
-  Error | CalendarFailure
+  CalendarFailure
 > {
   const found = yield* lookup(accountId, uid);
   if (!found) return null;
@@ -193,10 +187,10 @@ export const respond = Effect.fnUntraced(function* (
   accountId: string,
   uid: string,
   response: RsvpResponse,
-): Effect.fn.Return<boolean, Error | CalendarFailure> {
+): Effect.fn.Return<boolean, CalendarFailure> {
   const owner = mailboxSession(accountId);
   const found = yield* lookup(accountId, uid);
-  yield* evaluate(owner.assertActive);
+  yield* calendarValue(owner.assertActive);
   if (!found) return false;
   yield* answer(accountId, found.id, response);
   return true;
@@ -250,7 +244,7 @@ function apiTime(value: string, allDay: boolean, timeZone: string, repeats = fal
   if (allDay) return { dateTime: `${value.slice(0, 10)}T00:00:00`, timeZone };
   if (repeats) return { dateTime: wallClock(value, timeZone).dateTime, timeZone };
   const time = new Date(value);
-  if (Number.isNaN(time.getTime())) throw new Error(`Not a date-time: ${value}`);
+  if (Number.isNaN(time.getTime())) throw new RangeError(`Not a date-time: ${value}`);
   return { dateTime: time.toISOString().slice(0, 19), timeZone: "UTC" };
 }
 
@@ -325,7 +319,7 @@ const fetchEvent = Effect.fnUntraced(function* (
   accountId: string,
   eventId: string,
   assertActive?: () => void,
-): Effect.fn.Return<ApiEvent, Error | CalendarFailure> {
+): Effect.fn.Return<ApiEvent, CalendarFailure> {
   return yield* calendarGraph(
     eventAnswer,
     accountId,
@@ -367,17 +361,17 @@ const calendarPage = S.Struct({
 export const listCalendars = Effect.fnUntraced(function* (
   accountId: string,
   assertActive?: () => void,
-): Effect.fn.Return<CalendarInfo[], Error | CalendarFailure> {
+): Effect.fn.Return<CalendarInfo[], CalendarFailure> {
   const check = calendarGuard(accountId, assertActive);
   const items: ApiCalendar[] = [];
   let next: string | undefined =
     "/me/calendars?$select=id,name,hexColor,color,isDefaultCalendar,canEdit,owner,allowedOnlineMeetingProviders&$top=100";
   while (next) {
-    yield* evaluate(check);
+    yield* calendarValue(check);
     const page: Page<ApiCalendar> = yield* calendarGraph(calendarPage, accountId, next, {
       assertActive: check,
     });
-    yield* evaluate(check);
+    yield* calendarValue(check);
     items.push(...(page.value ?? []));
     next = page["@odata.nextLink"];
   }
@@ -403,8 +397,8 @@ export const listCalendars = Effect.fnUntraced(function* (
 export const listEvents = Effect.fnUntraced(function* (
   accountId: string,
   range: { from: string; to: string; query?: string; limit: number; calendarId?: string },
-): Effect.fn.Return<CalendarEvent[], Error | CalendarFailure> {
-  const params = yield* evaluate(
+): Effect.fn.Return<CalendarEvent[], CalendarFailure> {
+  const params = yield* calendarValue(
     () =>
       new URLSearchParams({
         startDateTime: new Date(range.from).toISOString(),
@@ -420,7 +414,7 @@ export const listEvents = Effect.fnUntraced(function* (
     `${range.calendarId ? `/me/calendars/${encodeURIComponent(range.calendarId)}` : "/me"}/calendarView?${params.toString()}`,
   );
   const query = range.query?.toLowerCase();
-  return yield* evaluate(() =>
+  return yield* calendarValue(() =>
     (data.value ?? [])
       .filter(
         (e) =>
@@ -439,9 +433,9 @@ export const syncEvents = Effect.fnUntraced(function* (
   calendarId: string,
   request: { from: string; to: string; token: string | null },
   assertActive?: () => void,
-): Effect.fn.Return<CalendarChanges, Error | CalendarFailure | CalendarSyncExpired> {
+): Effect.fn.Return<CalendarChanges, CalendarFailure | CalendarSyncExpired> {
   const check = calendarGuard(accountId, assertActive);
-  const params = yield* evaluate(
+  const params = yield* calendarValue(
     () =>
       new URLSearchParams({
         startDateTime: new Date(request.from).toISOString(),
@@ -454,38 +448,32 @@ export const syncEvents = Effect.fnUntraced(function* (
   const masters = new Map<string, ApiEvent | null>();
   const occurrences: ApiEvent[] = [];
   while (next) {
-    yield* evaluate(check);
-    const result: Result.Result<Page<ApiEvent>, Error> = yield* Effect.result(
-      calendarGraph(eventPage, accountId, next, {
-        prefer: ["odata.maxpagesize=1000"],
-        assertActive: check,
-      }),
+    yield* calendarValue(check);
+    const page: Page<ApiEvent> = yield* calendarGraph(eventPage, accountId, next, {
+      prefer: ["odata.maxpagesize=1000"],
+      assertActive: check,
+    }).pipe(
+      Effect.tapError(() => calendarValue(check)),
+      Effect.catchTag("ProviderRefused", (error) =>
+        Effect.fail(
+          request.token && (error.status === 410 || error.status === 400)
+            ? new CalendarSyncExpired(error.message)
+            : error,
+        ),
+      ),
     );
-    if (Result.isFailure(result)) {
-      const err = result.failure;
-      yield* evaluate(check);
-      // An old delta is gone (410); one Graph can't read any more is "badly formed" (400).
-      if (
-        request.token &&
-        err instanceof ProviderRefused &&
-        (err.status === 410 || err.status === 400)
-      )
-        return yield* Effect.fail(new CalendarSyncExpired(err.message));
-      return yield* Effect.fail(err);
-    }
-    const page: Page<ApiEvent> = result.success;
-    yield* evaluate(check);
+    yield* calendarValue(check);
     for (const item of page.value ?? []) {
       if (item["@removed"] || item.isCancelled) changes.removed.push(item.id);
       else if (item.type === "seriesMaster") masters.set(item.id, item);
       else if (item.type === "occurrence" && item.subject === undefined) occurrences.push(item);
-      else changes.events.push(yield* evaluate(() => toEvent(item)));
+      else changes.events.push(yield* calendarValue(() => toEvent(item)));
     }
     next = page["@odata.nextLink"];
     changes.token = page["@odata.deltaLink"] ?? null;
   }
   for (const item of occurrences) {
-    yield* evaluate(check);
+    yield* calendarValue(check);
     const masterId = item.seriesMasterId;
     if (!masterId) continue;
     if (!masters.has(masterId))
@@ -495,11 +483,11 @@ export const syncEvents = Effect.fnUntraced(function* (
           Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)),
         ),
       );
-    yield* evaluate(check);
+    yield* calendarValue(check);
     const master = masters.get(masterId);
     if (master)
       changes.events.push(
-        yield* evaluate(() => toEvent({ ...master, webLink: undefined, ...item })),
+        yield* calendarValue(() => toEvent({ ...master, webLink: undefined, ...item })),
       );
     else changes.removed.push(item.id);
   }
@@ -532,8 +520,8 @@ export const watchEvents = Effect.fnUntraced(function* (
   _calendarIds: string[],
   target: CalendarPushTarget,
   assertActive?: () => void,
-): Effect.fn.Return<boolean, Error | CalendarFailure> {
-  const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
+): Effect.fn.Return<boolean, CalendarFailure | CalendarStorageFailure> {
+  const { owner, check } = yield* calendarValue(() => beginCalendarWatch(accountId, assertActive));
   const current = yield* readSubscription(accountId);
   if (
     current?.notificationUrl === target.notificationUrl &&
@@ -557,7 +545,7 @@ export const watchEvents = Effect.fnUntraced(function* (
         if (Result.isSuccess(renewed)) id = current.id;
         else if (!isNotFound(renewed.failure)) return yield* Effect.fail(renewed.failure);
       }
-      yield* evaluate(check);
+      yield* calendarValue(check);
       if (!id) {
         created = (yield* askGraph(subscriptionAnswer, accountId, "/subscriptions", {
           method: "POST",
@@ -570,8 +558,11 @@ export const watchEvents = Effect.fnUntraced(function* (
             clientState: target.token,
           },
         })).id;
-        yield* evaluate(check);
-        if (!created) return yield* Effect.fail(new Error("Missing Outlook subscription id."));
+        yield* calendarValue(check);
+        if (!created)
+          return yield* Effect.fail(
+            new OperationFailed({ message: "Missing Outlook subscription id." }),
+          );
         id = created;
       }
       yield* state.setKv(
@@ -591,7 +582,7 @@ export const watchEvents = Effect.fnUntraced(function* (
   if (Result.isFailure(saved)) {
     const err = saved.failure;
 
-    yield* evaluate(check);
+    yield* calendarValue(check);
     if (isUnresolvedNotificationUrl(err))
       logger.warn("calendar-watch", "Outlook couldn't reach the relay; polling the calendar", {
         accountId,
@@ -602,7 +593,7 @@ export const watchEvents = Effect.fnUntraced(function* (
   }
   if (current && created && current.id !== created)
     yield* endSubscription(owner, current.id, check);
-  yield* evaluate(check);
+  yield* calendarValue(check);
   return true;
 });
 
@@ -621,8 +612,8 @@ const endSubscription = Effect.fnUntraced(function* (
 export const stopWatchingEvents = Effect.fnUntraced(function* (
   accountId: string,
   assertActive?: () => void,
-): Effect.fn.Return<void, Error | CalendarFailure> {
-  const { owner, check } = yield* evaluate(() => beginCalendarWatch(accountId, assertActive));
+): Effect.fn.Return<void, CalendarFailure | CalendarStorageFailure> {
+  const { owner, check } = yield* calendarValue(() => beginCalendarWatch(accountId, assertActive));
   const current = yield* readSubscription(accountId);
   yield* state.setKv(subscriptionKey(accountId), "");
   if (current) yield* endSubscription(owner, current.id, check);
@@ -631,9 +622,9 @@ export const stopWatchingEvents = Effect.fnUntraced(function* (
 export const getEvent = Effect.fnUntraced(function* (
   accountId: string,
   eventId: string,
-): Effect.fn.Return<CalendarEvent, Error | CalendarFailure> {
+): Effect.fn.Return<CalendarEvent, CalendarFailure> {
   const event = yield* fetchEvent(accountId, eventId);
-  return yield* evaluate(() => toEvent(event));
+  return yield* calendarValue(() => toEvent(event));
 });
 
 export const createEvent = Effect.fnUntraced(function* (
@@ -641,29 +632,28 @@ export const createEvent = Effect.fnUntraced(function* (
   input: EventInput,
   _notify: boolean,
   calendarId?: string,
-): Effect.fn.Return<CalendarEvent, Error | CalendarFailure> {
+): Effect.fn.Return<CalendarEvent, CalendarFailure> {
   const owner = mailboxSession(accountId);
-  const body = yield* evaluate(() => apiBody(input));
+  const body = yield* calendarValue(() => apiBody(input));
   const path = calendarId ? `/me/calendars/${encodeURIComponent(calendarId)}/events` : "/me/events";
   const create = calendarGraph(eventAnswer, accountId, path, {
     method: "POST",
     body,
     ...eventWrite,
   });
-  const result = yield* Effect.result(create);
-  if (Result.isSuccess(result)) {
-    yield* evaluate(owner.assertActive);
-    return yield* evaluate(() => toEvent(result.success));
-  }
-  const err = result.failure;
-  if (!(err instanceof ProviderRefused) || err.status !== 400 || !body.isOnlineMeeting)
-    return yield* Effect.fail(err);
-  yield* evaluate(owner.assertActive);
-  delete body.isOnlineMeeting;
-  delete body.onlineMeetingProvider;
-  const event = yield* create;
-  yield* evaluate(owner.assertActive);
-  return yield* evaluate(() => toEvent(event));
+  const event = yield* create.pipe(
+    Effect.catchTag("ProviderRefused", (error) => {
+      if (error.status !== 400 || !body.isOnlineMeeting) return Effect.fail(error);
+      return Effect.gen(function* () {
+        yield* calendarValue(owner.assertActive);
+        delete body.isOnlineMeeting;
+        delete body.onlineMeetingProvider;
+        return yield* create;
+      });
+    }),
+  );
+  yield* calendarValue(owner.assertActive);
+  return yield* calendarValue(() => toEvent(event));
 });
 
 export const updateEvent = Effect.fnUntraced(function* (
@@ -671,15 +661,15 @@ export const updateEvent = Effect.fnUntraced(function* (
   eventId: string,
   patch: EventInput,
   _notify: boolean,
-): Effect.fn.Return<CalendarEvent, Error | CalendarFailure> {
+): Effect.fn.Return<CalendarEvent, CalendarFailure> {
   const owner = mailboxSession(accountId);
   const current = patch.start || patch.end ? yield* fetchEvent(accountId, eventId) : undefined;
-  yield* evaluate(owner.assertActive);
+  yield* calendarValue(owner.assertActive);
   yield* writeGraph(accountId, eventPath(eventId), {
     method: "PATCH",
-    body: yield* evaluate(() => apiBody(patch, current)),
+    body: yield* calendarValue(() => apiBody(patch, current)),
   });
-  yield* evaluate(owner.assertActive);
+  yield* calendarValue(owner.assertActive);
   return yield* getEvent(accountId, eventId);
 });
 
@@ -687,11 +677,11 @@ export const deleteEvent = Effect.fnUntraced(function* (
   accountId: string,
   eventId: string,
   notify: boolean,
-): Effect.fn.Return<void, Error | CalendarFailure> {
+): Effect.fn.Return<void, CalendarFailure> {
   const owner = mailboxSession(accountId);
-  const remove: Effect.Effect<void, Error | CalendarFailure> = Effect.gen(function* () {
+  const remove = Effect.gen(function* () {
     const event = yield* fetchEvent(accountId, eventId);
-    yield* evaluate(owner.assertActive);
+    yield* calendarValue(owner.assertActive);
     if (notify && event.isOrganizer && (event.attendees?.length ?? 0) > 0) {
       yield* writeGraph(accountId, `${eventPath(eventId)}/cancel`, {
         method: "POST",
@@ -710,15 +700,17 @@ export const respondToEvent = Effect.fnUntraced(function* (
   response: RsvpResponse,
   _calendarId?: string,
   options: RespondOptions = {},
-): Effect.fn.Return<CalendarEvent, Error | CalendarFailure> {
+): Effect.fn.Return<CalendarEvent, CalendarFailure> {
   const owner = mailboxSession(accountId);
   const before = yield* fetchEvent(accountId, eventId);
-  yield* evaluate(owner.assertActive);
+  yield* calendarValue(owner.assertActive);
   const target = options.allEvents && before.seriesMasterId ? before.seriesMasterId : eventId;
   yield* answer(accountId, target, response, options.comment);
-  yield* evaluate(owner.assertActive);
+  yield* calendarValue(owner.assertActive);
   return yield* getEvent(accountId, eventId).pipe(
-    Effect.catchTag("ProviderNotFound", () => evaluate(() => ({ ...toEvent(before), response }))),
+    Effect.catchTag("ProviderNotFound", () =>
+      calendarValue(() => ({ ...toEvent(before), response })),
+    ),
   );
 });
 const scheduleAnswer = S.Struct({
@@ -757,21 +749,21 @@ export const schedule = Effect.fnUntraced(function* (
   accountId: string,
   emails: string[],
   range: { from: string; to: string },
-): Effect.fn.Return<Record<string, BusyBlock[] | null>, Error | CalendarFailure> {
+): Effect.fn.Return<Record<string, BusyBlock[] | null>, CalendarFailure> {
   const at = (iso: string) => ({
     dateTime: new Date(iso).toISOString().slice(0, 19),
     timeZone: "UTC",
   });
   const data = yield* calendarGraph(scheduleAnswer, accountId, "/me/calendar/getSchedule", {
     method: "POST",
-    body: yield* evaluate(() => ({
+    body: yield* calendarValue(() => ({
       schedules: emails,
       startTime: at(range.from),
       endTime: at(range.to),
     })),
   });
   const byEmail = new Map((data.value ?? []).map((s) => [s.scheduleId.toLowerCase(), s]));
-  return yield* evaluate(() =>
+  return yield* calendarValue(() =>
     Object.fromEntries(
       emails.map((email) => {
         const found = byEmail.get(email.toLowerCase());

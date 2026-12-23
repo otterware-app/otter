@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { closeMailbox } from "@otter/runtime/connections/session";
-import { GraphError } from "@otter/runtime/connections/graph";
+import { graphFailure } from "@otter/runtime/connections/graph";
 import { renewSubscription } from "./watch.ts";
 
 const graph = vi.hoisted(() => vi.fn());
@@ -38,7 +38,7 @@ afterEach(() => Effect.runPromise(closeMailbox(ME)));
 describe("an Outlook mail subscription Graph can't validate", () => {
   it("polls when Microsoft can't resolve the relay, and subscribes on the next try", async () => {
     graph.mockRejectedValueOnce(
-      new GraphError(
+      graphFailure(
         400,
         "InvalidRequest",
         "Failed to resolve domain relay.otterware.app: No such host is known",
@@ -64,7 +64,7 @@ describe("an Outlook mail subscription Graph can't validate", () => {
 
   it("still reports any other refusal", async () => {
     graph.mockRejectedValueOnce(
-      new GraphError(400, "InvalidRequest", "Subscription validation request failed."),
+      graphFailure(400, "InvalidRequest", "Subscription validation request failed."),
     );
     expect(await Effect.runPromise(renewSubscription(ME))).toBe(false);
     expect(logger.failure).toHaveBeenCalledOnce();

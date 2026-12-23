@@ -1,3 +1,4 @@
+import type { ProviderFailure } from "@otter/contracts/failures";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
@@ -13,16 +14,18 @@ import { attachmentFingerprint, splitAddressList } from "../../outgoing.ts";
 import type { ComposeAttachment } from "@otter/contracts/mail-model";
 import {
   DraftChanged,
+  deliveryFailure,
+  draftFailure,
+  mailFailure,
   SendUncertain,
   type DraftSave,
   type OutgoingMail,
-  type SavedDraft,
   type ScheduleOutcome,
   type SubmissionContext,
 } from "../provider.ts";
-import { attach, draftFiles, verifyUpload, type Uploaded } from "./draft-files.ts";
+import { attach, draftFiles, verifyUpload } from "./draft-files.ts";
 import { folderLabel, isSyncedFolder, stillInMailbox, wellKnownId } from "./folders.ts";
-import { askGraph, isNotFound, GraphError, tellGraph } from "@otter/runtime/connections/graph";
+import { askGraph, tellGraph } from "@otter/runtime/connections/graph";
 import * as answers from "./answers.ts";
 import type { DraftMessage } from "./answers.ts";
 import { messagePath } from "./messages.ts";
@@ -91,7 +94,7 @@ const createReply = Effect.fnUntraced(function* (
   owner: MailboxSession,
   mail: Content,
   replyTo: string,
-): Effect.fn.Return<DraftMessage, Error | GraphError> {
+) {
   const { accountId } = owner;
   const reply = yield* askGraph(answers.draft, accountId, `${messagePath(replyTo)}/createReply`, {
     method: "POST",
@@ -101,7 +104,7 @@ const createReply = Effect.fnUntraced(function* (
     method: "PATCH",
     body: fields(accountId, mail),
   }).pipe(Effect.tapError(() => discardIfCurrent(owner, reply.id)));
-});
+}, Effect.mapError(mailFailure));
 
 const createDraft = Effect.fnUntraced(function* (
   accountId: string,
@@ -111,9 +114,7 @@ const createDraft = Effect.fnUntraced(function* (
   const owner = mailboxSession(accountId);
   const reply = replyTo
     ? yield* createReply(owner, mail, replyTo).pipe(
-        Effect.catchTag("GraphError", (error) =>
-          isNotFound(error) ? Effect.succeed(null) : Effect.fail(error),
-        ),
+        Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)),
       )
     : null;
   if (reply) return reply;
@@ -135,18 +136,12 @@ const discardIfCurrent = (owner: MailboxSession, id: string) =>
 
 const onUncertain = (cause: unknown) => new SendUncertain({ cause });
 
-const submit = Effect.fnUntraced(function* (
-  accountId: string,
-  id: string,
-): Effect.fn.Return<void, Error | SendUncertain> {
+const submit = Effect.fnUntraced(function* (accountId: string, id: string) {
   const owner = mailboxSession(accountId);
-  const sent: Effect.Effect<void, Error | GraphError | SendUncertain> = tellGraph(
-    accountId,
-    `${messagePath(id)}/send`,
-    { method: "POST", onUncertain },
-  );
+  const sent = tellGraph(accountId, `${messagePath(id)}/send`, { method: "POST", onUncertain });
   return yield* sent.pipe(
-    Effect.catchTag("GraphError", (error) =>
+    Effect.mapError(deliveryFailure),
+    Effect.catchTag(["ProviderRefused", "ProviderNotFound", "ProviderSignedOut"], (error) =>
       Effect.fail(
         error.status === 403 && sharedMailbox(accountId)
           ? new UserError(
@@ -175,13 +170,13 @@ const submit = Effect.fnUntraced(function* (
       }),
     ),
   );
-});
+}, Effect.mapError(deliveryFailure));
 
 const syncAttachments = Effect.fnUntraced(function* (
   accountId: string,
   saved: DraftMessage,
   attachments: ComposeAttachment[],
-): Effect.fn.Return<Uploaded[] | undefined, Error | DraftChanged> {
+) {
   const owner = mailboxSession(accountId);
   const path = `${messagePath(saved.id)}/attachments`;
   const remove = yield* draftFiles(accountId, saved.id);
@@ -197,7 +192,7 @@ const syncAttachments = Effect.fnUntraced(function* (
   }
   yield* evaluate(owner.assertActive);
   return yield* attach(accountId, saved.id, attachments);
-});
+}, Effect.mapError(draftFailure));
 
 const hold = Effect.fnUntraced(function* (accountId: string, id: string, sendAt: number) {
   const owner = mailboxSession(accountId);
@@ -221,7 +216,7 @@ export const send = Effect.fnUntraced(function* (
   mail: OutgoingMail,
   sendAt?: number,
   context?: SubmissionContext,
-): Effect.fn.Return<{ messageId: string }, Error | SendUncertain> {
+) {
   if (recipients(mail.to).length + recipients(mail.cc).length + recipients(mail.bcc).length === 0)
     return yield* Effect.fail(new Error("Add at least one recipient."));
   const owner = mailboxSession(accountId);
@@ -238,6 +233,7 @@ export const send = Effect.fnUntraced(function* (
     yield* submit(accountId, draft.id);
   });
   return yield* complete.pipe(
+    Effect.mapError(deliveryFailure),
     Effect.as({ messageId: draft.id }),
     Effect.catchTag(
       "SendUncertain",
@@ -245,7 +241,7 @@ export const send = Effect.fnUntraced(function* (
       (error) => Effect.andThen(discardIfCurrent(owner, draft.id), Effect.fail(error)),
     ),
   );
-});
+}, Effect.mapError(deliveryFailure));
 
 const removeSentDraft = (owner: MailboxSession, draftId: string, expected: string) =>
   deleteDraft(owner.accountId, draftId, expected).pipe(
@@ -284,7 +280,7 @@ export const sendDraft = Effect.fnUntraced(function* (
   const sent = yield* send(accountId, mail, sendAt, { ...context, savedRevision: expected });
   if (owner.current() && revision === expected) yield* removeSentDraft(owner, draftId, expected);
   return sent;
-});
+}, Effect.mapError(deliveryFailure));
 
 export const scheduleSend = (
   accountId: string,
@@ -298,7 +294,7 @@ export const scheduleSend = (
     : send(accountId, mail, sendAt, context);
 
 export const cancelScheduledSend = (accountId: string, id: string) =>
-  Effect.gen(function* (): Effect.fn.Return<ScheduleOutcome, Error | SendUncertain | GraphError> {
+  Effect.gen(function* (): Effect.fn.Return<ScheduleOutcome, Error> {
     const owner = mailboxSession(accountId);
     yield* tellGraph(accountId, messagePath(id), { method: "DELETE" });
     yield* evaluate(owner.assertActive);
@@ -319,9 +315,8 @@ export const cancelScheduledSend = (accountId: string, id: string) =>
     yield* tellGraph(accountId, `${messagePath(id)}/permanentDelete`, { method: "POST" });
     return "cancelled";
   }).pipe(
-    Effect.catchTag("GraphError", (error) =>
-      isNotFound(error) ? Effect.succeed("cancelled" as const) : Effect.fail(error),
-    ),
+    Effect.mapError(deliveryFailure),
+    Effect.catchTag("ProviderNotFound", () => Effect.succeed("cancelled" as const)),
   );
 
 export const sendRaw = (accountId: string, raw: string) =>
@@ -330,7 +325,7 @@ export const sendRaw = (accountId: string, raw: string) =>
     onUncertain,
     body: toBase64(utf8Encode(raw)),
     contentType: "text/plain",
-  });
+  }).pipe(Effect.mapError(deliveryFailure));
 
 const isLiveDraft = Effect.fnUntraced(function* (accountId: string, message: DraftMessage) {
   const folder = message.parentFolderId ?? undefined;
@@ -356,7 +351,7 @@ const updateLiveDraft = (accountId: string, draft: ExistingDraft) => {
   const { draftId, expectRevision } = draft;
   return Effect.gen(function* (): Effect.fn.Return<
     { saved: DraftMessage; replacedRevision: string } | null,
-    Error | DraftChanged | GraphError
+    Error
   > {
     const owner = mailboxSession(accountId);
     const current = yield* askGraph(
@@ -371,11 +366,15 @@ const updateLiveDraft = (accountId: string, draft: ExistingDraft) => {
     if (revision === null) return null;
     return { saved: yield* patchDraft(accountId, draft, current), replacedRevision: revision };
   }).pipe(
-    Effect.catchTag("GraphError", (error): Effect.Effect<null, DraftChanged | GraphError> => {
-      if (error.status === 412) return Effect.fail(new DraftChanged());
-      if (!isNotFound(error)) return Effect.fail(error);
-      return expectRevision ? Effect.fail(new DraftChanged()) : Effect.succeed(null);
-    }),
+    Effect.mapError(draftFailure),
+    Effect.catchTag(
+      ["ProviderRefused", "ProviderNotFound", "ProviderSignedOut"],
+      (error): Effect.Effect<null, DraftChanged | ProviderFailure> => {
+        if (error.status === 412) return Effect.fail(new DraftChanged());
+        if (error._tag !== "ProviderNotFound") return Effect.fail(error);
+        return expectRevision ? Effect.fail(new DraftChanged()) : Effect.succeed(null);
+      },
+    ),
   );
 };
 
@@ -398,7 +397,7 @@ const writeDraft = Effect.fnUntraced(function* (
   accountId: string,
   draft: DraftSave,
   fingerprint: string,
-): Effect.fn.Return<{ saved: DraftMessage; uploaded?: Uploaded[] }, Error | DraftChanged> {
+) {
   const owner = mailboxSession(accountId);
   const { draftId, attachments = [] } = draft;
   const updated = draftId ? yield* updateLiveDraft(accountId, { ...draft, draftId }) : null;
@@ -419,12 +418,9 @@ const writeDraft = Effect.fnUntraced(function* (
     Effect.tapError(() => discardIfCurrent(owner, saved.id)),
   );
   return { saved, uploaded };
-});
+}, Effect.mapError(draftFailure));
 
-export const saveDraft = Effect.fnUntraced(function* (
-  accountId: string,
-  draft: DraftSave,
-): Effect.fn.Return<SavedDraft, Error | DraftChanged> {
+export const saveDraft = Effect.fnUntraced(function* (accountId: string, draft: DraftSave) {
   const owner = mailboxSession(accountId);
   const fingerprint = yield* attachmentFingerprint(draft.attachments);
   yield* evaluate(owner.assertActive);
@@ -453,13 +449,10 @@ export const saveDraft = Effect.fnUntraced(function* (
     threadId: saved.conversationId ?? undefined,
     revision: revision ?? undefined,
   };
-});
+}, Effect.mapError(draftFailure));
 
 export const deleteDraft = (accountId: string, draftId: string, expectRevision?: string) =>
-  Effect.gen(function* (): Effect.fn.Return<
-    { messageId?: string },
-    Error | DraftChanged | GraphError
-  > {
+  Effect.gen(function* (): Effect.fn.Return<{ messageId?: string }, Error> {
     const owner = mailboxSession(accountId);
     const destinationId = yield* wellKnownId(accountId, "deleteditems");
     yield* evaluate(owner.assertActive);
@@ -475,18 +468,21 @@ export const deleteDraft = (accountId: string, draftId: string, expectRevision?:
     });
     return { messageId: draftId };
   }).pipe(
+    Effect.mapError(draftFailure),
     Effect.catchTag(
-      "GraphError",
-      (error): Effect.Effect<{ messageId: string }, DraftChanged | GraphError> => {
+      ["ProviderRefused", "ProviderNotFound", "ProviderSignedOut"],
+      (error): Effect.Effect<{ messageId: string }, DraftChanged | ProviderFailure> => {
         if (error.status === 412) return Effect.fail(new DraftChanged());
-        return isNotFound(error) ? Effect.succeed({ messageId: draftId }) : Effect.fail(error);
+        return error._tag === "ProviderNotFound"
+          ? Effect.succeed({ messageId: draftId })
+          : Effect.fail(error);
       },
     ),
   );
 
 const readDraft = (accountId: string, draftId: string, withFields = false) => {
   const fields = withFields ? ",subject,body,toRecipients,ccRecipients,bccRecipients" : "";
-  return Effect.gen(function* (): Effect.fn.Return<DraftMessage | null, Error | GraphError> {
+  return Effect.gen(function* (): Effect.fn.Return<DraftMessage | null, Error> {
     const message = yield* askGraph(
       answers.draft,
       accountId,
@@ -494,9 +490,8 @@ const readDraft = (accountId: string, draftId: string, withFields = false) => {
     );
     return (yield* isLiveDraft(accountId, message)) ? message : null;
   }).pipe(
-    Effect.catchTag("GraphError", (error) =>
-      isNotFound(error) ? Effect.succeed(null) : Effect.fail(error),
-    ),
+    Effect.mapError(mailFailure),
+    Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)),
   );
 };
 

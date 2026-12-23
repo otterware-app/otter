@@ -39,7 +39,7 @@ async function boot() {
   vi.resetModules();
   vi.stubGlobal("fetch", async () => new Response("{}", { status: 401 }));
   const fake = await import("@otter/core/fake");
-  const core = await import("@otter/core");
+  const core = await import("@otter/core/testing");
   const sqlite = "node:sqlite";
   const { DatabaseSync } = (await import(/* @vite-ignore */ sqlite)) as {
     DatabaseSync: new (path: string) => SqlDatabase;
@@ -72,8 +72,7 @@ async function boot() {
   const { webExtensions } = await import("./extensions");
   const backend = await core.startCore(platform, webExtensions);
   shutdown = backend.shutdown;
-  const invoke = <T>(channel: string, params?: unknown) =>
-    backend.invoke(channel, params) as Promise<T>;
+  const { invoke } = backend;
   // Another device's change, straight to the made-up Google Calendar.
   const google = (path: string, init: RequestInit = {}) =>
     fetch(`${EVENTS}${path}`, {

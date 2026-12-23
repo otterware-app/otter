@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import type { AgentTool } from "@otter/runtime/tools";
-import { describe, expect, it, vi, onTestFinished } from "vite-plus/test";
+import { describe, expect, it, vi, onTestFinished, afterEach, beforeEach } from "vite-plus/test";
 import { bindAccountEvents } from "@otter/runtime/account-copy";
 import { followUiPreferences } from "@otter/runtime/modules";
 import { gate } from "@otter/runtime/testing";
@@ -24,14 +24,13 @@ const { runAgentTool, answerToolApproval } =
 const { registerAgentTools } = await import("@otter/runtime/tools");
 import browser from "@otter/extension-browser/core";
 import { activateExtensions } from "@otter/runtime/extensions";
-import { createRouter } from "@otter/runtime/ipc";
+import { operationRegistry } from "@otter/runtime/operations";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
-import { afterEach, beforeEach } from "vite-plus/test";
 let scope: Scope.Closeable;
 beforeEach(async () => {
   scope = Scope.makeUnsafe();
-  await Effect.runPromise(Scope.provide(activateExtensions(createRouter(), [browser]), scope));
+  await Effect.runPromise(Scope.provide(activateExtensions(operationRegistry(), [browser]), scope));
 });
 afterEach(() => Effect.runPromise(Scope.close(scope, Exit.void)));
 

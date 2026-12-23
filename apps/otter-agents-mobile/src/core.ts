@@ -62,7 +62,7 @@ async function startAgents() {
       ? (user) => native.existingAgentOutbox(user)
       : undefined,
   });
-  host.connect(core.call);
+  host.connect(core.rpc);
   startChats();
   if (AGENTS) {
     addDemoAgents(core, AGENTS).catch((error: unknown) =>

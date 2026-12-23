@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -71,7 +72,11 @@ function useScreen({ id, label, item }: { id: string; label: string; item: strin
 }
 
 beforeEach(() => {
-  vi.stubGlobal("desktopBridge", { platform: "web", on: () => () => {}, invoke: async () => {} });
+  vi.stubGlobal("desktopBridge", {
+    platform: "web",
+    on: () => () => {},
+    rpc: testPort(async () => {}),
+  });
   const storage = new Map<string, string>();
   setHost({
     storage: {

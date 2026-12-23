@@ -2,11 +2,11 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { Page } from "./platform";
 import type { FromWorker, ToWorker } from "./protocol";
 
-const { call, platform } = vi.hoisted(() => ({
-  call: vi.fn(),
+const { rpc, platform } = vi.hoisted(() => ({
+  rpc: vi.fn(),
   platform: vi.fn(async (_page: Page) => ({})),
 }));
-vi.mock("@otter/core", () => ({ startCore: async () => ({ call }) }));
+vi.mock("@otter/core", () => ({ startCore: async () => ({ rpc }) }));
 vi.mock("./extensions", () => ({ webExtensions: [] }));
 vi.mock("./platform", () => ({ webPlatform: platform }));
 
@@ -36,10 +36,14 @@ it("keeps the invocation origin across the worker and settles only the matching 
   const { page, send, messages } = await boot();
   const params = { text: "Bonjour" };
   const result = { language: "fr", confidence: 1 };
-  call.mockImplementationOnce(async (_channel, input, origin) => ({
-    result: await page.request("detectLanguage", input, origin),
-  }));
-  send({ type: "invoke", channel: "translation:detect", id: 45, params });
+  rpc.mockImplementationOnce(async ({ id, payload }, respond) => {
+    const value = await page.request("detectLanguage", payload, id);
+    respond({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value } });
+  });
+  send({
+    type: "rpc",
+    message: { _tag: "Request", tag: "translation:detect", id: 45, payload: params, headers: [] },
+  });
   await vi.waitFor(() =>
     expect(messages.at(-1)).toEqual({
       type: "request",
@@ -51,18 +55,27 @@ it("keeps the invocation origin across the worker and settles only the matching 
   );
   send({ type: "reply", id: 2, error: "unrelated" });
   send({ type: "reply", id: 1, result });
-  await vi.waitFor(() => expect(messages.at(-1)).toEqual({ type: "result", id: 45, result }));
+  await vi.waitFor(() =>
+    expect(messages.at(-1)).toEqual({
+      type: "rpc",
+      response: { _tag: "Exit", requestId: 45, exit: { _tag: "Success", value: result } },
+    }),
+  );
 });
 
 it("turns an uncloneable result into an invocation error and reports unreadable requests", async () => {
   const { worker, send, messages } = await boot();
-  call.mockResolvedValueOnce({ result: () => {} });
-  send({ type: "invoke", channel: "otter:getState", id: 2, params: undefined });
+  rpc.mockImplementationOnce(({ id }, respond) =>
+    respond({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: () => {} } }),
+  );
+  send({
+    type: "rpc",
+    message: { _tag: "Request", tag: "otter:getState", id: 2, payload: undefined, headers: [] },
+  });
   await vi.waitFor(() =>
     expect(messages.at(-1)).toMatchObject({
-      type: "result",
-      id: 2,
-      error: expect.stringMatching(/clone/i),
+      type: "rpc",
+      response: { requestId: 2, exit: { _tag: "Failure", cause: [{ _tag: "Die" }] } },
     }),
   );
   worker.dispatchEvent(new Event("messageerror"));

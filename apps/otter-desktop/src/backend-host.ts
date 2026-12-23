@@ -1,3 +1,15 @@
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import { Backend, Otter } from "@otter/contracts/rpc/groups";
+import { RpcSchema } from "effect/rpc";
+import { BackendStopped } from "@otter/contracts/failures";
+import {
+  requestClient,
+  defect,
+  failure,
+  type Input,
+  type Respond,
+} from "@otter/contracts/rpc/transport";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -13,13 +25,14 @@ import {
   shell,
   utilityProcess,
   type UtilityProcess,
+  type WebContents,
 } from "electron";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { constants } from "node:os";
 import * as path from "node:path";
 
-import type { CoreCalls, DesktopBackendCalls } from "@otter/contracts/operations";
+import type { Calls } from "@otter/contracts/rpc/schema";
 import type { AppSettings, ErrorReportsConfig } from "@otter/core";
 
 import {
@@ -43,9 +56,8 @@ let ready = Deferred.makeUnsafe<void>();
 let serving = false;
 let restart: Fiber.Fiber<void> | undefined;
 let nextInvokeId = 1;
-const invoking = new Map<number, Deferred.Deferred<unknown, Error>>();
-const forwarded = new Set<string>();
-reportedByBackend((channel) => forwarded.has(channel));
+reportedByBackend((channel) => Otter.requests.has(channel));
+const scope = Scope.makeUnsafe();
 
 const RESTART_DELAY_MS = 1_000;
 const RESTART_DELAY_MAX_MS = 30_000;
@@ -76,7 +88,7 @@ export function startBackend(): Promise<void> {
     if (backend !== child) return;
     if (message.type === "ready") {
       if (stopping) return;
-      serve(message.channels);
+
       restartDelay = RESTART_DELAY_MS;
       send({ type: "presence", active: lastPresence });
       serving = true;
@@ -110,14 +122,47 @@ export function startBackend(): Promise<void> {
   return Effect.runPromise(Deferred.await(ready));
 }
 
+type Requests = Map<string | number, number>;
+const calls = new Map<
+  number,
+  { requests: Requests; original: string | number; streaming: boolean; respond: Respond }
+>();
+const renderers = new WeakMap<WebContents, Requests>();
+const main: Requests = new Map();
+
+function forget(id: number) {
+  const call = calls.get(id);
+  if (call) call.requests.delete(call.original);
+  calls.delete(id);
+}
 function rejectInFlight() {
-  for (const call of invoking.values())
-    Deferred.doneUnsafe(call, Effect.fail(new Error("The mail backend stopped.")));
-  invoking.clear();
+  for (const [id, call] of calls) {
+    forget(id);
+    call.respond(failure(id, new BackendStopped()));
+  }
 }
 
-/** Settles once the backend serves its channels: the preload holds the page's invokes until then. */
-ipcMain.handle("backend:ready", () => Effect.runPromise(Deferred.await(ready)));
+function requestsFor(sender: WebContents) {
+  const current = renderers.get(sender);
+  if (current) return current;
+  const requests: Requests = new Map();
+  renderers.set(sender, requests);
+  const close = () => {
+    renderers.delete(sender);
+    sender.off("did-navigate", close);
+    sender.off("render-process-gone", close);
+    sender.off("destroyed", close);
+    for (const id of requests.values()) {
+      if (calls.get(id)?.streaming)
+        send({ type: "rpc", message: { _tag: "Interrupt", requestId: id } });
+      forget(id);
+    }
+  };
+  sender.once("did-navigate", close);
+  sender.once("render-process-gone", close);
+  sender.once("destroyed", close);
+  return requests;
+}
 
 export function stopBackend(): void {
   if (stopping) return;
@@ -126,44 +171,62 @@ export function stopBackend(): void {
   restart = undefined;
   Deferred.doneUnsafe(ready, Effect.void);
   rejectInFlight();
+  Effect.runFork(Scope.close(scope, Exit.void));
   send({ type: "shutdown" });
 }
 
-type BackendCalls = CoreCalls & DesktopBackendCalls;
+function forwardRpc(requests: Requests, message: Input, respond: Respond) {
+  const original = message._tag === "Request" ? message.id : message.requestId;
+  if (message._tag !== "Request") {
+    const id = requests.get(original);
+    if (id !== undefined) send({ type: "rpc", message: { ...message, requestId: id } });
+    return;
+  }
+  if (stopping || !backend || !serving || requests.has(original)) {
+    respond(failure(original, new BackendStopped()));
+    return;
+  }
+  const id = nextInvokeId++;
+  requests.set(original, id);
+  const method = Backend.requests.get(message.tag);
+  const streaming = !!method && RpcSchema.isStreamSchema(method.successSchema);
+  calls.set(id, {
+    requests,
+    original,
+    streaming,
+    respond: (response) => respond({ ...response, requestId: original }),
+  });
+  send({ type: "rpc", message: { ...message, id } });
+}
+ipcMain.on("otter:rpc", (event, message: Input) => {
+  if (message._tag === "Request" && !Otter.requests.has(message.tag)) {
+    event.reply("otter:rpc", defect(message.id, new Error("Unknown request.")));
+    return;
+  }
+  const requests = requestsFor(event.sender);
+  void Effect.runPromise(Deferred.await(ready)).then(() => {
+    if (renderers.get(event.sender) === requests)
+      forwardRpc(requests, message, (response) => {
+        if (!event.sender.isDestroyed()) event.reply("otter:rpc", response);
+      });
+  });
+});
+
+type BackendCalls = Calls<typeof Backend>;
 
 export function invokeBackend<K extends keyof BackendCalls>(
   channel: K,
   ...args: Parameters<BackendCalls[K]>
 ): Promise<ReturnType<BackendCalls[K]>> {
-  return Effect.runPromise(forward(channel, args[0])) as Promise<ReturnType<BackendCalls[K]>>;
+  return Effect.runPromise(
+    Deferred.await(ready).pipe(Effect.andThen(() => request(channel, args[0]))),
+  ) as Promise<ReturnType<BackendCalls[K]>>;
 }
-
-const forward = Effect.fnUntraced(function* (channel: string, params?: unknown) {
-  yield* Deferred.await(ready);
-  if (stopping || !backend || !serving)
-    return yield* Effect.fail(new Error("The mail backend stopped."));
-  const child = backend;
-  const id = nextInvokeId++;
-  const reply = Deferred.makeUnsafe<unknown, Error>();
-  invoking.set(id, reply);
-  return yield* evaluate(() => {
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a process has none
-    child.postMessage({ type: "invoke", id, channel, params } satisfies ToBackend);
-  }).pipe(
-    Effect.andThen(Deferred.await(reply)),
-    Effect.ensuring(Effect.sync(() => invoking.delete(id))),
-  );
-});
-
-function serve(channels: string[]): void {
-  for (const channel of channels) {
-    if (channel.startsWith("desktop:") || forwarded.has(channel)) continue;
-    forwarded.add(channel);
-    ipcMain.handle(channel, (_event, params: unknown) =>
-      Effect.runPromise(forward(channel, params)),
-    );
-  }
-}
+const request = requestClient(
+  Backend,
+  (message, respond) => forwardRpc(main, message, respond),
+  scope,
+);
 
 const IDLE_THRESHOLD_SECONDS = 120;
 const PRESENCE_POLL_MS = 15_000;
@@ -219,15 +282,12 @@ void app.whenReady().then(() => {
 });
 
 function receive(message: Exclude<FromBackend, { type: "ready" }>, child: UtilityProcess): void {
-  if (message.type === "result") {
-    const call = invoking.get(message.id);
-    if (call)
-      Deferred.doneUnsafe(
-        call,
-        message.error === undefined
-          ? Effect.succeed(message.result)
-          : Effect.fail(new Error(message.error)),
-      );
+  if (message.type === "rpc") {
+    const { response } = message;
+    const id = Number(response.requestId);
+    const call = calls.get(id);
+    if (response._tag === "Exit") forget(id);
+    call?.respond(response);
   } else if (message.type === "request") {
     const { id, kind, params } = message;
     const reply = (data: ToBackend) => {

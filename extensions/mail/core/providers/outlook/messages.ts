@@ -1,3 +1,4 @@
+import { ProviderNotFound } from "@otter/contracts/failures";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { parseMessage } from "../../protocols/index.ts";
@@ -12,11 +13,10 @@ import {
   askGraphBytes,
   batchError,
   graphBatch,
-  GraphError,
+  graphFailure,
   type BatchResponse,
   type GraphInit,
   isAccessDenied,
-  isNotFound,
   ok,
 } from "@otter/runtime/connections/graph";
 
@@ -226,7 +226,7 @@ export const getMessage = Effect.fnUntraced(function* (
   );
   if (!(yield* stillInMailbox(accountId, first.message.parentFolderId, quiet)))
     return yield* Effect.fail(
-      new GraphError(404, "ErrorItemNotFound", "Deleted, in Recoverable Items"),
+      graphFailure(404, "ErrorItemNotFound", "Deleted, in Recoverable Items"),
     );
   const revised =
     first.message.isDraft && first.message.changeKey
@@ -263,12 +263,8 @@ function detailOf(
   };
 }
 
-export class MessageGone extends Error {
-  constructor(id: string) {
-    super(`Message ${id} is no longer in this mailbox.`);
-    this.name = "MessageGone";
-  }
-}
+const missing = (id: string) =>
+  new ProviderNotFound({ message: `Message ${id} is no longer in this mailbox.` });
 
 export const fetchAttachment = Effect.fnUntraced(function* (
   accountId: string,
@@ -276,7 +272,7 @@ export const fetchAttachment = Effect.fnUntraced(function* (
   attachmentId: string,
 ) {
   const attachment = (yield* source(accountId, id)).attachments[Number(attachmentId)];
-  if (!attachment) return yield* Effect.fail(new MessageGone(`${id} attachment ${attachmentId}`));
+  if (!attachment) return yield* Effect.fail(missing(`${id} attachment ${attachmentId}`));
   return attachment.bytes;
 });
 
@@ -291,9 +287,7 @@ const headersOf = (accountId: string, id: string) =>
       header: (name: string) =>
         message.internetMessageHeaders?.find((h) => h.name.toLowerCase() === name)?.value ?? null,
     })),
-    Effect.catchTag("GraphError", (error) =>
-      Effect.fail(isNotFound(error) ? new MessageGone(id) : error),
-    ),
+    Effect.catchTag("ProviderNotFound", () => Effect.fail(missing(id))),
   );
 
 export const getReplyHeaders = (accountId: string, id: string) =>

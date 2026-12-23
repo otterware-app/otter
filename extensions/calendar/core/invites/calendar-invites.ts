@@ -5,7 +5,7 @@ import { logger, UserError } from "@otter/runtime/logger";
 import { fromBase64, utf8Decode } from "@otter/shared/bytes";
 import { resourceFor } from "@otter/runtime/connections/resources";
 import { invitations } from "../invitations.ts";
-import { NoCalendarAccess } from "../providers/provider.ts";
+import { calendarValue } from "../providers/provider.ts";
 import type {
   CalendarInvite,
   InviteSummary,
@@ -25,11 +25,11 @@ type Source = ReturnType<typeof inviteSource>;
 
 const load = Effect.fnUntraced(function* (source: Source, messageId: string, cachedOnly: boolean) {
   const { accountId, calendar, mail } = source;
-  yield* evaluate(calendar.assertActive);
+  yield* calendarValue(calendar.assertActive);
   const detail =
     (yield* mail.cachedMessage(accountId, messageId)) ??
     (cachedOnly ? null : yield* mail.fetchMessage(accountId, messageId));
-  yield* evaluate(calendar.assertActive);
+  yield* calendarValue(calendar.assertActive);
   if (!detail) return null;
   const part = detail.attachments.find(
     (a) => /text\/calendar|application\/ics/i.test(a.mimeType) || /\.ics$/i.test(a.filename),
@@ -37,11 +37,11 @@ const load = Effect.fnUntraced(function* (source: Source, messageId: string, cac
   if (!part) return null;
   if (cachedOnly) {
     const cached = yield* mail.hasCachedAttachment(accountId, messageId, part.id);
-    yield* evaluate(calendar.assertActive);
+    yield* calendarValue(calendar.assertActive);
     if (!cached) return null;
   }
   const { base64 } = yield* mail.getAttachmentData(accountId, messageId, part.id);
-  yield* evaluate(calendar.assertActive);
+  yield* calendarValue(calendar.assertActive);
   const parsed = yield* evaluate(() => parseInvitation(utf8Decode(fromBase64(base64)), accountId));
   return parsed && { source, detail, parsed };
 });
@@ -54,7 +54,7 @@ const summarize = Effect.fnUntraced(function* (
   cachedOnly: boolean,
 ): Effect.fn.Return<InviteSummary, Error> {
   const { accountId, calendar, mail } = source;
-  yield* evaluate(calendar.assertActive);
+  yield* calendarValue(calendar.assertActive);
   const { invite } = parsed;
   let previous: Version | null = null;
   let superseded = false;
@@ -63,7 +63,7 @@ const summarize = Effect.fnUntraced(function* (
       if (row.id === detail.id || row.labelIds.includes("DRAFT")) continue;
       const local = cachedOnly || row.subject !== detail.subject;
       const sibling = yield* load(source, row.id, local).pipe(Effect.orElseSucceed(() => null));
-      yield* evaluate(calendar.assertActive);
+      yield* calendarValue(calendar.assertActive);
       const other = sibling?.parsed.invite;
       if (!other || other.method === "REPLY" || other.uid !== invite.uid) continue;
       if (row.date > detail.date) superseded = true;
@@ -87,7 +87,7 @@ const lookup = Effect.fnUntraced(function* (
 ): Effect.fn.Return<CalendarInvite, Error> {
   const { calendar } = loaded.source;
   const invite = yield* summarize(loaded, false);
-  yield* evaluate(calendar.assertActive);
+  yield* calendarValue(calendar.assertActive);
   const added = yield* calendar.added(invite.uid);
   let response = loaded.parsed.response;
   let calendarAccess = calendar.available;
@@ -95,7 +95,7 @@ const lookup = Effect.fnUntraced(function* (
   let htmlLink = added?.htmlLink ?? null;
   if (!invite.reply) {
     const result = yield* Effect.result(calendar.find(invite.uid));
-    yield* evaluate(calendar.assertActive);
+    yield* calendarValue(calendar.assertActive);
     if (Result.isSuccess(result)) {
       const found = result.success;
       if (found) {
@@ -105,7 +105,7 @@ const lookup = Effect.fnUntraced(function* (
       }
     } else {
       const error = result.failure;
-      if (error instanceof NoCalendarAccess) calendarAccess = false;
+      if (error._tag === "NoCalendarAccess") calendarAccess = false;
       else logger.info("calendar", "event lookup failed", { error: String(error) });
     }
   }
@@ -119,7 +119,7 @@ export const readInvite = Effect.fnUntraced(function* (
 ): Effect.fn.Return<InviteSummary | null, Error> {
   const source = yield* evaluate(() => inviteSource(accountId));
   const loaded = yield* load(source, messageId, cachedOnly);
-  yield* evaluate(source.calendar.assertActive);
+  yield* calendarValue(source.calendar.assertActive);
   return loaded ? yield* summarize(loaded, cachedOnly) : null;
 });
 
@@ -129,7 +129,7 @@ export const getInvite = Effect.fnUntraced(function* (
 ): Effect.fn.Return<CalendarInvite | null, Error> {
   const source = yield* evaluate(() => inviteSource(accountId));
   const loaded = yield* load(source, messageId, false);
-  yield* evaluate(source.calendar.assertActive);
+  yield* calendarValue(source.calendar.assertActive);
   return loaded ? yield* lookup(loaded) : null;
 });
 
@@ -140,10 +140,10 @@ export const respondToInvite = Effect.fnUntraced(function* (
 ) {
   const source = yield* evaluate(() => inviteSource(accountId));
   const loaded = yield* load(source, messageId, false);
-  yield* evaluate(source.calendar.assertActive);
+  yield* calendarValue(source.calendar.assertActive);
   if (!loaded) return yield* Effect.fail(new Error("This message has no calendar invitation."));
   yield* source.calendar.respond(loaded.parsed.invite.uid, response);
-  yield* evaluate(source.calendar.assertActive);
+  yield* calendarValue(source.calendar.assertActive);
   logger.info("calendar", "rsvp", { response });
   return yield* lookup(loaded);
 });
@@ -155,13 +155,13 @@ export const addInviteToCalendar = Effect.fnUntraced(function* (
 ) {
   const source = yield* evaluate(() => inviteSource(accountId, target));
   const loaded = yield* load(source, messageId, false);
-  yield* evaluate(source.calendar.assertActive);
+  yield* calendarValue(source.calendar.assertActive);
   if (!loaded) return yield* Effect.fail(new Error("This message has no calendar invitation."));
   yield* source.calendar.add(
     loaded.parsed.invite.uid,
     yield* evaluate(() => eventInput(loaded.parsed)),
   );
-  yield* evaluate(source.calendar.assertActive);
+  yield* calendarValue(source.calendar.assertActive);
   logger.info("calendar", "invite added");
   return yield* lookup(loaded);
 });

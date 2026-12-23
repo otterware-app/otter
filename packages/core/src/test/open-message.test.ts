@@ -1,3 +1,4 @@
+import { ProviderNotFound } from "@otter/contracts/failures";
 import { mailProvider } from "./mail-provider.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -17,8 +18,6 @@ const provider = {
   kind: "gmail",
   currentMessageId: vi.fn<(accountId: string, id: string) => string>((_accountId, id) => id),
   getMessage: vi.fn<(accountId: string, id: string, opened?: Opened) => Promise<MessageDetail>>(),
-  errorKind: (err: unknown) =>
-    err instanceof Error && err.message === "gone" ? ("notFound" as const) : null,
 };
 const cached = new Map<string, MessageDetail>();
 const logged: unknown[] = [];
@@ -100,7 +99,7 @@ describe("opening a message", () => {
     });
     const opening = openMessage(ME, "m3").catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(await opening).toMatchObject({ name: "TimeoutError" });
+    expect(await opening).toMatchObject({ _tag: "ProviderTimedOut" });
     expect(signal?.aborted).toBe(true);
     expect(JSON.stringify(logged)).not.toMatch(/me@gmail|m3/);
     expect(logged).toEqual([
@@ -113,7 +112,7 @@ describe("opening a message", () => {
 
   it("is null once the mailbox no longer has it and aborts any sibling work", async () => {
     provider.getMessage.mockImplementation(() => {
-      return Promise.reject(new Error("gone"));
+      return Promise.reject(new ProviderNotFound({ message: "gone" }));
     });
     expect(await openMessage(ME, "m4")).toBeNull();
     expect(signal?.aborted).toBe(true);
@@ -154,7 +153,7 @@ describe("opening a message", () => {
     let finishPrefetch!: (d: MessageDetail) => void;
     provider.getMessage
       .mockReturnValueOnce(new Promise((resolve) => (finishPrefetch = resolve)))
-      .mockRejectedValueOnce(new Error("gone"));
+      .mockRejectedValueOnce(new ProviderNotFound({ message: "gone" }));
     const prefetch = openMessage(ME, "m-deleted", { prefetch: true });
     const explicit = openMessage(ME, "m-deleted");
     expect(await explicit).toBeNull();

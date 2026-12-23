@@ -1,10 +1,10 @@
+import { isNotFound } from "@otter/contracts/failures";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import { mailboxSession } from "@otter/runtime/connections/session";
 import { providerFor } from "../providers/index.ts";
-import { DraftChanged } from "../providers/provider.ts";
 import * as mailStore from "../storage/mail-store.ts";
 import { mirrorDraft, type DraftContent, type DraftSession } from "./draft-sessions.ts";
 
@@ -79,8 +79,8 @@ export const deleteComposerDraft = Effect.fn("Mail.deleteComposerDraft")(functio
   return yield* undisturbed(
     Effect.gen(function* () {
       yield* evaluate(owner.assertActive);
-      if (result._tag === "Failure" && result.failure instanceof DraftChanged) return false;
-      if (result._tag === "Failure" && provider.errorKind(result.failure) !== "notFound")
+      if (result._tag === "Failure" && result.failure._tag === "DraftChanged") return false;
+      if (result._tag === "Failure" && !isNotFound(result.failure))
         return yield* Effect.fail(result.failure);
       const messageId =
         result._tag === "Success" ? result.success.messageId : session.saved(draftId)?.messageId;

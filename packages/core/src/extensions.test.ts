@@ -15,20 +15,20 @@ import {
 import mail from "@otter/extension-mail/core";
 import { gate } from "@otter/runtime/testing";
 import { registeredConnections, connectionProviders } from "@otter/runtime/connections/registry";
-import { createRouter } from "@otter/runtime/ipc";
+import { operationRegistry } from "@otter/runtime/operations";
 import { followUiPreferences } from "@otter/runtime/modules";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { contributedTools, registerAgentTools } from "@otter/runtime/tools";
 import { agentTools, type AgentTool } from "@otter/extension-agents/core/tools/index";
 import type { AgentType } from "@otter/contracts/agent-provider";
 
-let router: ReturnType<typeof createRouter>;
+let registry: ReturnType<typeof operationRegistry>;
 let scope: Scope.Closeable;
 const activateExtensions = (list: CoreExtension[]) =>
-  Effect.runPromise(Scope.provide(install(router, list), scope));
+  Effect.runPromise(Scope.provide(install(registry, list), scope));
 beforeEach(() => {
   followUiPreferences({});
-  router = createRouter();
+  registry = operationRegistry();
   scope = Scope.makeUnsafe();
 });
 afterEach(() => Effect.runPromise(Scope.close(scope, Exit.void)));
@@ -61,20 +61,20 @@ describe("activating extensions", () => {
         operations: { "fine:one": () => Effect.succeed(1) },
       },
     ]);
-    expect(router.channels().includes("broken:one")).toBe(false);
+    expect(registry.channels().includes("broken:one")).toBe(false);
     expect(registeredAgents().has("broken")).toBe(false);
-    expect(router.channels().includes("fine:one")).toBe(true);
+    expect(registry.channels().includes("fine:one")).toBe(true);
   });
 
   it("refuses a channel another part of the app serves", async () => {
-    router.contribute("taken:channel", () => Effect.succeed("core's"));
+    registry.contribute("taken:channel", () => Effect.succeed("core's"));
     await activateExtensions([
       {
         manifest: manifest("greedy"),
         operations: { "taken:channel": () => Effect.succeed("greedy's") },
       },
     ]);
-    expect(await Effect.runPromise(router.request("taken:channel"))).toBe("core's");
+    expect(await Effect.runPromise(registry.request("taken:channel"))).toBe("core's");
   });
 
   it("commits in manifest order and disposes subscriptions on failure and shutdown", async () => {
@@ -95,10 +95,10 @@ describe("activating extensions", () => {
       })),
     );
     expect(freed).toEqual(["second"]);
-    expect(await Effect.runPromise(router.request("shared:request"))).toBe("first");
+    expect(await Effect.runPromise(registry.request("shared:request"))).toBe("first");
     await Effect.runPromise(Scope.close(scope, Exit.void));
     expect(freed).toEqual(["second", "first"]);
-    expect(router.channels()).toEqual([]);
+    expect(registry.channels()).toEqual([]);
   });
 
   it("gives every agent an extension's tools, once, and none of one that failed", async () => {
@@ -205,10 +205,10 @@ it("continues activation and shutdown when an extension's cleanup throws", async
         ),
     },
   ]);
-  expect(await Effect.runPromise(router.request("healthy:run"))).toBe("ok");
+  expect(await Effect.runPromise(registry.request("healthy:run"))).toBe("ok");
   await Effect.runPromise(Scope.close(scope, Exit.void));
   expect(finished).toHaveBeenCalledOnce();
-  expect(router.channels()).toEqual([]);
+  expect(registry.channels()).toEqual([]);
 });
 
 it("ties registrations and their disposers to the host that activated them", async () => {
@@ -268,7 +268,7 @@ it("rejects undeclared, duplicate and absent registrations as a unit", async () 
       },
     },
   ]);
-  expect(router.channels()).not.toContain("rogue:start");
+  expect(registry.channels()).not.toContain("rogue:start");
   expect(registeredAgents().has("missing")).toBe(false);
   expect(Effect.runSync(contributedTools)).toEqual([good]);
 });
@@ -302,8 +302,8 @@ it("allows a package to provide an agent, connections, tools and independently s
   expect(registeredAgents().has("mixed")).toBe(true);
   expect(Effect.runSync(contributedTools).map((item) => item.name)).toContain("inspect");
   const stale = { owner: "previous" };
-  expect(await Effect.runPromise(router.request("mixed:local", stale))).toBe("local");
-  await expect(Effect.runPromise(router.request("mixed:remote", stale))).rejects.toThrow(
+  expect(await Effect.runPromise(registry.request("mixed:local", stale))).toBe("local");
+  await expect(Effect.runPromise(registry.request("mixed:remote", stale))).rejects.toThrow(
     "account changed",
   );
   await Effect.runPromise(Scope.close(scope, Exit.void));
@@ -335,7 +335,7 @@ it("reserves a disabled package's operations but starts and stops its services w
       start,
     },
   ]);
-  const read = () => Effect.runPromise(router.request("fixture:read"));
+  const read = () => Effect.runPromise(registry.request("fixture:read"));
   expect(events).toEqual([]);
   await expect(read()).rejects.toThrow("disabled");
   enableFixture(true);
@@ -406,7 +406,7 @@ it("invalidates old operations, connections, tools and agent instances across a 
   ]);
   const tool = Effect.runSync(contributedTools)[0];
   const type = registeredAgents().get("fixture");
-  const read = Effect.runPromise(router.request("fixture:read"));
+  const read = Effect.runPromise(registry.request("fixture:read"));
   const connections = Effect.runPromise(registeredConnections());
   await Promise.all([first.promise, second.promise]);
   enableFixture(false);
@@ -441,12 +441,12 @@ it("leaves a failed restart disabled until a fresh activation succeeds", async (
   ]);
   enableFixture(true);
   await vi.waitFor(() => expect(cleanups).toHaveBeenCalledOnce());
-  await expect(Effect.runPromise(router.request("fixture:read"))).rejects.toThrow("disabled");
+  await expect(Effect.runPromise(registry.request("fixture:read"))).rejects.toThrow("disabled");
   fail = false;
   enableFixture(false);
   enableFixture(true);
   await vi.waitFor(() => expect(starts).toHaveBeenCalledTimes(2));
-  expect(await Effect.runPromise(router.request("fixture:read"))).toBe("ok");
+  expect(await Effect.runPromise(registry.request("fixture:read"))).toBe("ok");
 });
 
 it("observes a disable while the first scoped service is still starting", async () => {
@@ -469,5 +469,5 @@ it("observes a disable while the first scoped service is still starting", async 
   resume.resolve();
   await activating;
   await stopped.promise;
-  await expect(Effect.runPromise(router.request("fixture:read"))).rejects.toThrow("disabled");
+  await expect(Effect.runPromise(registry.request("fixture:read"))).rejects.toThrow("disabled");
 });

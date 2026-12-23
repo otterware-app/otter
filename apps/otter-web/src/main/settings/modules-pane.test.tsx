@@ -1,3 +1,4 @@
+import { testPort } from "@otter/client/testing";
 // @vitest-environment jsdom
 import { QueryClient } from "@tanstack/react-query";
 import {
@@ -82,7 +83,7 @@ function install(i: number, settings = true, title = "Café notes " + i): Catalo
 
 const host = catalogHost(new QueryClient(), false);
 const invoke = vi.fn(async () => {});
-let account: (state: { user: null; accountDataId?: string }) => void;
+let account: (state: { user: null; realtime: "off"; accountDataId?: string }) => void;
 function sync(entries: CatalogEntry[], owner = "copy") {
   act(() => host.sync({ owner, entries, revision: 1, developerMode: false }));
 }
@@ -90,7 +91,7 @@ function sync(entries: CatalogEntry[], owner = "copy") {
 beforeEach(() => {
   vi.stubGlobal("desktopBridge", {
     platform: "web",
-    invoke,
+    rpc: testPort(invoke),
     on(name: string, handler: typeof account) {
       if (name === "otter:state") account = handler;
       return () => {};
@@ -161,7 +162,7 @@ it("keeps installed visibility and rail positions local to a copy through pause 
   expect(order()).toEqual(bundled);
   sync([{ ...entry, installed: { ...entry.installed!, enabled: false } }]);
   act(() => {
-    account({ user: null, accountDataId: "copy" });
+    account({ realtime: "off", user: null, accountDataId: "copy" });
     host.stop();
   });
   sync([entry]);
@@ -185,7 +186,7 @@ it("forgets removed installations and erases saved choices on explicit sign-out"
   expect(result.current.at(-1)?.mode).toBe(notesMode);
   act(() => setModuleVisible(notes, false));
   expect(localStorage.getItem(installedKey)).toContain(notes);
-  act(() => account({ user: null }));
+  act(() => account({ realtime: "off", user: null }));
   expect(localStorage.getItem(installedKey)).toBeNull();
 });
 

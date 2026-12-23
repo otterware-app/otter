@@ -1,7 +1,6 @@
-import { attempt, agentActivity } from "@otter/core/extension-kit";
+import { providerFailure, attempt, agentActivity, type TalkEvent } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { setPlatform, type Platform } from "@otter/core/testing";
-import type { TalkEvent } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 setPlatform({
@@ -35,7 +34,9 @@ function gateway(
   return {
     connection: {},
     request: (method: string, params: unknown, options?: { timeoutMs?: number | null }) =>
-      attempt(() => (options ? request(method, params, options) : request(method, params))),
+      attempt(() => (options ? request(method, params, options) : request(method, params))).pipe(
+        Effect.mapError(providerFailure),
+      ),
     detaches: true,
     calls: request,
   };

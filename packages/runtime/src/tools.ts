@@ -1,7 +1,7 @@
 import { catalogTools } from "./catalog/operations.ts";
 import { toolChanges } from "./observers.ts";
 import { backendCache } from "./cache.ts";
-import type { Activation } from "./ipc.ts";
+import type { Activation } from "./operations.ts";
 import type { ChatChange } from "@otter/contracts";
 import type { AgentAccess } from "@otter/contracts/agent-tokens";
 import type { Emit, RuntimeMode } from "@otter/contracts/agent-model";

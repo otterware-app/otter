@@ -1,6 +1,6 @@
 import {
   ProviderOffline,
-  ProviderTimedOut,
+  providerFailure,
   ProviderRateLimited,
   ProviderSignedOut,
   providerRefusal,
@@ -12,7 +12,7 @@ import {
   GOOGLE_UNAVAILABLE_MESSAGE,
   SIGNED_OUT_MESSAGE,
 } from "@otter/runtime/identity/google";
-import type { ErrorKind } from "../provider.ts";
+import { isProviderFailure, type OperationFailed } from "@otter/contracts/failures";
 
 function isRateLimited(status: number, body: string): boolean {
   if (status === 429) return true;
@@ -29,10 +29,8 @@ function isScopeMissing(status: number, body: string): boolean {
   );
 }
 
-export function isSyncPreconditionFailure(path: string, status: number, body: string): boolean {
+function isPreconditionFailure(status: number, body: string): boolean {
   if (status !== 400) return false;
-  // A stale history cursor is a 404. Retry a refused read without resetting the feed.
-  if (path !== "/labels" && !path.startsWith("/history?")) return false;
   return (
     /FAILED_PRECONDITION|failedPrecondition/.test(body) ||
     gmailErrorMessage(body) === "Precondition check failed."
@@ -52,102 +50,61 @@ export function gmailErrorMessage(body: string): string {
   }
 }
 
-export class GmailApiError extends Error {
-  readonly _tag = "GmailApiError";
-  readonly reason: ProviderFailure;
-  constructor(
-    readonly status: number,
-    statusText: string,
-    readonly body: string,
-    readonly retryAfterMs = 0,
-    deadline: number | null = null,
-  ) {
-    const reason = isRateLimited(status, body)
-      ? "Gmail is limiting requests for this account right now. Try again in a minute."
-      : gmailErrorMessage(body);
-    super(`Gmail API error: ${status} ${statusText}${reason ? `: ${reason}` : ""}`);
-    this.name = "GmailApiError";
-    const fields = { message: this.message, status };
-    this.reason = isRateLimited(status, body)
-      ? new ProviderRateLimited({ ...fields, retryAt: deadline })
-      : isScopeMissing(status, body)
-        ? new ProviderSignedOut(fields)
-        : providerRefusal(status, this.message, deadline);
-  }
-
-  get missingScope(): boolean {
-    return isScopeMissing(this.status, this.body);
-  }
-
-  get rateLimited(): boolean {
-    return this.reason._tag === "ProviderRateLimited";
-  }
-}
-
-function isRateLimitError(err: unknown): boolean {
-  return err instanceof GmailApiError && err.rateLimited;
-}
-
-const isTransportFailure = S.is(S.Union([ProviderOffline, ProviderTimedOut]));
-export function isNetworkError(err: unknown): boolean {
-  if (isTransportFailure(err)) return true;
-  if (!(err instanceof Error) || err instanceof GmailApiError) return false;
-  return (
-    err.name === "TimeoutError" ||
-    err.name === "AbortError" ||
-    // Expo's fetch on iOS: a body still being read when the timeout aborts it (the app slept through it).
-    /fetch failed|request has been canceled|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|network/i.test(
-      `${err.message} ${String(err.cause ?? "")}`,
-    )
+export function gmailFailure(
+  status: number,
+  statusText: string,
+  body: string,
+  deadline: number | null = null,
+): ProviderFailure {
+  const limited = isRateLimited(status, body);
+  const reason = limited
+    ? "Gmail is limiting requests for this account right now. Try again in a minute."
+    : gmailErrorMessage(body);
+  const message = `Gmail API error: ${status} ${statusText}${reason ? `: ${reason}` : ""}`;
+  if (limited) return new ProviderRateLimited({ status, message, retryAt: deadline });
+  if (isScopeMissing(status, body))
+    return new ProviderSignedOut({ message, status, code: "insufficientPermissions" });
+  return providerRefusal(
+    status,
+    message,
+    deadline,
+    isPreconditionFailure(status, body) ? "failedPrecondition" : undefined,
   );
 }
 
-export function errorKind(err: unknown): ErrorKind | null {
-  if (isRateLimitError(err)) return "rateLimit";
-  if (isNetworkError(err) || isGoogleUnavailable(err)) return "network";
-  if (err instanceof GmailApiError && err.reason._tag === "ProviderNotFound") return "notFound";
-  if (isSignInError(err)) return "auth";
-  return null;
+export function googleFailure(error: Error): ProviderFailure | OperationFailed {
+  if (isProviderFailure(error)) return error;
+  const { message } = error;
+  if (message.includes(GOOGLE_UNAVAILABLE_MESSAGE))
+    return new ProviderOffline({ message, code: "internal_failure" });
+  if (
+    message.includes(SIGNED_OUT_MESSAGE) ||
+    message.includes(GMAIL_ACCESS_MISSING_MESSAGE) ||
+    message.includes("Google sign-in expired")
+  )
+    return new ProviderSignedOut({ message });
+  return providerFailure(error);
 }
 
-function isGoogleUnavailable(err: unknown): boolean {
-  return String(err).includes(GOOGLE_UNAVAILABLE_MESSAGE);
-}
-
-function isSignInError(err: unknown): boolean {
-  if (err instanceof GmailApiError) {
-    return err.reason._tag === "ProviderSignedOut";
+export function gmailMessage(error: unknown): string {
+  if (!isProviderFailure(error)) return String(error).slice(0, 240);
+  const { message, status, code } = error;
+  switch (error._tag) {
+    case "ProviderRateLimited":
+      return "Gmail is limiting requests right now. Retrying shortly";
+    case "ProviderSignedOut":
+      if (status === 401) return "Gmail rejected this account's sign-in. Sign in to it again";
+      return code === "insufficientPermissions" || message === GMAIL_ACCESS_MISSING_MESSAGE
+        ? GMAIL_ACCESS_MISSING_MESSAGE
+        : SIGNED_OUT_MESSAGE;
+    case "ProviderOffline":
+    case "ProviderTimedOut":
+      if (code === "internal_failure")
+        return "Google sign-in is having trouble right now. Retrying shortly";
+      if (!status) return "Can't reach Gmail. Retrying when the connection is back";
   }
-  const text = String(err);
-  return (
-    text.includes(SIGNED_OUT_MESSAGE) ||
-    text.includes(GMAIL_ACCESS_MISSING_MESSAGE) ||
-    text.includes("Google sign-in expired")
-  );
-}
-
-export function describeError(err: unknown): string {
-  if (isRateLimitError(err)) return "Gmail is limiting requests right now. Retrying shortly";
-  if (isNetworkError(err)) return "Can't reach Gmail. Retrying when the connection is back";
-  if (isGoogleUnavailable(err))
-    return "Google sign-in is having trouble right now. Retrying shortly";
-  const text = String(err);
-  if (text.includes(SIGNED_OUT_MESSAGE) || text.includes("Google sign-in expired")) {
-    return SIGNED_OUT_MESSAGE;
-  }
-  if (text.includes(GMAIL_ACCESS_MISSING_MESSAGE)) return GMAIL_ACCESS_MISSING_MESSAGE;
-  if (err instanceof GmailApiError) {
-    if (err.status === 401) {
-      return "Gmail rejected this account's sign-in. Sign in to it again";
-    }
-    if (err.status >= 500) return "Gmail is having trouble right now. Retrying shortly";
-    let detail = "";
-    try {
-      detail = decodeRefusal(JSON.parse(err.body)).error?.message ?? "";
-    } catch {
-      // not JSON: fall back to the status alone
-    }
-    return `Gmail error ${err.status}${detail ? `: ${detail.slice(0, 160)}` : ""}`;
-  }
-  return text.length > 240 ? `${text.slice(0, 240)}…` : text;
+  if (!status) return message;
+  if (status >= 500) return "Gmail is having trouble right now. Retrying shortly";
+  const detail = message.split(": ").slice(2).join(": ").slice(0, 160);
+  return `Gmail error ${status}${detail ? `: ${detail}` : ""}`;
 }

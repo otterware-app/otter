@@ -4,7 +4,8 @@ import * as Data from "effect/Data";
 import * as S from "effect/Schema";
 
 import * as Effect from "effect/Effect";
-import { CodexAppServer, type CodexSpawnError } from "./codex-app-server.ts";
+import { providerFailure } from "@otter/core/extension-kit";
+import { CodexAppServer } from "./codex-app-server.ts";
 import {
   AGENT_INSTRUCTIONS,
   MCP_SERVER_NAME,
@@ -12,7 +13,7 @@ import {
   logger,
   toolAccess,
 } from "@otter/otter-desktop/extension-kit";
-import { type CodexSettings } from "./settings.ts";
+import type { CodexSettings } from "./settings.ts";
 import { type Sessions, type Session } from "./session.ts";
 import { threadConfig, handleServerRequest } from "./permissions.ts";
 import { REQUEST_TIMEOUT_MS } from "./timeouts.ts";
@@ -36,8 +37,8 @@ export function armIdle(sessions: Sessions, session: Session): void {
   );
 }
 
-function isMissingThread(error: unknown): boolean {
-  const message = String(error instanceof Error ? error.message : error).toLowerCase();
+function isMissingThread(error: Error): boolean {
+  const message = error.message.toLowerCase();
   return (
     message.includes("thread") &&
     [
@@ -59,18 +60,18 @@ export const openSession = Effect.fnUntraced(function* (
   sessions: Sessions,
   settings: CodexSettings,
   sessionId: string | undefined,
-): Effect.fn.Return<Session, Error | CodexSpawnError> {
+) {
   const existing = sessionId ? sessions.get(sessionId) : undefined;
   if (existing?.server.alive) return existing;
   const scope = yield* Scope.make();
   return yield* Effect.gen(function* () {
-    const cwd = yield* agentWorkspace;
+    const cwd = yield* agentWorkspace.pipe(Effect.mapError(providerFailure));
     const current: { session?: Session } = {};
     const tools = yield* Effect.acquireRelease(
       toolAccess({
         mode: () => current.session?.mode ?? settings.runtimeMode,
         turn: () => current.session?.turn ?? null,
-      }),
+      }).pipe(Effect.mapError(providerFailure)),
       (tools) => Effect.sync(() => tools.revoke()),
     );
     const server = yield* CodexAppServer.start(settings, cwd);
@@ -99,9 +100,7 @@ export const openSession = Effect.fnUntraced(function* (
         readThread,
       )
       .pipe(
-        Effect.mapError((error): Error | MissingThread =>
-          isMissingThread(error) ? new MissingThread() : error,
-        ),
+        Effect.mapError((error) => (isMissingThread(error) ? new MissingThread() : error)),
         Effect.catchTag("MissingThread", () => {
           logger.info("agent", "codex thread gone, starting fresh", { sessionId });
           return start;

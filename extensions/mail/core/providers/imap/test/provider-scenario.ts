@@ -1,3 +1,4 @@
+import { mailMessage } from "../../errors.ts";
 import * as S from "effect/Schema";
 import { recordKey } from "@otter/contracts/formats";
 import * as Scope from "effect/Scope";
@@ -891,8 +892,8 @@ export function providerScenario(
     await Effect.runPromise(setImapPassword(accountId, "nope"));
     try {
       const err = await sync(accountId).catch((e: unknown) => e);
-      expect(provider.errorKind(err)).toBe("auth");
-      expect(provider.describeError(err)).toBe(`Wrong password for ${settings.username}`);
+      expect(err).toMatchObject({ _tag: "ProviderSignedOut" });
+      expect(mailMessage(provider.kind, err)).toBe(`Wrong password for ${settings.username}`);
       expect(provider.isSignedIn(accountId)).toBe(false);
       await expect(sync(accountId)).rejects.toThrow(/Enter the password/);
 

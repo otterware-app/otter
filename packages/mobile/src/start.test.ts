@@ -1,4 +1,4 @@
-import { clientFor } from "@otter/client/bridge";
+import { ipc } from "@otter/client/bridge";
 import { host, type Host } from "@otter/client/host";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -91,21 +91,35 @@ it("installs the selected app's transport on connect and protects pending writes
   const phone = createMobileHost({ home: "otter", secretsService: "agents" });
   expect(state.holds).toEqual([]);
   expect(Reflect.get(globalThis, "desktopBridge")).toBeUndefined();
-  const reply = { items: ["ok"] };
-  const call = vi.fn(async (channel: string, params?: unknown) => {
+  const input = { accountId: "account", messageId: "message" };
+  const labels = ["INBOX"];
+  phone.connect((message, respond) => {
     expect(state.holds[0]!()).toBe(true);
-    if (channel === "fail") return { error: "Offline" };
-    expect(params).toEqual(reply);
-    expect(params).not.toBe(reply);
-    return { result: reply };
+    if (message._tag !== "Request") throw new Error(message._tag);
+    const requestId = message.id;
+    if (message.tag === "gmail:listAccounts") {
+      respond({
+        _tag: "Exit",
+        requestId,
+        exit: {
+          _tag: "Failure",
+          cause: [{ _tag: "Fail", error: { _tag: "ProviderOffline", message: "Offline" } }],
+        },
+      });
+      return;
+    }
+    expect(message.payload).toEqual(input);
+    expect(message.payload).not.toBe(input);
+    respond({ _tag: "Exit", requestId, exit: { _tag: "Success", value: labels } });
   });
-  phone.connect(call);
   expect(startup.coreReadyAt).toBeGreaterThan(startup.launchedAt);
-  const api = clientFor<{ echo(params: typeof reply): typeof reply; fail(): void }>();
-  const result = await api("echo", reply);
-  result.items.push("local");
-  expect(reply.items).toEqual(["ok"]);
-  await expect(api("fail")).rejects.toThrow("Offline");
+  const result = await ipc("gmail:getCachedLabelIds", input);
+  result!.push("local");
+  expect(labels).toEqual(["INBOX"]);
+  await expect(ipc("gmail:listAccounts")).rejects.toMatchObject({
+    _tag: "ProviderOffline",
+    message: "Offline",
+  });
   expect(state.holds[0]!()).toBe(false);
   state.writes = true;
   expect(state.holds[0]!()).toBe(true);

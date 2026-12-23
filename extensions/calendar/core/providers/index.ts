@@ -3,9 +3,6 @@ import {
   isAccountId,
   providerKindOf,
 } from "@otter/runtime/connections/account-store";
-import { errorKind, isNetworkError } from "@otter/runtime/connections/graph";
-import { SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/google";
-import type { ErrorKind } from "@otter/runtime/connections/requests";
 import type { MailAccount } from "@otter/contracts/mail-model";
 import * as google from "./google.ts";
 import * as microsoft from "./microsoft.ts";
@@ -30,11 +27,4 @@ export function providerForAccount(account: MailAccount | string): CalendarProvi
   const kind = typeof account === "string" ? providerKindOf(account) : account.provider;
   if (kind === "imap") return;
   return kind === "outlook" ? microsoft : google;
-}
-
-export function calendarErrorKind(accountId: string, error: unknown): ErrorKind | null {
-  if (providerKindOf(accountId) === "outlook") return errorKind(error);
-  if (isNetworkError(error)) return "network";
-  if (String(error).includes(SIGNED_OUT_MESSAGE)) return "auth";
-  return null;
 }

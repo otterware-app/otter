@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { mailActivity } from "../../activity.ts";
 import { mailboxSession } from "@otter/runtime/connections/session";
-import { DraftChanged } from "../provider.ts";
+import { DraftChanged, draftFailure } from "../provider.ts";
 import * as answers from "./answers.ts";
 
 import { askGmail, tellGmail } from "./request.ts";
@@ -12,9 +12,7 @@ type DraftId = { draftId: string; messageId: string };
 export const getDraftVersion = (accountId: string, draftId: string) =>
   askGmail(answers.readDraftVersion, accountId, `/drafts/${draftId}?format=minimal`).pipe(
     Effect.map(({ message }) => message?.id ?? null),
-    Effect.catchTag("GmailApiError", (error) =>
-      error.reason._tag === "ProviderNotFound" ? Effect.succeed(null) : Effect.fail(error),
-    ),
+    Effect.catchTag("ProviderNotFound", () => Effect.succeed(null)),
   );
 
 /** Reads the drafts a page at a time, until `read` has what it wants or there are no more. */
@@ -73,11 +71,11 @@ export const deleteDraft = Effect.fnUntraced(function* (
   accountId: string,
   draftId: string,
   expectRevision?: string,
-): Effect.fn.Return<{ messageId?: string }, Error | DraftChanged> {
+) {
   const owner = mailboxSession(accountId);
   const messageId = yield* getDraftVersion(accountId, draftId);
   yield* evaluate(owner.assertActive);
   if (expectRevision && messageId !== expectRevision) return yield* new DraftChanged();
   yield* tellGmail(accountId, `/drafts/${draftId}`, { method: "DELETE" });
   return { messageId: messageId ?? undefined };
-});
+}, Effect.mapError(draftFailure));

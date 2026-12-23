@@ -1,3 +1,4 @@
+import * as Data from "effect/Data";
 import { undisturbed } from "@otter/runtime/sql-client";
 import { recordKey } from "@otter/contracts/formats";
 import * as FiberSet from "effect/FiberSet";
@@ -17,6 +18,7 @@ import { platform } from "@otter/runtime/platform";
 import { getDb, atomic } from "../storage/database.ts";
 import { capabilitiesOf, providerFor } from "../providers/index.ts";
 import {
+  mailFailure,
   SendUncertain,
   type OutgoingMail,
   type ScheduleOutcome,
@@ -177,14 +179,10 @@ export const listSchedules = Effect.fnUntraced(function* () {
   return (yield* schedules()).map(({ entry }) => entry);
 });
 
-export class ScheduledOnServer extends SendUncertain {
-  constructor(
-    readonly serverId: string,
-    cause: unknown,
-  ) {
-    super({ cause });
-  }
-}
+class ScheduledOnServer extends Data.TaggedError("ScheduledOnServer")<{
+  serverId: string;
+  cause: Error;
+}> {}
 
 export const scheduleSend = Effect.fnUntraced(function* (
   accountId: string,
@@ -192,12 +190,12 @@ export const scheduleSend = Effect.fnUntraced(function* (
   dueAt: number,
   draftId?: string,
   ...submission: [context?: SubmissionContext]
-): Effect.fn.Return<boolean, Error | SendUncertain> {
+) {
   const { owner, provider } = yield* evaluate(() => {
     futureTime(dueAt);
     assertMailboxActive(accountId);
     return { owner: mailboxSession(accountId), provider: providerFor(accountId) };
-  });
+  }).pipe(Effect.mapError(mailFailure));
   const held = provider.scheduleSend
     ? yield* provider.scheduleSend(accountId, mail, dueAt, draftId, ...submission)
     : null;
@@ -208,7 +206,11 @@ export const scheduleSend = Effect.fnUntraced(function* (
       yield* sql`INSERT INTO mail_schedule (id,accountId,kind,dueAt,state,subject,threadId,payload,serverId)
         VALUES (${crypto.randomUUID()}, ${accountId}, 'send', ${dueAt}, 'pending', ${mail.subject}, ${mail.threadId ?? null}, ${JSON.stringify(mail)}, ${held ? held.messageId : null})`;
     }),
-  ).pipe(Effect.mapError((error) => (held ? new ScheduledOnServer(held.messageId, error) : error)));
+  ).pipe(
+    Effect.mapError((error) =>
+      held ? new ScheduledOnServer({ serverId: held.messageId, cause: error }) : mailFailure(error),
+    ),
+  );
   yield* changed();
   return !!held;
 });

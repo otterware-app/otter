@@ -13,9 +13,8 @@ export const listLabelNames = (accountId: string) =>
 /** Gmail can refuse detail for an otherwise valid label, or it can disappear after listing. */
 const labelDetail = (accountId: string, id: string) =>
   askGmail(answers.readLabelDetail, accountId, `/labels/${id}`).pipe(
-    Effect.catchTag("GmailApiError", (error) => {
-      if (error.status !== 400 && error.reason._tag !== "ProviderNotFound")
-        return Effect.fail(error);
+    Effect.catchTag(["ProviderRefused", "ProviderNotFound"], (error) => {
+      if (error.status !== 400 && error._tag !== "ProviderNotFound") return Effect.fail(error);
       logger.info("gmail", `label detail unavailable (${error.status}): ${error.message}`);
       return Effect.succeed(undefined);
     }),

@@ -178,7 +178,7 @@ export function createToolHost(
         Effect.retry({
           schedule: reconnectSchedule(1),
           times: 3,
-          while: (error) => !expired() && !Predicate.isTagged(error, "GatewayRefused"),
+          while: (error) => !expired() && !Predicate.isTagged(error, "ProviderRefused"),
         }),
       );
     // A timed-out gateway call can leave a local approval waiting after the agent moved

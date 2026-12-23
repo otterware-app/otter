@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import { utf8Encode } from "@otter/shared/bytes";
 import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
-import { sendMail, type SmtpError, type ImapClient } from "../../protocols/index.ts";
+import { sendMail, SmtpError, type ImapClient } from "../../protocols/index.ts";
 import { parseHeaders } from "../../protocols/imap/structures.ts";
 import { getAccount } from "@otter/runtime/connections/account-store";
 import { mailboxSession, type MailboxSession } from "@otter/runtime/connections/session";
@@ -17,6 +17,8 @@ import {
 } from "../../outgoing.ts";
 import {
   DraftChanged,
+  deliveryFailure,
+  draftFailure,
   SendUncertain,
   type DraftSave,
   type OutgoingMail,
@@ -55,6 +57,7 @@ const sender = Effect.fnUntraced(function* (accountId: string, from?: string, dr
   return yield* evaluate(() => senderOf(account, from, { draft }));
 });
 
+const smtpFailure = (error: Error) => (SmtpError.is(error) ? error : deliveryFailure(error));
 const submit = Effect.fnUntraced(function* (
   owner: MailboxSession,
   access: ImapAccess,
@@ -62,7 +65,7 @@ const submit = Effect.fnUntraced(function* (
   to: string[],
   raw: string,
   header: string,
-): Effect.fn.Return<void, Error | SendUncertain | SmtpError> {
+) {
   const { accountId } = owner;
   yield* evaluate(owner.assertActive);
   if (to.length === 0) return yield* Effect.fail(new Error("Add at least one recipient."));
@@ -83,7 +86,7 @@ const submit = Effect.fnUntraced(function* (
       }),
     ),
   );
-});
+}, Effect.mapError(smtpFailure));
 
 const inSent = (accountId: string, header: string) =>
   useImapClient(
@@ -131,10 +134,7 @@ function fileSent(owner: MailboxSession, raw: string, header: string) {
   );
 }
 
-export const send = Effect.fnUntraced(function* (
-  accountId: string,
-  mail: OutgoingMail,
-): Effect.fn.Return<{ messageId?: string }, Error | SendUncertain> {
+export const send = Effect.fnUntraced(function* (accountId: string, mail: OutgoingMail) {
   const owner = mailboxSession(accountId);
   const access = yield* imapAccess(accountId);
   yield* evaluate(owner.assertActive);
@@ -162,7 +162,7 @@ export const send = Effect.fnUntraced(function* (
   );
   yield* fileSent(owner, withIds(buildMime({ ...message, bcc: mail.bcc }), header, date), header);
   return {};
-});
+}, Effect.mapError(smtpFailure));
 
 export const sendDraft = Effect.fnUntraced(function* (
   accountId: string,
@@ -222,7 +222,7 @@ export const sendRaw = Effect.fnUntraced(function* (accountId: string, raw: stri
     header,
   );
   yield* fileSent(owner, complete, header);
-});
+}, Effect.mapError(smtpFailure));
 
 const versionUids = Effect.fnUntraced(function* (
   accountId: string,
@@ -322,13 +322,13 @@ export const saveDraft = Effect.fnUntraced(function* (accountId: string, draft: 
     messageId: saved.uid ? messageId(saved.uidValidity, saved.uid, saved.path) : undefined,
     threadId: threadIdOf(references, null, draftId, draft.subject) ?? undefined,
   };
-});
+}, Effect.mapError(draftFailure));
 
 export const deleteDraft = Effect.fnUntraced(function* (
   accountId: string,
   draftId: string,
   expectRevision?: string,
-): Effect.fn.Return<{ messageId?: string }, Error | DraftChanged> {
+) {
   const owner = mailboxSession(accountId);
   const found = yield* draftVersions(accountId, draftId);
   yield* evaluate(owner.assertActive);
@@ -347,7 +347,7 @@ export const deleteDraft = Effect.fnUntraced(function* (
     }),
   );
   return { messageId: ids.at(-1) };
-});
+}, Effect.mapError(draftFailure));
 
 export const getDraftVersion = (accountId: string, draftId: string) =>
   Effect.map(draftVersions(accountId, draftId), (found) => {

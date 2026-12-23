@@ -2,7 +2,6 @@ import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setPlatform, type Platform } from "@otter/runtime/platform";
-import { NoCalendarAccess } from "./provider.ts";
 import { createEvent, listCalendars, listEvents, respondToEvent, updateEvent } from "./google.ts";
 
 const ME = "me@example.com";
@@ -304,7 +303,7 @@ describe("Google Calendar events", () => {
     replies.push({ status: 403, body: { error: { message: "Request had insufficient scopes" } } });
     await expect(
       Effect.runPromise(listEvents(ME, { from: "2026-10-01", to: "2026-10-02", limit: 5 })),
-    ).rejects.toBeInstanceOf(NoCalendarAccess);
+    ).rejects.toMatchObject({ _tag: "NoCalendarAccess" });
   });
 });
 

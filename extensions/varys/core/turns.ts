@@ -1,5 +1,3 @@
-import * as Effect from "effect/Effect";
-import * as Deferred from "effect/Deferred";
 /**
  * A varys turn as Otter's chat shows it. varys streams a thread's turns as events (the SDK's
  * `threads.turn` for the turn a message of yours started, `threads.follow` for every run in a
@@ -8,10 +6,14 @@ import * as Deferred from "effect/Deferred";
  * questions, and how the turn ended.
  */
 
+import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+
 import type { Approval, Question, TranscriptItem, TurnEvent, Varys } from "@generalpursuit/varys";
 import {
   evaluate,
   attempt,
+  providerFailure,
   TextStream,
   TOOL_OUTPUT_CHARS,
   logger,
@@ -253,7 +255,7 @@ export const followTurn = Effect.fnUntraced(function* (
   turn: Turn,
   source: "message" | "agent" = "message",
 ) {
-  endTurn(turn, yield* follow(turn, source));
+  endTurn(turn, yield* follow(turn, source).pipe(Effect.mapError(providerFailure)));
 });
 
 /** A thread's items as a chat's messages: your messages, its replies with their tool steps. */

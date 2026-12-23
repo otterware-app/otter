@@ -12,7 +12,13 @@ import * as Data from "effect/Data";
 import * as Cause from "effect/Cause";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import { attempt, evaluate, subscribe } from "@otter/core/extension-kit";
+import {
+  OperationFailed,
+  ProviderTimedOut,
+  ProviderOffline,
+  type ProviderFailure,
+} from "@otter/contracts/failures";
+import { attempt, evaluate, subscribe, providerFailure } from "@otter/core/extension-kit";
 import type { Readable } from "node:stream";
 import { once } from "node:events";
 import * as Deferred from "effect/Deferred";
@@ -35,6 +41,8 @@ const readInitialized = S.decodeUnknownEffect(initialized);
 
 export type Notification = { method: string; params: Record<string, unknown> };
 export type ServerRequest = Notification & { id: number | string };
+
+type RequestFailure = OperationFailed | ProviderFailure;
 
 export class CodexSpawnError extends Data.TaggedError("CodexSpawnError")<{ message: string }> {}
 
@@ -121,6 +129,10 @@ export class CodexAppServer {
     const binary = codexBinary(settings);
     const env = { ...process.env };
     if (settings.homePath.trim()) env.CODEX_HOME = expandHome(settings.homePath.trim());
+    const spawnFailure = (error: Error) =>
+      new CodexSpawnError({
+        message: `Could not start Codex CLI (\`${binary}\`): ${error.message}`,
+      });
     const child = yield* Effect.acquireRelease(
       evaluate(() =>
         spawn(binary, ["app-server", ...tokenizeArgs(settings.launchArgs)], {
@@ -128,19 +140,14 @@ export class CodexAppServer {
           env,
           stdio: ["pipe", "pipe", "pipe"],
         }),
-      ),
+      ).pipe(Effect.mapError(spawnFailure)),
       (child) =>
         Effect.sync(() => {
           if (!child.killed && child.exitCode == null) child.kill();
         }),
     );
     yield* attempt((signal) => once(child, "spawn", { signal })).pipe(
-      Effect.mapError(
-        (error) =>
-          new CodexSpawnError({
-            message: `Could not start Codex CLI (\`${binary}\`): ${error.message}`,
-          }),
-      ),
+      Effect.mapError(spawnFailure),
     );
     const server = new CodexAppServer(child);
     const stdout = yield* lines(child.stdout).pipe(
@@ -171,7 +178,7 @@ export class CodexAppServer {
       readInitialized,
     );
     server.version = init.userAgent?.match(/\/([^\s]+)/)?.[1] ?? null;
-    yield* evaluate(() => server.notify("initialized"));
+    yield* evaluate(() => server.notify("initialized")).pipe(Effect.mapError(providerFailure));
     return server;
   });
 
@@ -184,8 +191,12 @@ export class CodexAppServer {
     params: unknown,
     timeoutMs: number,
     decode: (value: unknown) => Effect.Effect<T, Error>,
-  ): Effect.Effect<T, Error>;
-  request(method: string, params?: unknown, timeoutMs?: number): Effect.Effect<unknown, Error>;
+  ): Effect.Effect<T, RequestFailure>;
+  request(
+    method: string,
+    params?: unknown,
+    timeoutMs?: number,
+  ): Effect.Effect<unknown, RequestFailure>;
   request(
     method: string,
     params: unknown = {},
@@ -193,7 +204,8 @@ export class CodexAppServer {
     decode?: (value: unknown) => Effect.Effect<unknown, Error>,
   ) {
     return Effect.suspend(() => {
-      if (this.exited) return Effect.fail(new Error("Codex app-server exited."));
+      if (this.exited)
+        return Effect.fail(new ProviderOffline({ message: "Codex app-server exited." }));
       const id = this.nextId++;
       const waiting = Deferred.makeUnsafe<unknown, Error>();
       this.pending.set(id, waiting);
@@ -203,7 +215,10 @@ export class CodexAppServer {
           ? reply.pipe(
               Effect.timeoutOrElse({
                 duration: timeoutMs,
-                orElse: () => Effect.fail(new Error(`Timed out waiting for Codex (${method}).`)),
+                orElse: () =>
+                  Effect.fail(
+                    new ProviderTimedOut({ message: `Timed out waiting for Codex (${method}).` }),
+                  ),
               }),
             )
           : reply;
@@ -216,7 +231,10 @@ export class CodexAppServer {
         ),
         Effect.withSpan("Codex.request", { attributes: { method } }),
       );
-    }).pipe(Effect.flatMap((value) => (decode ? decode(value) : Effect.succeed(value))));
+    }).pipe(
+      Effect.flatMap((value) => (decode ? decode(value) : Effect.succeed(value))),
+      Effect.mapError(providerFailure),
+    );
   }
 
   notify(method: string, params?: unknown): void {

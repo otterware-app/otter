@@ -3,10 +3,10 @@ import { GMAIL_CAPABILITIES } from "@otter/contracts";
 
 import { SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/google";
 import { platform } from "@otter/runtime/platform";
-import type { MailProvider } from "../provider.ts";
+import { mailRequest, type MailProvider } from "../provider.ts";
 
 import { deleteDraft, findDraftIdByMessageId, getDraftVersion } from "./drafts.ts";
-import { describeError, errorKind } from "./errors.ts";
+
 import { createLabel, deleteLabel, listLabels, updateLabel } from "./labels.ts";
 import { listMessageIdsPage, searchMailPage } from "./listing.ts";
 import {
@@ -31,50 +31,48 @@ export const gmailProvider: MailProvider = {
   isSignedIn: (accountId) => platform().google.isSignedIn(accountId),
   signedOutMessage: SIGNED_OUT_MESSAGE,
 
-  sync: syncGmail,
-  needsBackfill,
-  backfill: backfillGmail,
+  sync: mailRequest(syncGmail),
+  needsBackfill: mailRequest(needsBackfill),
+  backfill: mailRequest(backfillGmail),
   isCoolingDown,
-  errorKind,
-  describeError,
-  watchViaRelay: renewWatch,
+  watchViaRelay: mailRequest(renewWatch),
 
-  listLabels,
-  getSummaries: fetchMetadataForIds,
-  getMessage,
-  getThread,
+  listLabels: mailRequest(listLabels),
+  getSummaries: mailRequest(fetchMetadataForIds),
+  getMessage: mailRequest(getMessage),
+  getThread: mailRequest(getThread),
   webLink: (accountId, threadId) =>
     Effect.succeed(
       `https://mail.google.com/mail/u/${encodeURIComponent(accountId)}/#all/${threadId}`,
     ),
-  fetchAttachment,
-  getReplyHeaders: fetchReplyHeaders,
-  getUnsubscribeHeaders,
-  listIds: listMessageIdsPage,
-  search: searchMailPage,
+  fetchAttachment: mailRequest(fetchAttachment),
+  getReplyHeaders: mailRequest(fetchReplyHeaders),
+  getUnsubscribeHeaders: mailRequest(getUnsubscribeHeaders),
+  listIds: mailRequest(listMessageIdsPage),
+  search: mailRequest(searchMailPage),
 
-  modifyMessage: writes.modifyMessage,
-  modifyThread: writes.modifyThread,
-  trashMessage: writes.trashMessage,
-  trashThread: writes.trashThread,
-  untrashMessage: writes.untrashMessage,
-  untrashThread: writes.untrashThread,
-  markRead: writes.batchMarkRead,
-  deleteForever: writes.batchDeleteMessages,
-  emptyFolder: writes.emptyFolder,
+  modifyMessage: mailRequest(writes.modifyMessage),
+  modifyThread: mailRequest(writes.modifyThread),
+  trashMessage: mailRequest(writes.trashMessage),
+  trashThread: mailRequest(writes.trashThread),
+  untrashMessage: mailRequest(writes.untrashMessage),
+  untrashThread: mailRequest(writes.untrashThread),
+  markRead: mailRequest(writes.batchMarkRead),
+  deleteForever: mailRequest(writes.batchDeleteMessages),
+  emptyFolder: mailRequest(writes.emptyFolder),
 
-  createLabel,
-  updateLabel,
-  deleteLabel,
+  createLabel: mailRequest(createLabel),
+  updateLabel: mailRequest(updateLabel),
+  deleteLabel: mailRequest(deleteLabel),
 
   send: sendMessage,
   sendDraft,
   sendRaw: sendRawMessage,
   saveDraft,
   deleteDraft,
-  getDraftVersion,
-  findDraftId: findDraftIdByMessageId,
+  getDraftVersion: mailRequest(getDraftVersion),
+  findDraftId: mailRequest(findDraftIdByMessageId),
 
-  sendAs: getSendAs,
-  signatures: { get: getSignature, set: setSignature },
+  sendAs: mailRequest(getSendAs),
+  signatures: { get: mailRequest(getSignature), set: setSignature },
 };

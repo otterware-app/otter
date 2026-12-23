@@ -1,3 +1,10 @@
+import {
+  ProviderOffline,
+  ProviderNotFound,
+  ProviderRefused,
+  isProviderFailure,
+} from "@otter/contracts/failures";
+import { providerFailure } from "@otter/core/extension-kit";
 import * as Data from "effect/Data";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
@@ -354,20 +361,32 @@ export function taskOf(
 const CHANGED = "It changed on the gateway while you were editing it. Look again and save.";
 
 /** A gateway's refusal, said for people. */
-export function cronError(error: unknown): Error {
-  const message = error instanceof Error ? error.message : String(error);
+export function cronError(error: Error) {
+  const { message } = error;
   const code = gatewayCode(error);
-  if (/missing scope|operator\.admin/i.test(message)) return new Error(READ_ONLY);
+  if (message === "gateway client stopped")
+    return new ProviderOffline({ message: CONNECT_PROBLEMS.unreachable });
+  if (
+    isProviderFailure(error) &&
+    error._tag !== "ProviderRefused" &&
+    error._tag !== "ProviderNotFound"
+  )
+    return error;
+  if (/missing scope|operator\.admin/i.test(message))
+    return new ProviderRefused({ message: READ_ONLY, code });
   if (code === "CRON_JOB_NOT_FOUND" || message.startsWith("Automation not found"))
-    return new Error("That task is gone from the gateway.");
-  if (code === "CRON_JOB_CHANGED") return new Error(CHANGED);
-  // The connection was dropped under the request (it went quiet, or the device slept).
-  if (message === "gateway client stopped") return new Error(CONNECT_PROBLEMS.unreachable);
+    return new ProviderNotFound({ message: "That task is gone from the gateway.", code });
+  if (code === "CRON_JOB_CHANGED") return new ProviderRefused({ message: CHANGED, code });
   if (/not a known channel: otter/.test(message))
-    return new Error(
-      "The gateway can't send to Otter yet: set up Messages from your agents in Settings → Agents.",
-    );
-  return new Error(message.replace(/^invalid cron\.\w+ params: /, ""));
+    return new ProviderRefused({
+      message:
+        "The gateway can't send to Otter yet: set up Messages from your agents in Settings → Agents.",
+      code,
+    });
+  const detail = message.replace(/^invalid cron\.\w+ params: /, "");
+  return detail === message
+    ? providerFailure(error)
+    : new ProviderRefused({ message: detail, code });
 }
 
 const call = (g: CronGateway, method: string, params: unknown) =>
@@ -907,7 +926,7 @@ export const runRows = Effect.fnUntraced(function* (
     };
     const result = yield* g.request("cron.history", params).pipe(
       readMessages,
-      Effect.mapError((error): Error | TranscriptUnavailable =>
+      Effect.mapError((error) =>
         page === 0 && error.message.startsWith("The recorded cron transcript is unavailable")
           ? new TranscriptUnavailable()
           : cronError(error),

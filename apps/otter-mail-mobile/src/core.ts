@@ -64,7 +64,7 @@ async function startMail() {
       modules: ["mail"],
     },
   );
-  host.connect(core.call);
+  host.connect(core.rpc);
   if (reports) followPhoneReports(reports);
   startUsage();
   startHeartbeat(usageSnapshot);

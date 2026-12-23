@@ -24,7 +24,7 @@ import {
   SESSION_SECRET,
   signInWithSession,
 } from "@otter/runtime/identity/otter-account";
-import { startCore, type Core } from "../core.ts";
+import { startCore, type Core } from "../testing.ts";
 import type { CoreExtension } from "@otter/runtime/extensions";
 import type { Platform } from "@otter/runtime/platform";
 import { followUiPreferences } from "@otter/runtime/modules";
@@ -169,6 +169,39 @@ async function expectEmpty(core: Core) {
     others: [],
   });
 }
+
+it("reads and adopts partial synced chats without rewriting their missing fields", async () => {
+  const { core, queued } = await fixture();
+  const owner = accountDataId();
+  const pending = queued();
+  const chat = {
+    id: "old",
+    provider: "first",
+    title: "Private",
+    createdAt: 1,
+    updatedAt: 1,
+    device: null,
+    sessionId: null,
+    lastResponseId: null,
+    sessionOwned: false,
+    tabs: [],
+  };
+  const turns = [{ id: "t", role: "user", text: "private" }];
+  expect(await core.invoke("chats:list", { owner })).toMatchObject({ chats: [chat] });
+  expect(await core.invoke("chats:get", { id: "old", owner })).toEqual({ ...chat, turns });
+  expect(queued()).toEqual(pending);
+  await Effect.runPromise(
+    mutate([
+      { op: "chat.set", chat: { id: "other", title: "Later", provider: "first", createdAt: 2 } },
+    ]),
+  );
+  expect(await core.invoke("chats:adopt", { owner, from: "other", into: "old" })).toEqual({
+    ...chat,
+    updatedAt: 2,
+    turns,
+  });
+  expect(await core.invoke("chats:get", { id: "other", owner })).toBeNull();
+});
 
 it("lists each configured gateway without opening a new provider or reading its secret", async () => {
   const { core, host, create } = await fixture();
@@ -669,7 +702,9 @@ it("finishes a local sign-out and keychain cleanup before shutdown releases the 
     }
     await remove(key);
   };
-  const out = core.call("otter:signOut");
+  const out = expect(core.invoke("otter:signOut")).rejects.toMatchObject({
+    _tag: "BackendStopped",
+  });
   await deleting.promise;
   const closed = vi.fn();
   const stopping = core.shutdown().then(closed);

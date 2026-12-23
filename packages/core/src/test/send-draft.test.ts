@@ -21,7 +21,7 @@ import { closeMailboxes } from "@otter/runtime/connections/session";
 import { listSchedules } from "@otter/extension-mail/core/sync/mail-schedule";
 import { setPlatform, type Platform } from "@otter/runtime/platform";
 import { drainWrites } from "@otter/runtime/writes";
-import { answering, gate } from "@otter/runtime/testing";
+import { gate } from "@otter/runtime/testing";
 
 vi.mock("@otter/extension-mail/core/sync/notifier", () => ({
   updateDockBadge: () => Effect.sync(() => {}),
@@ -492,11 +492,11 @@ it("recovers a minimized draft during its first save and after the mailbox resta
   const started = gate();
   const release = gate();
   const original = outlookProvider.saveDraft.bind(outlookProvider);
-  const write = vi.spyOn(outlookProvider, "saveDraft").mockImplementationOnce(
-    answering(async (...args) => {
+  const write = vi.spyOn(outlookProvider, "saveDraft").mockImplementationOnce((...args) =>
+    Effect.gen(function* () {
       started.resolve();
-      await release.promise;
-      return Effect.runPromise(original(...args));
+      yield* Effect.promise(() => release.promise);
+      return yield* original(...args);
     }),
   );
   const recover = (sessionKey = local.sessionKey) =>

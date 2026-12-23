@@ -19,7 +19,6 @@ vi.mock("@otter/runtime/platform", () => ({
   }),
 }));
 vi.mock("@otter/runtime/identity/otter-account", () => ({
-  RelayError: Error,
   getOtterUser: () => user,
   onOtterAccountChange: () => {},
   relayRequest: () => new Promise(() => {}),

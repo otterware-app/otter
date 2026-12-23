@@ -2,13 +2,19 @@ import * as Option from "effect/Option";
 import { readableItems } from "@otter/shared/schema";
 import type { Scope } from "effect/Scope";
 import { recordKey } from "@otter/contracts/formats";
-import * as Data from "effect/Data";
+import {
+  OperationFailed,
+  ProviderSignedOut,
+  ProviderOffline,
+  ProviderTimedOut,
+} from "@otter/contracts/failures";
 import * as S from "effect/Schema";
 import * as api from "@otter/contracts/accounting";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import {
   providerRefusal,
+  providerFailure,
   retryAt,
   type ProviderFailure,
   attempt,
@@ -22,12 +28,6 @@ import {
   serviceSession,
   utf8Encode,
 } from "@otter/core/extension-kit";
-/**
- * Otter Accounting's API (https://accounting.otterware.app), as the Otter account signed in
- * here: its session comes from the relay for the Otter session (`/v1/accounting/session`) and
- * stays in this device's secrets. A statement is read on the device, and only its lines are
- * sent. A cash entry made while Accounting can't be reached waits here and is sent later, once.
- */
 
 import {
   API_VERSION,
@@ -46,9 +46,9 @@ const SECRET = "otter-accounting";
 const SIGN_IN = "Sign in to Otter to use Otter Accounting.";
 
 /** Accounting didn't answer at all: what's kept here is shown, and a cash entry waits. */
-class Unreachable extends Data.TaggedError("Unreachable")<{ message: string }> {}
+
 const offline = () =>
-  new Unreachable({
+  new ProviderOffline({
     message: "Could not reach Otter Accounting. Check your connection and try again.",
   });
 const success = <T>(data: S.Decoder<T>) => S.Struct({ data });
@@ -65,7 +65,7 @@ const refused = (status: number, body?: unknown, retry: string | null = null) =>
           `Otter Accounting answered ${status}.`),
     retryAt(retry),
   );
-const signedOut = () => Effect.fail(new Error(SIGN_IN));
+const signedOut = () => Effect.fail(new ProviderSignedOut({ message: SIGN_IN }));
 
 const state = backendCache(() => ({
   online: undefined as (() => void) | undefined,
@@ -91,14 +91,14 @@ const call = Effect.fnUntraced(function* <T>(
   init: RequestInit & { type?: string },
   decode: (response: Response) => Effect.Effect<T, Error>,
   renewed?: { user: string; token: string },
-): Effect.fn.Return<T, Error | Unreachable | ProviderFailure> {
+): Effect.fn.Return<T, ProviderFailure | OperationFailed> {
   const host = state();
   const user = getOtterUser()?.id;
-  const auth = renewed ?? (yield* host.credentials.get());
+  const auth = renewed ?? (yield* host.credentials.get().pipe(Effect.mapError(providerFailure)));
   const current = () => host === state() && auth.user === user && getOtterUser()?.id === user;
   if (!current()) return yield* signedOut();
   let received: Response | undefined;
-  const exchange: Effect.Effect<T, Error | ProviderFailure | Unreachable, Scope> = Effect.gen(
+  const exchange: Effect.Effect<T, OperationFailed | ProviderFailure, Scope> = Effect.gen(
     function* () {
       const signal = yield* Effect.abortSignal;
       const response = yield* attempt(() =>
@@ -113,7 +113,11 @@ const call = Effect.fnUntraced(function* <T>(
           redirect: "error",
           signal,
         }),
-      ).pipe(Effect.mapError(() => (current() ? offline() : new Error(SIGN_IN))));
+      ).pipe(
+        Effect.mapError(() =>
+          current() ? offline() : new ProviderSignedOut({ message: SIGN_IN }),
+        ),
+      );
       received = response;
       if (!current() || (response.status === 401 && !renewed)) {
         if (response.body) yield* attempt(() => response.body!.cancel());
@@ -132,11 +136,13 @@ const call = Effect.fnUntraced(function* <T>(
       if (!init.method) host.online?.();
       return value;
     },
-  );
+  ).pipe(Effect.mapError(providerFailure));
   const result = yield* exchange.pipe(
     Effect.map((value) => ({ renew: false as const, value })),
     Effect.catchTag("ProviderSignedOut", (failure) =>
-      renewed ? Effect.fail(failure) : Effect.succeed({ renew: true as const }),
+      renewed || failure.status !== 401
+        ? Effect.fail(failure)
+        : Effect.succeed({ renew: true as const }),
     ),
     Effect.scoped,
     Effect.timeoutOrElse({
@@ -146,14 +152,14 @@ const call = Effect.fnUntraced(function* <T>(
         if (!received) return Effect.fail(offline());
         return Effect.fail(
           received.ok
-            ? new DOMException("The operation was aborted due to timeout", "TimeoutError")
+            ? new ProviderTimedOut({ message: "The operation was aborted due to timeout" })
             : refused(received.status),
         );
       },
     }),
   );
   if (!result.renew) return result.value;
-  const fresh = yield* host.credentials.get(auth.token);
+  const fresh = yield* host.credentials.get(auth.token).pipe(Effect.mapError(providerFailure));
   if (!current() || fresh.user !== auth.user) return yield* signedOut();
   return yield* call(path, init, decode, fresh);
 });
@@ -179,11 +185,11 @@ const change = Effect.fnUntraced(function* <T>(
   path: string,
   body?: unknown,
   fromOutbox = false,
-): Effect.fn.Return<T, Error | Unreachable | ProviderFailure> {
+): Effect.fn.Return<T, ProviderFailure | OperationFailed> {
   const host = state();
-  const encoded = yield* evaluate(() => (body === undefined ? undefined : JSON.stringify(body)));
+  const encoded = JSON.stringify(body);
   const result = yield* call(path, { method, body: encoded }, json);
-  const decoded = yield* decode(result);
+  const decoded = yield* decode(result).pipe(Effect.mapError(providerFailure));
   if (!fromOutbox) host.online?.();
   return decoded;
 }, Effect.uninterruptible);
@@ -430,7 +436,7 @@ export const proofFromMessage = Effect.fnUntraced(function* (
   const user = getOtterUser()?.id;
   const message = yield* Effect.flatten(evaluate(() => selectMailFile(from)));
   if (!user || user !== getOtterUser()?.id || host !== state())
-    return yield* Effect.fail(new Error(SIGN_IN));
+    return yield* Effect.fail(new ProviderSignedOut({ message: SIGN_IN }));
   const origin = { accountId: from.accountId, messageId: from.messageId, subject: message.subject };
   if (!message.attachment)
     return yield* addProof(
@@ -556,12 +562,12 @@ export const addEntry = Effect.fnUntraced(function* (workspace: string, input: C
   const user = getOtterUser()?.id;
   return yield* change(changedEntry, "POST", within(workspace, "entries"), input).pipe(
     Effect.map((done) => ({ entry: done.data, batch: done.batch, waiting: false })),
-    Effect.catchTag("Unreachable", (error) =>
+    Effect.catchTag("ProviderOffline", (error) =>
       Effect.gen(function* () {
         if (!user || getOtterUser()?.id !== user) return yield* Effect.fail(error);
         yield* local.keepWaiting({ user, workspace, input, at: Date.now() });
         if (getOtterUser()?.id !== user)
-          return yield* Effect.fail(new Error(SIGN_IN, { cause: error }));
+          return yield* Effect.fail(new ProviderSignedOut({ message: SIGN_IN }));
         return { entry: null, batch: null, waiting: true };
       }),
     ),
@@ -608,7 +614,7 @@ export const flush = Effect.suspend(() =>
             true,
           ).pipe(
             Effect.as("sent" as const),
-            Effect.catchTag("Unreachable", () => Effect.succeed("offline" as const)),
+            Effect.catchTag("ProviderOffline", () => Effect.succeed("offline" as const)),
             Effect.catch((error) => Effect.succeed(error)),
           );
           if (getOtterUser()?.id !== user) return;

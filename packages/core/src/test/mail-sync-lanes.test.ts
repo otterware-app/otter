@@ -24,8 +24,6 @@ const provider = {
     pending = false;
     return backfill();
   },
-  describeError: String,
-  errorKind: () => null,
 };
 vi.mock("@otter/extension-mail/core/providers/index", () => ({
   providerFor: () => provider,

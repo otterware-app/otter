@@ -112,6 +112,7 @@ export const readAttachment = Effect.fnUntraced(function* (attachment: ChatAttac
   return bytes;
 });
 export const dataUrl = (attachment: ChatAttachment) =>
-  Effect.flatMap(readAttachment(attachment), (bytes) =>
-    evaluate(() => `data:${attachment.mime};base64,${toBase64(bytes)}`),
+  Effect.map(
+    readAttachment(attachment),
+    (bytes) => `data:${attachment.mime};base64,${toBase64(bytes)}`,
   );

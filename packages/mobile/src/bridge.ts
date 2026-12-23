@@ -4,8 +4,9 @@
  * as messages, copied as the other hosts' are: neither side holds an object the other changes
  * later, and moving core to a runtime of its own changes this file's transport alone.
  */
+
+import type { Port } from "@otter/contracts/rpc/transport";
 import type { BridgeFeatures, DesktopBridge, ThemeSource, UpdateState } from "@otter/contracts";
-import type { transport } from "@otter/runtime/ipc";
 import { writesUnderway } from "@otter/runtime/writes";
 import { getLocales } from "expo-localization";
 import { AccessibilityInfo, Appearance, Linking } from "react-native";
@@ -46,10 +47,8 @@ const FEATURES: BridgeFeatures = {
 
 const THEME_SOURCE_KEY = "otter:theme-source";
 
-export type MobileCall = ReturnType<typeof transport>["call"];
-
 export function installBridge(options: {
-  call: MobileCall;
+  rpc: Port;
   appVersion: string;
   storage: { get(key: string): string | null; set(key: string, value: string): void };
 }): void {
@@ -75,15 +74,12 @@ export function installBridge(options: {
   const bridge: DesktopBridge = {
     platform: "ios",
     features: FEATURES,
-    async invoke<T>(channel: string, params?: unknown): Promise<T> {
-      calls++;
-      try {
-        const reply = await options.call(channel, structuredClone(params));
-        if ("error" in reply) throw new Error(reply.error);
-        return structuredClone(reply.result) as T;
-      } finally {
-        calls--;
-      }
+    rpc(message, respond) {
+      if (message._tag === "Request") calls++;
+      options.rpc(structuredClone(message), (response) => {
+        if (response._tag === "Exit") calls--;
+        respond(structuredClone(response));
+      });
     },
     on(channel, listener) {
       let set = listeners.get(channel);

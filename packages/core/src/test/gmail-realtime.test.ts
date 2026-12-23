@@ -183,7 +183,7 @@ async function boot({
 }: { kind?: Platform["kind"] } & CoreOptions = {}) {
   vi.resetModules();
   const { setPlatform } = await import("@otter/runtime/platform");
-  const { startCore } = await import("../index.ts");
+  const { startCore } = await import("../testing.ts");
   const mailSync = await import("@otter/extension-mail/core/sync/mail-sync");
   const mailStore = await import("@otter/extension-mail/core/storage/mail-store");
   const { imapProvider } = await import("@otter/extension-mail/core/providers/imap/index");

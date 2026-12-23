@@ -6,6 +6,7 @@ import * as Semaphore from "effect/Semaphore";
 import {
   agentActivity,
   evaluate,
+  providerFailure,
   logger,
   type AgentContext,
   type AgentType,
@@ -31,17 +32,18 @@ import {
 } from "./schedules.ts";
 import {
   type Gateway,
-  type GatewayRefused,
+  type ConnectionFailure,
   holdsAll,
   OTTER_SEND,
-  CONNECT_PROBLEMS,
+  connectionProblem,
+  type GatewayFailure,
   connectError,
   listAgents,
   whoAmI,
   talkGateway,
   startingAgent,
 } from "./gateway.ts";
-import { type Turn } from "./run-state.ts";
+import type { Turn } from "./run-state.ts";
 
 import { transcript } from "./transcript.ts";
 
@@ -100,14 +102,10 @@ export function createOpenClaw(agent: AgentContext): OpenClawProvider {
 
   const { gateway, reset, allowFullAccess, allowOwner, hasCredentials, settingsView } = connection;
   const connect = (settings: OpenClawSettings) =>
-    gateway(settings).pipe(
-      Effect.mapError(
-        (error) => new Error(CONNECT_PROBLEMS[connectError(error)] ?? CONNECT_PROBLEMS.unreachable),
-      ),
-    );
+    gateway(settings).pipe(Effect.mapError(connectionProblem));
   const cronGateway = Effect.fnUntraced(function* (
     settings: OpenClawSettings,
-  ): Effect.fn.Return<CronGateway, Error> {
+  ): Effect.fn.Return<CronGateway, GatewayFailure> {
     const g = yield* connect(settings);
     return {
       request: (method, params) => g.client.request(method, params),
@@ -163,7 +161,7 @@ export function createOpenClaw(agent: AgentContext): OpenClawProvider {
         // A connection this check opens needn't check again.
         connection.checkFailed = false;
         const status = yield* Effect.result(
-          Effect.gen(function* (): Effect.fn.Return<CheckedStatus, Error | GatewayRefused> {
+          Effect.gen(function* (): Effect.fn.Return<CheckedStatus, ConnectionFailure> {
             const g = yield* gateway(settings);
             connected = true;
             const [{ defaultId, agents }, me, talk] = yield* Effect.all(
@@ -183,7 +181,9 @@ export function createOpenClaw(agent: AgentContext): OpenClawProvider {
                 avatar: agentAvatar(agent),
                 emoji: agent.identity?.emoji,
               })),
-              message: yield* evaluate(() => new URL(settings.url).host),
+              message: yield* evaluate(() => new URL(settings.url).host).pipe(
+                Effect.mapError(providerFailure),
+              ),
             };
           }).pipe(
             Effect.tapError((error) =>
@@ -192,7 +192,7 @@ export function createOpenClaw(agent: AgentContext): OpenClawProvider {
                 logger.info("agent", "openclaw check failed", { code: connectError(error) });
               }),
             ),
-            Effect.catchTag("GatewayRefused", (error) =>
+            Effect.catchTag("ProviderRefused", (error) =>
               connected
                 ? Effect.succeed({
                     ...base,

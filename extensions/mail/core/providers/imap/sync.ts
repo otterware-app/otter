@@ -6,7 +6,6 @@ import * as Effect from "effect/Effect";
 import { evaluate } from "@otter/runtime/effects";
 import { logger } from "@otter/runtime/logger";
 import {
-  ImapError,
   inUidRanges,
   type FetchedMessage,
   type ImapClient,
@@ -18,7 +17,7 @@ import { hasPendingLabelWrites } from "../../storage/pending-label-writes.ts";
 import * as store from "../../storage/mail-store.ts";
 import type { MailLabel, MessageSummary } from "@otter/contracts/mail-model";
 import type { SyncContext } from "../provider.ts";
-import { FolderChanged, FolderGone, inFolder, useImapClient } from "./connection.ts";
+import { FolderGone, inFolder, useImapClient, imapFailure } from "./connection.ts";
 import {
   FLAG_LABELS,
   labelsFor,
@@ -364,9 +363,7 @@ class FolderSync {
 
   readonly sync = Effect.fnUntraced(
     { self: this },
-    function* (
-      status: MailboxStatus | undefined,
-    ): Effect.fn.Return<MessageSummary[], Error | FolderGone | FolderChanged | ImapError> {
+    function* (status: MailboxStatus | undefined): Effect.fn.Return<MessageSummary[], Error> {
       const prev = this.state;
       if (prev && prev.below === 0 && status && this.unchanged(prev, status)) return [];
 
@@ -427,6 +424,7 @@ class FolderSync {
       Object.assign(this.state, seen);
       return added;
     },
+    Effect.mapError(imapFailure),
   );
 
   private unchanged(prev: FolderState, status: MailboxStatus): boolean {
@@ -444,9 +442,7 @@ class FolderSync {
 
   private readonly fetchAndStore = Effect.fnUntraced(
     { self: this },
-    function* (
-      uids: number[],
-    ): Effect.fn.Return<MessageSummary[], Error | FolderGone | FolderChanged | ImapError> {
+    function* (uids: number[]): Effect.fn.Return<MessageSummary[], Error> {
       const stored: MessageSummary[] = [];
       for (let end = uids.length; end > 0; end -= PAGE) {
         for (const summary of yield* this.fetchPage(uids.slice(Math.max(0, end - PAGE), end))) {
@@ -459,9 +455,7 @@ class FolderSync {
 
   private readonly fetchPage = Effect.fnUntraced(
     { self: this },
-    function* (
-      uids: number[],
-    ): Effect.fn.Return<MessageSummary[], Error | FolderGone | FolderChanged | ImapError> {
+    function* (uids: number[]): Effect.fn.Return<MessageSummary[], Error> {
       const fetched = yield* this.run((client) => client.fetch(uids, SUMMARY_QUERY));
       const summaries: MessageSummary[] = [];
       for (const message of fetched) {
@@ -482,7 +476,7 @@ class FolderSync {
 
   private readonly firstSync = Effect.fnUntraced({ self: this }, function* (): Effect.fn.Return<
     void,
-    Error | FolderGone | FolderChanged | ImapError
+    Error
   > {
     const state = this.state!;
     const top = state.below === Number.MAX_SAFE_INTEGER ? "*" : String(state.below - 1);
@@ -522,7 +516,7 @@ class FolderSync {
       qresynced: boolean,
     ): Effect.fn.Return<
       { messages: FetchedMessage[]; allUids?: number[]; skipped?: boolean },
-      Error | FolderGone | FolderChanged | ImapError
+      Error
     > {
       if (qresynced) return { messages: mailbox.changed };
       if (state.modseq !== undefined && mailbox.highestModseq !== null) {
@@ -578,10 +572,7 @@ class FolderSync {
 
   private readonly arrivedSince = Effect.fnUntraced(
     { self: this },
-    function* (
-      uidNext: number,
-      mailbox: SelectedMailbox,
-    ): Effect.fn.Return<number[], Error | FolderGone | FolderChanged | ImapError> {
+    function* (uidNext: number, mailbox: SelectedMailbox): Effect.fn.Return<number[], Error> {
       if (mailbox.uidNext !== null && mailbox.uidNext <= uidNext) return [];
       const uids = yield* this.run((client) =>
         client.search({ uids: `${uidNext}:*`, gmailRaw: this.folder.gmailRaw }),
@@ -596,10 +587,7 @@ class FolderSync {
       known: CachedUids,
       arrived: number[],
       { allUids, mayMissRestored }: { allUids?: number[]; mayMissRestored: boolean },
-    ): Effect.fn.Return<
-      { gone: string[]; missing: number[] },
-      Error | FolderGone | FolderChanged | ImapError
-    > {
+    ): Effect.fn.Return<{ gone: string[]; missing: number[] }, Error> {
       if (!allUids && !mayMissRestored) {
         const { exists, hidesDeleted } = yield* this.run((client, box) =>
           client.search({ deleted: true }).pipe(
@@ -632,7 +620,7 @@ class FolderSync {
       state: FolderState,
       mailbox: SelectedMailbox,
       qresynced: boolean,
-    ): Effect.fn.Return<MessageSummary[], Error | FolderGone | FolderChanged | ImapError> {
+    ): Effect.fn.Return<MessageSummary[], Error> {
       const { accountId, folder } = this;
       const flags = yield* this.readFlags(state, mailbox, qresynced);
       const { messages, allUids } = flags;

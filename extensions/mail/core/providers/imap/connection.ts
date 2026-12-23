@@ -1,9 +1,3 @@
-import { protocolFailure } from "../../protocols/common.ts";
-import { openImap as connectImap } from "../../protocols/imap/client.ts";
-import * as Schedule from "effect/Schedule";
-import * as Scope from "effect/Scope";
-import * as Exit from "effect/Exit";
-import { backendCache } from "@otter/runtime/cache";
 /**
  * Reaching an account's IMAP and SMTP servers. Each account keeps one command
  * connection, opened when first needed, reused while there's work and logged
@@ -13,6 +7,15 @@ import { backendCache } from "@otter/runtime/cache";
  * fetch) take turns here: the message the user opened first, then what they
  * just did, sync, and offline downloads.
  */
+
+import * as Predicate from "effect/Predicate";
+import { isMailProtocolError, NeedsPassword } from "@otter/runtime/connections/protocol-errors";
+import { protocolFailure } from "../../protocols/common.ts";
+import { openImap as connectImap } from "../../protocols/imap/client.ts";
+import * as Schedule from "effect/Schedule";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
+import { backendCache } from "@otter/runtime/cache";
 
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
@@ -27,7 +30,6 @@ import { CurrentLane, requestSlots } from "@otter/runtime/connections/requests";
 import {
   ImapClient,
   ImapError,
-  MailProtocolError,
   type ImapOptions,
   type SelectedMailbox,
   type SmtpOptions,
@@ -39,8 +41,7 @@ import {
 } from "@otter/runtime/connections/account-store";
 import { noteSharedFolders } from "@otter/runtime/connections/account-view";
 import { getImapPassword, setAsideImapPassword } from "@otter/runtime/connections/imap-passwords";
-import { SyncCancelled, type Opened } from "../provider.ts";
-import { NeedsPassword } from "@otter/runtime/connections/protocol-errors";
+import { draftFailure, SyncCancelled, type Opened } from "../provider.ts";
 
 const IDLE_CLOSE_MS = 2 * 60_000;
 
@@ -67,16 +68,25 @@ export const failedServer = new WeakMap<object, { host: string; user: string }>(
 export function noteSignInFailure(accountId: string, access: ImapAccess, err: unknown): void {
   if (
     access.current() &&
-    err instanceof MailProtocolError &&
+    isMailProtocolError(err) &&
     protocolFailure(err)._tag === "ProviderSignedOut"
   ) {
     setAsideImapPassword(accountId, access.password, err.message);
   }
 }
 
-export const imapAccess = Effect.fnUntraced(function* (
-  accountId: string,
-): Effect.fn.Return<ImapAccess, Error | NeedsPassword> {
+export function imapFailure(error: Error) {
+  if (
+    ImapError.is(error) ||
+    Predicate.isTagged(error, "FolderGone") ||
+    Predicate.isTagged(error, "FolderChanged") ||
+    Predicate.isTagged(error, "NeedsPassword")
+  )
+    return error;
+  return draftFailure(error);
+}
+
+export const imapAccess = Effect.fnUntraced(function* (accountId: string) {
   yield* evaluate(() => assertMailboxActive(accountId));
   const owner = captureMailbox(accountId);
   const account = yield* getAccount(accountId);
@@ -92,7 +102,7 @@ export const imapAccess = Effect.fnUntraced(function* (
       current: () => owner.current() && getImapPassword(accountId, account.imap) === password,
     };
   });
-});
+}, Effect.mapError(imapFailure));
 
 export function imapOptions({ settings, password }: ImapAccess): ImapOptions {
   return {
@@ -107,14 +117,12 @@ export function smtpOptions({ settings, password }: ImapAccess): SmtpOptions {
 }
 
 export function tagFailure(err: unknown, host: string, user: string): void {
-  if (err instanceof MailProtocolError && !failedServer.has(err)) {
+  if (isMailProtocolError(err) && !failedServer.has(err)) {
     failedServer.set(err, { host, user });
   }
 }
 
-export const openImap = Effect.fnUntraced(function* (
-  accountId: string,
-): Effect.fn.Return<ImapClient, Error | ImapError | NeedsPassword, Scope.Scope> {
+export const openImap = Effect.fnUntraced(function* (accountId: string) {
   const credentials = yield* imapAccess(accountId);
   const check = Effect.suspend(() =>
     credentials.current() ? Effect.void : Effect.fail(new SyncCancelled(accountId)),
@@ -135,7 +143,7 @@ export const openImap = Effect.fnUntraced(function* (
       }),
     ),
   );
-});
+}, Effect.mapError(imapFailure));
 
 function drop(connection: Connection) {
   const scope = connection.scope;
@@ -195,7 +203,7 @@ function release(accountId: string, connection: Connection) {
 }
 
 const isConnectionFailure = (err: unknown) =>
-  err instanceof MailProtocolError && (err.kind === "network" || err.kind === "timeout");
+  isMailProtocolError(err) && (err.kind === "network" || err.kind === "timeout");
 
 type Use = { retry?: boolean; opened?: Opened };
 
@@ -208,9 +216,9 @@ export const useImapClient = Effect.fnUntraced(function* <A>(
   accountId: string,
   use: (client: ImapClient) => Effect.Effect<A, Error>,
   { retry = true, opened }: Use = {},
-): Effect.fn.Return<A, Error | FolderGone | FolderChanged | ImapError> {
+) {
   const lane = yield* CurrentLane;
-  yield* evaluate(() => assertMailboxActive(accountId));
+  yield* evaluate(() => assertMailboxActive(accountId)).pipe(Effect.mapError(imapFailure));
   const owner = captureMailbox(accountId);
   const connection = connectionFor(accountId);
   const assertActive = evaluate(() => {
@@ -286,7 +294,9 @@ export const useImapClient = Effect.fnUntraced(function* <A>(
       );
     }),
   );
-  return yield* lane && !opened ? duringActivity(mailActivity(accountId), turn) : turn;
+  return yield* (lane && !opened ? duringActivity(mailActivity(accountId), turn) : turn).pipe(
+    Effect.mapError(imapFailure),
+  );
 });
 
 /** A folder was recreated (new UIDVALIDITY) while we worked in it: the next sync starts it over. */
@@ -307,7 +317,7 @@ export const selectFolder = Effect.fnUntraced(function* (
   client: ImapClient,
   path: string,
   uidValidity?: number,
-): Effect.fn.Return<SelectedMailbox, Error | FolderGone | FolderChanged | ImapError> {
+) {
   const selected = client.mailbox;
   const mailbox =
     selected?.path === path && !selected.readOnly

@@ -1,3 +1,4 @@
+import { SendUncertain, OperationFailed } from "@otter/contracts/failures";
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { platform, setPlatform, type Platform } from "../platform.ts";
 import { closeMailbox, mailboxSession } from "./session.ts";
 import { ProviderFailure, ProviderRateLimited } from "./provider-failure.ts";
-import { GraphError, forgetGraph, askGraph, isCoolingDown, type GraphInit } from "./graph.ts";
+import { forgetGraph, askGraph, isCoolingDown, type GraphInit } from "./graph.ts";
 
 const graph = (id: string, path: string, init?: GraphInit) =>
   Effect.runPromise(askGraph(S.Unknown, id, path, init));
@@ -61,7 +62,9 @@ const thenOk = (failure: () => Answer, failures: number) =>
 describe("the user's own requests", () => {
   it("retry a throttle at growing delays, then fail", async () => {
     answers(() => refused(429));
-    expect(String(await outcome())).toBe("GraphError: Microsoft Graph error: 429 Code: Why");
+    expect(String(await outcome())).toBe(
+      "ProviderRateLimited: Microsoft Graph error: 429 Code: Why",
+    );
     expect(sentAt).toEqual([0, 1000, 3000, 8000, 18_000]);
     expect(isCoolingDown(ME)).toBe(true);
   });
@@ -106,7 +109,7 @@ describe("background requests", () => {
 
   it("try again three times offline or on a server's failure, counted together", async () => {
     answers((attempt) => (attempt === 2 ? refused(500) : offline()));
-    expect(await outcome({ lane: "sync" })).toBeInstanceOf(TypeError);
+    expect(await outcome({ lane: "sync" })).toMatchObject({ _tag: "ProviderOffline" });
     expect(sentAt).toEqual([0, 2000, 4000, 12_000]);
   });
 
@@ -134,7 +137,7 @@ it("marks each step of an opened message, again for a second try", async () => {
 });
 
 describe("a request that may have taken effect", () => {
-  const uncertain = new Error("Unknown outcome");
+  const uncertain = new SendUncertain();
   const send = (lane?: "sync") =>
     outcome({ method: "POST", onUncertain: () => uncertain, ...(lane && { lane }) });
 
@@ -186,7 +189,7 @@ it("never starts a request once its mailbox has closed, however late in signing 
 
 it("stops retrying when the caller is superseded", async () => {
   answers(() => refused(429));
-  const superseded = new Error("superseded");
+  const superseded = new OperationFailed({ message: "superseded" });
   const assertActive = () => {
     if (Date.now() - start >= 3000) throw superseded;
   };
@@ -237,9 +240,9 @@ it("sends text as it is and anything else as JSON", async () => {
 it("keeps a rate limit and its retry deadline through a process boundary", async () => {
   answers(() => refused(429, { "Retry-After": "45" }));
   const failure = await outcome();
-  expect(failure).toBeInstanceOf(GraphError);
-  if (!(failure instanceof GraphError)) throw failure;
-  const decoded = S.decodeUnknownSync(ProviderFailure)(JSON.parse(JSON.stringify(failure.reason)));
+  expect(failure).toBeInstanceOf(ProviderRateLimited);
+  if (!S.is(ProviderRateLimited)(failure)) throw failure;
+  const decoded = S.decodeUnknownSync(ProviderFailure)(JSON.parse(JSON.stringify(failure)));
   expect(decoded).toBeInstanceOf(ProviderRateLimited);
   expect(decoded).toMatchObject({
     status: 429,

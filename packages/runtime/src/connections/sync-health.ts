@@ -3,7 +3,7 @@ import type { ReportTags } from "@otter/shared/error-reports";
 
 import { logger } from "../logger.ts";
 import { isSignedIn } from "./sign-in-state.ts";
-import type { ErrorKind } from "./requests.ts";
+import type { syncReason } from "./provider-failure.ts";
 import { imapHostOf, providerKindOf } from "./account-store.ts";
 import { knownImapServer } from "./imap-discovery.ts";
 
@@ -32,7 +32,7 @@ export function syncFailed(
   lane: Lane,
   accountId: string,
   err: unknown,
-  kind: ErrorKind | null,
+  kind: ReturnType<typeof syncReason>,
 ): void {
   const key = `${lane}:${accountId}`;
   const now = Date.now();

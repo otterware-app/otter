@@ -1,4 +1,5 @@
-import * as Cause from "effect/Cause";
+import type { Port } from "@otter/contracts/rpc/transport";
+import { serveBackend } from "@otter/runtime/rpc";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,16 +19,13 @@ import { Mail, mailLayer } from "@otter/extension-mail/core/start";
 import { openPreferences } from "@otter/runtime/preferences/start";
 import { followErrorReportsConfig } from "@otter/runtime/support/error-reports";
 import { reports, support } from "./support/operations.ts";
-import { BackendScope } from "@otter/runtime/background";
 import { activateExtensions, watchExtension, type CoreExtension } from "@otter/runtime/extensions";
 import { Host, hostLayer } from "@otter/runtime/host";
 import {
-  BackendStopped,
-  createRouter,
-  transport,
+  operationRegistry,
   type OperationTable,
-  type Router,
-} from "@otter/runtime/ipc";
+  type OperationRegistry,
+} from "@otter/runtime/operations";
 import type { CoreModule } from "@otter/runtime/modules";
 import type { Platform } from "@otter/runtime/platform";
 import { drainWrites } from "@otter/runtime/writes";
@@ -37,7 +35,9 @@ export type CoreOptions = AccountImport & {
   operations?: OperationTable;
 };
 
-const Backend = Context.Service<{ router: Router; scope: Scope.Scope }>("otter/Backend");
+const Backend = Context.Service<{ registry: OperationRegistry; rpc: Port; scope: Scope.Scope }>(
+  "otter/Backend",
+);
 
 function backendLayer(extensions: readonly CoreExtension[], options: CoreOptions) {
   return Layer.effect(
@@ -50,16 +50,16 @@ function backendLayer(extensions: readonly CoreExtension[], options: CoreOptions
       const preferences = yield* openPreferences;
       const agents = yield* openAgents;
 
-      const router = createRouter();
+      const registry = operationRegistry();
       if (mail)
-        router.bind("gmail", mail.operations, {
+        registry.bind("gmail", mail.operations, {
           current: (yield* watchExtension(mailManifest)).current,
           keepOutcome: ["sendMessage", "scheduleMessage", "saveDraft"],
         });
       if (calendar)
-        router.bind("calendar", calendar.operations, yield* watchExtension(calendarManifest));
-      router.bind("otter", identity.operations);
-      router.bind("connections", identity.connections);
+        registry.bind("calendar", calendar.operations, yield* watchExtension(calendarManifest));
+      registry.bind("otter", identity.operations);
+      registry.bind("connections", identity.connections);
       if (host.kind !== "mobile") {
         const privateCatalog = host.privateCatalog
           ? yield* attempt(host.privateCatalog).pipe(Effect.catch(() => Effect.succeed(null)))
@@ -70,19 +70,19 @@ function backendLayer(extensions: readonly CoreExtension[], options: CoreOptions
           privateCatalog,
           selectedSubject: mail ? selectedSubject : undefined,
         });
-        router.bind("catalog", catalog.operations);
+        registry.bind("catalog", catalog.operations);
       }
-      router.bind("chats", agents.chats);
-      router.bind("agent", agents.operations);
-      router.bind("settings", preferences.settings);
-      router.bind("preferences", preferences.preferences);
-      router.bind("keybindings", preferences.keybindings);
-      router.bind("support", support);
-      router.bind("errorReports", reports);
+      registry.bind("chats", agents.chats);
+      registry.bind("agent", agents.operations);
+      registry.bind("settings", preferences.settings);
+      registry.bind("preferences", preferences.preferences);
+      registry.bind("keybindings", preferences.keybindings);
+      registry.bind("support", support);
+      registry.bind("errorReports", reports);
       for (const [name, run] of Object.entries(options.operations ?? {}))
-        router.contribute(name, run);
+        registry.contribute(name, run);
 
-      yield* activateExtensions(router, extensions);
+      yield* activateExtensions(registry, extensions);
       yield* agents.follow;
       yield* identity.follow(agentDelivered);
       yield* followErrorReportsConfig;
@@ -98,18 +98,23 @@ function backendLayer(extensions: readonly CoreExtension[], options: CoreOptions
         }),
       );
       yield* Effect.addFinalizer(() => drainWrites);
-      return { router, scope: yield* Effect.scope };
+      const rpc = yield* serveBackend(registry);
+      return { registry, rpc, scope: yield* Effect.scope };
     }),
   );
 }
 
-export type Core = ReturnType<typeof transport> & { shutdown(): Promise<void> };
+export type Core = {
+  rpc: Port;
+  channels(): string[];
+  shutdown(): Promise<void>;
+};
 
-export function startCore(
+export function openBackend(
   platform: Platform,
   extensions: readonly CoreExtension[] = [],
   options: CoreOptions = {},
-): Promise<Core> {
+) {
   // Mail adapters can restore mailboxes during load and need the current account first.
   const services = Layer.provideMerge(mailLayer, identityLayer(options));
   const layer = backendLayer(extensions, options).pipe(
@@ -119,32 +124,24 @@ export function startCore(
   const runtime = ManagedRuntime.make(layer);
   return Effect.runPromise(
     runtime.contextEffect.pipe(
-      Effect.map((context): Core => {
-        const { router, scope } = Context.get(context, Backend);
+      Effect.map((context) => {
+        const { registry, rpc, scope } = Context.get(context, Backend);
         let closed = false;
-        const remote = transport(router, async (operation) => {
-          const exit = await runtime.runPromiseExit(
-            Effect.provideService(operation, BackendScope, scope),
-          );
-          if (exit._tag === "Success") return exit.value;
-          if (closed && Cause.hasInterruptsOnly(exit.cause)) throw new BackendStopped();
-          throw Cause.squash(exit.cause);
-        });
-        return {
-          channels: () => (closed ? [] : router.channels()),
-          invoke: (...args) =>
-            closed ? Promise.reject(new BackendStopped()) : remote.invoke(...args),
-          call: (...args) =>
-            closed
-              ? Promise.resolve({ error: new BackendStopped().message })
-              : remote.call(...args),
+        const core: Core = {
+          rpc,
+          channels: () => (closed ? [] : registry.channels()),
           shutdown: () => {
             closed = true;
             return Effect.runPromise(runtime.disposeEffect);
           },
         };
+        return { core, registry, scope, runtime };
       }),
       Effect.onError(() => runtime.disposeEffect),
     ),
   );
+}
+
+export async function startCore(...args: Parameters<typeof openBackend>): Promise<Core> {
+  return (await openBackend(...args)).core;
 }

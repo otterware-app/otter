@@ -1,3 +1,4 @@
+import { MailboxRejected } from "@otter/contracts/failures";
 import { undisturbed } from "@otter/runtime/sql-client";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
@@ -13,7 +14,8 @@ import {
   type MailServer,
 } from "@otter/contracts/mail";
 import { broadcast } from "@otter/runtime/events";
-import { MailProtocolError, connectImap, connectSmtp } from "../protocols/index.ts";
+import { isMailProtocolError } from "@otter/runtime/connections/protocol-errors";
+import { connectImap, connectSmtp } from "../protocols/index.ts";
 import { capabilitiesOf } from "../providers/index.ts";
 import * as accountStore from "@otter/runtime/connections/account-store";
 import {
@@ -40,7 +42,7 @@ const VERIFY_TIMEOUT_MS = 20_000;
 
 function describe(err: unknown, server: MailServer, settings: ImapSettings): string {
   const message = err instanceof Error ? err.message : String(err);
-  if (!(err instanceof MailProtocolError)) return message;
+  if (!isMailProtocolError(err)) return message;
   if (err.kind === "auth") {
     const appPasswords = appPasswordUrl(settings.imap.host);
     return appPasswords
@@ -96,7 +98,8 @@ export const verifyLogin = Effect.fnUntraced(function* (
 });
 
 const text = (value: unknown, name: string): string => {
-  if (typeof value !== "string" || !value.trim()) throw new Error(`${name} is required.`);
+  if (typeof value !== "string" || !value.trim())
+    throw new MailboxRejected({ message: `${name} is required.`, reason: "invalid" });
   return value.trim();
 };
 
@@ -223,9 +226,14 @@ export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unkno
   const p = Option.getOrUndefined(readLoginInput(params)) ?? {};
   const email = yield* evaluate(() => text(p.email, "Email"));
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
-    return yield* Effect.fail(new Error(`${email} isn't an email address.`));
+    return yield* Effect.fail(
+      new MailboxRejected({ message: `${email} isn't an email address.`, reason: "invalid" }),
+    );
   const password = typeof p.password === "string" ? p.password : "";
-  if (!password) return yield* Effect.fail(new Error("Password is required."));
+  if (!password)
+    return yield* Effect.fail(
+      new MailboxRejected({ message: "Password is required.", reason: "invalid" }),
+    );
   const imap = yield* evaluate(() => settings(p.imap));
   const id = email.toLowerCase();
   yield* evaluate(() => accountStore.assertMailboxActive(id));
@@ -233,7 +241,9 @@ export const addImapAccount = Effect.fn("Mail.addImap")(function* (params: unkno
   const existing = yield* accountStore.getAccount(id);
   yield* evaluate(owner.assertActive);
   if (existing && existing.provider !== "imap")
-    return yield* Effect.fail(new Error(`${email} is already added.`));
+    return yield* Effect.fail(
+      new MailboxRejected({ message: `${email} is already added.`, reason: "duplicate" }),
+    );
 
   yield* verifyLogin(imap, password, email, owner.assertActive);
   yield* evaluate(owner.assertActive);
@@ -263,7 +273,10 @@ export const signInImap = Effect.fn("Mail.signInImap")(function* (params: unknow
   const p = Option.getOrUndefined(readLoginInput(params)) ?? {};
   const accountId = yield* evaluate(() => text(p.accountId, "accountId"));
   const password = typeof p.password === "string" ? p.password : "";
-  if (!password) return yield* Effect.fail(new Error("Password is required."));
+  if (!password)
+    return yield* Effect.fail(
+      new MailboxRejected({ message: "Password is required.", reason: "invalid" }),
+    );
   yield* evaluate(() => accountStore.assertMailboxActive(accountId));
   const owner = accountStore.captureMailbox(accountId);
   const account = yield* accountStore.getAccount(accountId);

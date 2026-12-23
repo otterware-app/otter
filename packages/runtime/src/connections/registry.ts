@@ -1,3 +1,4 @@
+import * as Predicate from "effect/Predicate";
 import type {
   ConnectionOptions,
   ConnectionProviderInfo,
@@ -145,7 +146,7 @@ export const registeredConnections = Effect.fn("Connections.list")(function* () 
       Effect.catchCause((cause) => {
         if (
           Cause.hasInterruptsOnly(cause) ||
-          Cause.squash(cause) instanceof AccountChanged ||
+          Predicate.isTagged(Cause.squash(cause), "AccountChanged") ||
           provider.source === "account"
         )
           return Effect.failCause(cause);

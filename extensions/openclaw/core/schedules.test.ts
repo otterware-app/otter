@@ -1,4 +1,4 @@
-import { evaluate } from "@otter/core/extension-kit";
+import { providerFailure, evaluate } from "@otter/core/extension-kit";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 import {
@@ -74,7 +74,7 @@ function fakeGateway(
         const result = answer(method, p);
         if (result instanceof Error) throw result;
         return result;
-      });
+      }).pipe(Effect.mapError(providerFailure));
     },
   };
   return { g, calls };
