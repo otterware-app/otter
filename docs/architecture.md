@@ -155,6 +155,19 @@ A type has one owner:
 - **No drawers.** Avoid `types.ts`, `utils.ts` and `helpers.ts`. When a folder gets crowded, group it
   by feature (reader, list, compose), never by kind (hooks, types).
 
+### Testing Effect code
+
+Write new Effect tests with `it.effect` from `@effect/vitest`. Return the Effect from the test.
+For a retry or timeout, start the work with `Effect.forkChild`, advance `TestClock` from
+`effect/testing` and join the fiber. Each test gets a clock and a scope. Provide only the
+services the code uses with `layer`. Use `{ buildPerTest: true }` for mutable fixtures, as in
+[Graph requests](../packages/runtime/src/connections/graph-retries.test.ts). Import `vi` from
+`vite-plus/test` so Vite+ can hoist module mocks.
+
+Convert existing Effect tests as you work on their area. Keep ordinary Vitest tests for plain
+functions and React screens. Keep the real SQLite and backend composition in
+[`packages/core/src/test`](../packages/core/src/test).
+
 ## Lifetimes and failures
 
 Keep provider SDKs, React, TanStack Query, Zustand and platform callbacks at their natural

@@ -1,4 +1,5 @@
 import { recordKey } from "@otter/contracts/formats";
+import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { handleShell } from "./handlers/ipc.ts";
 import { app, BrowserWindow, Menu, ipcMain, nativeTheme, shell } from "electron";
@@ -319,7 +320,7 @@ void app.whenReady().then(async () => {
   hostOS.prepareSecrets();
   // Fork the backend utility process before creating the BrowserWindow so Node/SQLite/core
   // initialize on another core in parallel with Chromium window + Liquid Glass setup.
-  const backendStarted = startBackend();
+  const backendStarted = Effect.runPromise(startBackend);
   handleRendererProtocol();
   registerHandlers();
   allowWindows();

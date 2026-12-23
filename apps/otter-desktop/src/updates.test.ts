@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,13 +15,13 @@ const fixture = vi.hoisted(() => ({
   updater: { channel: "latest", allowPrerelease: false, allowDowngrade: false, autoDownload: true },
 }));
 
+const app = Object.assign(new EventEmitter(), {
+  isPackaged: true,
+  getVersion: () => fixture.version,
+  getPath: () => fixture.directory,
+});
 vi.mock("electron", () => ({
-  app: {
-    once: vi.fn(),
-    isPackaged: true,
-    getVersion: () => fixture.version,
-    getPath: () => fixture.directory,
-  },
+  app,
   ipcMain: {
     handle: (name: string, handler: (...args: any[]) => any) => fixture.ipc.set(name, handler),
   },
@@ -49,7 +50,6 @@ const emit = (event: string, info: object) => fixture.events.get(event)!(info);
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
-  vi.useFakeTimers();
   fixture.directory = mkdtempSync(join(tmpdir(), "otter-updates-"));
   fixture.version = "0.13.9";
   fixture.ipc.clear();
@@ -60,7 +60,7 @@ beforeEach(() => {
   vi.stubGlobal("process", { ...process, resourcesPath: fixture.directory });
 });
 afterEach(() => {
-  vi.useRealTimers();
+  app.emit("will-quit");
   vi.unstubAllGlobals();
   rmSync(fixture.directory, { recursive: true, force: true });
 });

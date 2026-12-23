@@ -66,10 +66,10 @@ let restartDelay = RESTART_DELAY_MS;
 // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a process has none
 const send = (message: ToBackend) => backend?.postMessage(message);
 
-export function startBackend(): Promise<void> {
-  if (stopping || backend) return Effect.runPromise(Deferred.await(ready));
-  restart?.interruptUnsafe();
+const launchBackend: Effect.Effect<void> = Effect.gen(function* () {
   restart = undefined;
+  if (stopping || backend) return;
+  const fork = Effect.runForkWith(yield* Effect.context<never>());
   const child = utilityProcess.fork(path.join(__dirname, "backend.cjs"), [], {
     serviceName: "Otter Backend",
     env: {
@@ -109,18 +109,16 @@ export function startBackend(): Promise<void> {
     if (code === constants.signals.SIGTERM)
       logger.warn("backend", `The mail backend was terminated (${code}). Starting it again.`);
     else logger.error("backend", `The mail backend exited (${code}). Starting it again.`);
-    restart = Effect.runFork(
-      Effect.sleep(restartDelay).pipe(
-        Effect.map(() => {
-          restart = undefined;
-          void startBackend();
-        }),
-      ),
-    );
+    restart = fork(Effect.delay(launchBackend, restartDelay));
     restartDelay = Math.min(restartDelay * 2, RESTART_DELAY_MAX_MS);
   });
-  return Effect.runPromise(Deferred.await(ready));
-}
+});
+
+export const startBackend = Effect.gen(function* () {
+  restart?.interruptUnsafe();
+  yield* launchBackend;
+  yield* Deferred.await(ready);
+});
 
 type Requests = Map<string | number, number>;
 const calls = new Map<

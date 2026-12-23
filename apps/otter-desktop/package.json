@@ -38,6 +38,7 @@
     "electron-updater": "^6.8.12"
   },
   "devDependencies": {
+    "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "electron-builder": "26.18.1",
     "typescript": "catalog:",
