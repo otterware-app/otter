@@ -27,6 +27,7 @@ import type {
 import type { Platform, RelaySocket } from "@otter/runtime/platform";
 import * as accountStore from "@otter/runtime/connections/account-store";
 import type { MailAccount } from "@otter/contracts/mail-model";
+import { json } from "./response.ts";
 import { seedAgents } from "./chats.ts";
 
 export const FAKE_RELAY_URL = "https://relay.demo.invalid";
@@ -119,12 +120,6 @@ const relayAccount = (account: MailAccount) => ({
   imap: account.imap ?? null,
 });
 
-const json = (body: unknown, status = 200) =>
-  new Response(status === 204 ? null : JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-
 export class FakeRelaySocket extends EventTarget implements RelaySocket {
   readyState: number = WebSocket.CONNECTING;
 
@@ -215,10 +210,9 @@ export async function installFakeRelay(
         const idToken = hasToken(body.idToken) ? body.idToken.token : undefined;
         if (idToken !== DEMO_ID_TOKEN) return json({ message: "Invalid ID token" }, 401);
         await setSignedOut(false);
-        return new Response(
-          JSON.stringify({ redirect: false, token: SESSION_TOKEN, user: authUser }),
-          { headers: { "Content-Type": "application/json", "set-auth-token": SESSION_TOKEN } },
-        );
+        return json({ redirect: false, token: SESSION_TOKEN, user: authUser }, 200, {
+          "set-auth-token": SESSION_TOKEN,
+        });
       }
       case "POST /v1/auth/sign-out":
         await setSignedOut(true);

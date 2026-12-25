@@ -17,6 +17,7 @@ import {
 } from "@otter/contracts/drive";
 import { fromBase64, toBase64, utf8Decode, utf8Encode } from "@otter/shared/bytes";
 import type { Platform } from "@otter/runtime/platform";
+import { json, reply } from "./response.ts";
 import { DEMO_USER, DRIVE_TOKEN } from "./relay.ts";
 
 const FILE = "demo-drive.json";
@@ -873,8 +874,6 @@ function seed(now: number): State {
   };
 }
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const fail = (status: number, message: string) => json({ error: { message } }, status);
 const data = (value: unknown) => json({ data: value });
 
@@ -1176,16 +1175,13 @@ export async function installFakeDrive(
       case "GET content":
         if (!asked || url.searchParams.get("path") !== asked.entryPath)
           return fail(404, "That file isn't in this version.");
-        return new Response(versionBytes(asked) as BodyInit, {
+        return reply(versionBytes(asked), {
           headers: { "Content-Type": asked.contentType },
         });
       case "GET download":
-        return new Response(
-          new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...Array<number>(18).fill(0)]),
-          {
-            headers: { "Content-Type": "application/zip" },
-          },
-        );
+        return reply(new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...Array<number>(18).fill(0)]), {
+          headers: { "Content-Type": "application/zip" },
+        });
     }
     if (!canEdit(role)) return fail(403, "You can only view this document.");
     const now = new Date().toISOString();
