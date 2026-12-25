@@ -6,7 +6,11 @@ import { ProviderOffline, ProviderRateLimited, ProviderSignedOut } from "@otter/
 import { effectReports } from "./effect-reports.ts";
 import type { ErrorEvent, Event, TransactionEvent } from "@sentry/core";
 
-const sentry = vi.hoisted(() => ({ captureException: vi.fn(), captureMessage: vi.fn() }));
+const sentry = vi.hoisted(() => ({
+  addBreadcrumb: vi.fn(),
+  captureException: vi.fn(),
+  captureMessage: vi.fn(),
+}));
 vi.mock("@sentry/core", async (original) => ({
   ...(await original<typeof import("@sentry/core")>()),
   ...sentry,
@@ -73,6 +77,29 @@ it.effect("uses the failure name, severity and safe tags in both reporting paths
     ]);
   }),
 );
+
+it("keeps handled warnings as private breadcrumbs without consuming a later error", () => {
+  const error = Object.assign(new Error("private message"), { _tag: "NotificationFailure" });
+  sentry.captureMessage.mockClear();
+  reportLog("warn", "mail", "private@example.com", {
+    error,
+    tags: { provider: "outlook", stage: "provider-read", subject: "private" },
+  });
+  expect(sentry.captureMessage).not.toHaveBeenCalled();
+  expect(sentry.addBreadcrumb).toHaveBeenCalledWith({
+    category: "mail",
+    message: "NotificationFailure",
+    level: "warning",
+    data: {
+      provider: "outlook",
+      stage: "provider-read",
+      failure: "NotificationFailure",
+      scope: "mail",
+    },
+  });
+  reportLog("error", "mail", "failed", error);
+  expect(sentry.captureMessage).toHaveBeenCalledOnce();
+});
 
 it("keeps named provider warnings private and limits repeats for ten minutes", () => {
   using now = vi.spyOn(Date, "now").mockReturnValue(1000);

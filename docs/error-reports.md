@@ -65,7 +65,8 @@ Use stable names for `Effect.fn` and `Effect.withSpan`. Keep arguments, addresse
 text, filenames and credentials out of span names and log messages. Only operational
 attributes such as provider, agent kind and HTTP status survive on Effect spans.
 
-A tagged failure is grouped by its `_tag`. Reports contain that name, severity and selected
+A tagged failure logged at info or warn adds a breadcrumb with its name and safe tags.
+An error report is grouped by its `_tag`. Reports contain that name, severity and selected
 tags. The message, cause and other fields stay local. Signed-out, offline, timeout and
 rate-limit failures are warnings. Account changes, cancelled operations and user refusals
 are omitted. For an unexpected error that the caller handles, use
