@@ -87,8 +87,8 @@ const askCalendar = Effect.fnUntraced(function* <A>(
     const token = yield* google.getAccessToken(accountId).pipe(Effect.mapError(tokenFailure));
     yield* check;
     const request = HttpClientRequest.make(method)(path, {
-      headers: { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : HttpBody.raw(body),
+      body:
+        body === undefined ? undefined : HttpBody.raw(body, { contentType: "application/json" }),
     }).pipe(HttpClientRequest.bearerToken(token));
     const { status, text, headers } = yield* Effect.gen(function* () {
       const response = yield* client

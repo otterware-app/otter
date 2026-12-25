@@ -1,6 +1,7 @@
 import * as S from "effect/Schema";
 import { imapMailboxKey, type ImapSettings } from "@otter/contracts/mail";
 import * as accountStore from "@otter/runtime/connections/account-store";
+import { bindCallback, captureBackend } from "@otter/runtime/scope";
 
 import { native } from "./native.ts";
 
@@ -40,7 +41,10 @@ export function imapSecret(service: string, name: string) {
   const id = name.slice(PREFIX.length);
   const marker = PREFIX + "settings:" + id;
   const settings = accountStore.imapSettingsOf(id);
-  const current = () => settings && accountStore.imapSettingsOf(id) === settings;
+  const active = captureBackend();
+  const current = bindCallback(
+    () => active() && settings && accountStore.imapSettingsOf(id) === settings,
+  );
   const bind = () => {
     if (!current()) throw new Error("The mailbox settings changed.");
     return native.keychainSet(
@@ -55,7 +59,7 @@ export function imapSecret(service: string, name: string) {
       const before = await native.keychainGet(service, marker);
       if (before !== null && !matches(before, settings)) return null;
       const password = await native.keychainGet(service, name);
-      if (!password || !current() || (await native.keychainGet(service, marker)) !== before)
+      if (!password || (await native.keychainGet(service, marker)) !== before || !current())
         return null;
       // A pre-upgrade grant has no marker. No interruption of a new write creates this state.
       if (before === null) await bind();
@@ -64,6 +68,7 @@ export function imapSecret(service: string, name: string) {
     async write(password: string) {
       if (!current()) throw new Error("The mailbox settings changed.");
       await native.keychainSet(service, marker, "pending");
+      if (!current()) throw new Error("The mailbox settings changed.");
       await native.keychainSet(service, name, password);
       await bind();
     },

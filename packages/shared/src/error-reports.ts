@@ -299,11 +299,8 @@ function namedFailure(error: unknown) {
   return { name, error };
 }
 
-function namedReport(
-  { name, error }: { name: string; error: Error },
-  tags?: Event["tags"],
-  level: SeverityLevel = "error",
-) {
+function namedReport({ name, error }: { name: string; error: Error }, tags?: Event["tags"]) {
+  let level: SeverityLevel = "error";
   const values = { ...ErrorReporter.getAttributes(error), ...tags };
   const safe: ReportTags = { failure: name };
   for (const [key, value] of Object.entries(values)) {
@@ -323,19 +320,22 @@ export function reportLog(level: LogLevel, scope: string, message: string, data?
       : data;
   const error = candidate instanceof Error ? candidate : undefined;
   const failure = namedFailure(error);
+  if (level !== "error") {
+    if (failure && (ignored.has(failure.name) || ErrorReporter.isIgnored(failure.error))) return;
+    addBreadcrumb({
+      category: scope,
+      message: failure?.name ?? scrubText(message),
+      level: level === "warn" ? "warning" : "info",
+      data: failure ? namedReport(failure, { ...tagsIn(data), scope }).tags : undefined,
+    });
+    return;
+  }
   if (failure) {
     if (!shouldReport(failure.name, failure.error)) return;
-    captureMessage(
-      failure.name,
-      namedReport(failure, { ...tagsIn(data), scope }, level === "warn" ? "warning" : level),
-    );
+    captureMessage(failure.name, namedReport(failure, { ...tagsIn(data), scope }));
     return;
   }
   const text = scrubText(message);
-  if (level !== "error") {
-    addBreadcrumb({ category: scope, message: text, level: level === "warn" ? "warning" : "info" });
-    return;
-  }
   if (!shouldReport(`${scope}\n${text}`, error)) return;
   const tags = { ...tagsIn(data), scope };
   if (error) {

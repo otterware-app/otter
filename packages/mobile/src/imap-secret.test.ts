@@ -1,3 +1,9 @@
+import { Resources, RuntimeResources, resources } from "@otter/runtime/scope";
+import {
+  getImapPassword,
+  loadImapPasswords,
+  setImapPassword,
+} from "@otter/runtime/connections/imap-passwords";
 import * as Effect from "effect/Effect";
 import * as accountStore from "@otter/runtime/connections/account-store";
 import { type Platform } from "@otter/runtime/platform";
@@ -100,4 +106,29 @@ it("leaves a failed raw password update marked as incomplete", async () => {
   await expect(secrets.set(key, "new")).rejects.toThrow("locked");
   expect(keychain.get(marker)).toBe("pending");
   expect(await secrets.get(key)).toBeNull();
+});
+
+it("reads and replaces the password in the phone backend across Keychain awaits", async () => {
+  const backend = { current: new Resources(resources().services) };
+  keychain.set(key, "installed");
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* accountStore.addAccount(structuredClone(mailbox));
+      yield* loadImapPasswords();
+      expect(getImapPassword(id)).toBe("installed");
+      yield* setImapPassword(id, "renewed");
+      expect(getImapPassword(id)).toBe("renewed");
+    }).pipe(Effect.provideService(RuntimeResources, backend)),
+  );
+  expect(keychain.get(key)).toBe("renewed");
+  expect(JSON.parse(keychain.get(marker)!)).toMatchObject({ settings: imap });
+});
+
+it("stops a Keychain write when the backend closes during the pending marker", async () => {
+  const owner = resources();
+  bridge.keychainSet.mockImplementationOnce(async () => {
+    owner.active = false;
+  });
+  await expect(secrets.set(key, "new")).rejects.toThrow("The mailbox settings changed.");
+  expect(bridge.keychainSet).toHaveBeenCalledExactlyOnceWith(service, marker, "pending");
 });
