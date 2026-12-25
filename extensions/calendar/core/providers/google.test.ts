@@ -8,7 +8,12 @@ import { createEvent, listCalendars, listEvents, respondToEvent, updateEvent } f
 
 const ME = "me@example.com";
 
-type Call = { method: string; url: URL; body: Record<string, unknown> | null };
+type Call = {
+  contentType: string | null;
+  method: string;
+  url: URL;
+  body: Record<string, unknown> | null;
+};
 let calls: Call[];
 let replies: { status?: number; body: unknown }[];
 
@@ -21,6 +26,7 @@ beforeEach(() => {
   setTestHttpClient(
     testHttpClient(async (url, init = {}) => {
       calls.push({
+        contentType: new Headers(init.headers).get("content-type"),
         method: init.method ?? "GET",
         url: new URL(String(url)),
         body: init.body ? JSON.parse(String(init.body)) : null,
@@ -122,6 +128,7 @@ describe("Google Calendar events", () => {
         true,
       ),
     );
+    expect(calls[0].contentType).toBe("application/json");
     const { method, url, body } = calls[0];
     expect(method).toBe("POST");
     expect(url.searchParams.get("sendUpdates")).toBe("all");

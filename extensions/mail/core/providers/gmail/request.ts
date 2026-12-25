@@ -60,8 +60,7 @@ function refusal(response: HttpClientResponse.HttpClientResponse, detail: string
 
 function exchange(path: string, token: string, { method, body, opened }: Exchange) {
   const request = HttpClientRequest.make(method)(path, {
-    headers: { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : HttpBody.raw(body),
+    body: body === undefined ? undefined : HttpBody.raw(body, { contentType: "application/json" }),
   }).pipe(HttpClientRequest.bearerToken(token));
   let refused: { response: HttpClientResponse.HttpClientResponse; at: number } | undefined;
   return Effect.gen(function* () {

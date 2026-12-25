@@ -44,6 +44,16 @@ afterEach(async () => {
   setTestHttpClient();
 });
 
+it("sends thread label edits as JSON to Gmail", async () => {
+  request.mockResolvedValueOnce(Response.json({}));
+  const change = { addLabelIds: ["Label_1"], removeLabelIds: ["UNREAD"] };
+  await time.run(gmailProvider.modifyThread(id, "thread", change));
+  const [url, init] = request.mock.calls[0];
+  expect(String(url)).toContain("/threads/thread/modify");
+  expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
+  expect(JSON.parse(String(init?.body))).toEqual(change);
+});
+
 it("aborts a background Gmail fetch without closing the connection", async () => {
   host();
   const started = gate(),
