@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
 import { Avatar, AvatarFallback } from "@otter/ui/components/avatar";
 import { cn } from "@otter/ui/lib/utils";
+import { MailPhoto } from "./mail-photo";
 import { mailApi } from "../client/api.ts";
 
 function hueFor(seed: string): number {
@@ -42,7 +42,7 @@ export function SenderAvatar({
       shape={photo?.isLogo ? "square" : "round"}
       className={cn(size === "xs" && photo?.isLogo && "rounded-sm", className)}
     >
-      <SenderPhoto key={photo?.dataUrl} src={photo?.dataUrl} isLogo={photo?.isLogo}>
+      <MailPhoto key={photo?.dataUrl} src={photo?.dataUrl} isLogo={photo?.isLogo}>
         <AvatarFallback
           className="text-white"
           style={{
@@ -51,36 +51,7 @@ export function SenderAvatar({
         >
           {Array.from(source)[0]?.toUpperCase() ?? "?"}
         </AvatarFallback>
-      </SenderPhoto>
+      </MailPhoto>
     </Avatar>
-  );
-}
-
-// Base UI's image and root each schedule a layout update per photo. A burst of
-// cached senders can exhaust React's nested update limit before the list settles.
-function SenderPhoto({
-  src,
-  isLogo,
-  children,
-}: {
-  src?: string | null;
-  isLogo?: boolean;
-  children: ReactNode;
-}) {
-  const [loaded, setLoaded] = useState(false);
-  if (!src) return children;
-  return (
-    <>
-      <img
-        src={src}
-        alt=""
-        draggable={false}
-        hidden={!loaded}
-        className={cn("size-full", isLogo ? "bg-white object-contain" : "object-cover")}
-        onLoad={() => setLoaded(true)}
-        onError={() => setLoaded(false)}
-      />
-      {!loaded && children}
-    </>
   );
 }
