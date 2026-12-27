@@ -1,4 +1,3 @@
-import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { attempt, evaluate } from "@otter/shared/effects";
 /**
@@ -9,9 +8,11 @@ import { attempt, evaluate } from "@otter/shared/effects";
  */
 import { webContents, type WebContents } from "electron";
 
+import { capture } from "./agent/capture.ts";
 import { click, press, scroll, type } from "./agent/input.ts";
 import { settle } from "./agent/navigation.ts";
 import {
+  UNRESPONSIVE,
   active,
   agentTab,
   assignOwner,
@@ -20,18 +21,17 @@ import {
   letAgentsIn,
   ownerOf,
   replaceOwners,
+  send,
   tab,
   userControls,
   type Attached,
 } from "./agent/session.ts";
-import { snapshotOf } from "./agent/snapshot.ts";
+import { snapshotOf, textOf } from "./agent/snapshot.ts";
 import { diagnosticsReport } from "./diagnostics.ts";
 import { createTab, currentTabId, openTabIds } from "./extensions/tabs.ts";
 import { host } from "./host.ts";
 import { handleBrowser } from "./ipc.ts";
 
-const dimensionsSchema = S.Tuple([S.Finite]);
-const readDimensions = S.decodeUnknownEffect(dimensionsSchema);
 export { agentDrives, holdForUser, letAgentsIn } from "./agent/session.ts";
 function snapshot(tabId: unknown) {
   return evaluate(() => agentTab(tabId)).pipe(Effect.flatMap(snapshotOf));
@@ -85,7 +85,12 @@ function working(pageId: number, delta: 1 | -1): void {
 
 export function runAgentBrowser(command: string, args: Record<string, unknown>): Promise<unknown> {
   const pageId = typeof args.tabId === "number" ? args.tabId : undefined;
-  const work = run(command, args);
+  const work = run(command, args).pipe(
+    Effect.timeoutOrElse({
+      duration: command === "open" || command === "navigate" ? "60 seconds" : "30 seconds",
+      orElse: () => Effect.fail(new Error(UNRESPONSIVE)),
+    }),
+  );
   if (pageId === undefined) return Effect.runPromise(work);
   working(pageId, 1);
   return Effect.runPromise(work.pipe(Effect.ensuring(Effect.sync(() => working(pageId, -1)))));
@@ -122,8 +127,25 @@ function startNavigation(contents: WebContents, target: string): Promise<void> |
   return undefined;
 }
 
+/**
+ * A page whose script never ends holds the process its site's next page would load in: stop it,
+ * before the navigation starts. After T3 Code's leaveBusyPage (apps/desktop/src/preview/Manager.ts, MIT).
+ */
+const leaveBusyPage = (page: Attached) =>
+  send(page, "Runtime.evaluate", { expression: "0" }).pipe(
+    Effect.timeoutOrElse({
+      duration: "1 second",
+      orElse: () =>
+        Effect.sync(() => {
+          void page.contents.debugger.sendCommand("Runtime.terminateExecution").catch(() => {});
+        }),
+    }),
+    Effect.ignore,
+  );
+
 const navigate = Effect.fnUntraced(function* ({ tabId, url }: CommandArgs) {
   const page = yield* attach(yield* evaluate(() => agentTab(tabId)));
+  yield* leaveBusyPage(page);
   yield* active(page);
   yield* settle(page, yield* evaluate(() => startNavigation(page.contents, String(url ?? ""))));
   return yield* snapshotOf(page);
@@ -139,15 +161,17 @@ const withInput = (perform: (page: Attached, args: CommandArgs) => Effect.Effect
   });
 
 const screenshot = Effect.fnUntraced(function* ({ tabId }: CommandArgs) {
-  const page = yield* evaluate(() => agentTab(tabId));
-  const { contents } = page;
-  const dimensions: unknown = yield* attempt(() => contents.executeJavaScript("[innerWidth]"));
-  const [width] = yield* readDimensions(dimensions);
-  yield* active(page);
-  const image = (yield* attempt(() => contents.capturePage())).resize({ width });
-  yield* active(page);
+  const image = yield* capture(yield* evaluate(() => agentTab(tabId)));
   return { image: image.toPNG().toString("base64"), mimeType: "image/png" };
 });
+
+/** Models send null for what they leave out. */
+const read = ({ tabId, ref, text, offset }: CommandArgs) =>
+  text === true || (ref ?? offset ?? undefined) !== undefined
+    ? evaluate(() => agentTab(tabId)).pipe(
+        Effect.flatMap((page) => textOf(page, ref ?? undefined, offset ?? undefined)),
+      )
+    : snapshot(tabId);
 
 type Command = (args: CommandArgs, chatId: string | undefined) => Effect.Effect<unknown, Error>;
 
@@ -155,7 +179,7 @@ const commands = new Map<string, Command>([
   ["tabs", (_args, chatId) => evaluate(() => tabs(chatId))],
   ["take", takeTab],
   ["open", openTab],
-  ["snapshot", ({ tabId }) => snapshot(tabId)],
+  ["snapshot", read],
   ["navigate", navigate],
   ["click", withInput(click)],
   ["type", withInput(type)],

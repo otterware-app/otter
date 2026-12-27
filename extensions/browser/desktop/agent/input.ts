@@ -1,12 +1,11 @@
 import * as S from "effect/Schema";
 import * as Effect from "effect/Effect";
-import { attempt } from "@otter/shared/effects";
-import { send, type Attached, type Session } from "./session.ts";
+import { evaluateInPage, send, type Attached, type Session } from "./session.ts";
 
 const dimensionsSchema = S.Tuple([S.Finite, S.Finite]);
 const readDimensions = S.decodeUnknownEffect(dimensionsSchema);
-/** A ref's element as a remote object in its frame. */
-const element = Effect.fnUntraced(function* (state: Attached, ref: unknown) {
+/** The frame of the last snapshot a ref is in. */
+export const frameOf = Effect.fnUntraced(function* (state: Attached, ref: unknown) {
   const match = typeof ref === "string" ? /^s(\d+)f(\d+)e\d+$/.exec(ref) : null;
   if (match && Number(match[1]) !== state.snapshot) {
     return yield* Effect.fail(
@@ -16,6 +15,12 @@ const element = Effect.fnUntraced(function* (state: Attached, ref: unknown) {
   const frame = match ? state.frames[Number(match[2])] : undefined;
   if (!frame)
     return yield* Effect.fail(new Error(`No element ${String(ref)}: take a new snapshot.`));
+  return frame;
+});
+
+/** A ref's element as a remote object in its frame. */
+const element = Effect.fnUntraced(function* (state: Attached, ref: unknown) {
+  const frame = yield* frameOf(state, ref);
   const { result } = yield* send(
     state,
     "Runtime.evaluate",
@@ -142,9 +147,7 @@ export const scroll = Effect.fnUntraced(function* (
   state: Attached,
   args: Record<string, unknown>,
 ): Effect.fn.Return<void, Error> {
-  const dimensions: unknown = yield* attempt(() =>
-    state.contents.executeJavaScript("[innerWidth, innerHeight]"),
-  );
+  const dimensions = yield* evaluateInPage(state, "[innerWidth, innerHeight]");
   const [width, height] = yield* readDimensions(dimensions);
   const down = args.direction !== "up";
   yield* send(state, "Input.dispatchMouseEvent", {

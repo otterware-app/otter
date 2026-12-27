@@ -60,6 +60,15 @@ export const userControls = (id: number) => held.has(id);
 const HELD =
   "The user has taken control of this tab: ask them to let you back in, or take it with browser_take.";
 
+export const UNRESPONSIVE =
+  "This page isn't responding. What you asked of it may still happen: read the tab before trying " +
+  "again, or load it afresh with browser_navigate.";
+
+const answered = Effect.timeoutOrElse({
+  duration: "10 seconds",
+  orElse: () => Effect.fail(new Error(UNRESPONSIVE)),
+});
+
 export function tab(tabId: unknown): WebContents {
   const contents = typeof tabId === "number" ? webContents.fromId(tabId) : undefined;
   if (!contents || contents.isDestroyed() || contents.session !== getBrowserSession()) {
@@ -109,10 +118,18 @@ export const send = Effect.fnUntraced(function* (
   session?: Session,
 ) {
   yield* active(page);
-  const result = yield* attempt(() => page.contents.debugger.sendCommand(method, params, session));
+  const result = yield* attempt(() =>
+    page.contents.debugger.sendCommand(method, params, session),
+  ).pipe(answered);
   yield* active(page);
   return result;
 });
+
+/** Asked of the frame: `webContents.executeJavaScript` waits for the page to finish loading. */
+export const evaluateInPage = (page: AgentTab, expression: string) =>
+  attempt((): Promise<unknown> => page.contents.mainFrame.executeJavaScript(expression)).pipe(
+    answered,
+  );
 
 /** A tab the agents' tools are driving (an extension can't debug it meanwhile, nor they one it debugs). */
 export const agentDrives = (tabId: number): boolean => attached.has(tabId) || releases.has(tabId);
@@ -218,7 +235,8 @@ export const attach = Effect.fnUntraced(function* (page: AgentTab) {
       send(state, "Emulation.setFocusEmulationEnabled", { enabled: true }),
     );
     if (focus._tag === "Success") record({ event: "emulation", tab: id, focus: true });
-    else state.focused = false;
+    // Unanswered, it may still apply.
+    else if (focus.failure.message !== UNRESPONSIVE) state.focused = false;
     yield* active(page);
   });
   yield* Deferred.into(initialize, state.ready);

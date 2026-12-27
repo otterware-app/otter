@@ -131,9 +131,17 @@ export function readFrame(prefix: string): string {
   const rolesNamedByTheirContent = new Set(["link", "button", "heading", "img"]);
   const rolesThatDontIndent = new Set(["iframe", "textbox"]);
 
-  const writeWithRef = (el: Element, role: string, depth: number) => {
+  const refOf = (el: Element) => {
+    for (const [ref, known] of refs) if (known === el) return ref;
     const ref = `${prefix}e${refs.size + 1}`;
     refs.set(ref, el);
+    return ref;
+  };
+  /** What was cut can be read in full by the ref of the element it's in. */
+  const refIfCut = (text: string, el: Element | null) =>
+    el && text.endsWith("…") ? ` [ref=${refOf(el)}]` : "";
+  const writeWithRef = (el: Element, role: string, depth: number) => {
+    const ref = refOf(el);
     const details =
       typeSuffix(el) + valueSuffix(el as HTMLInputElement, role) + stateSuffix(el, role);
     write(depth, `${role} "${nameOf(el)}"${details} [ref=${ref}]`);
@@ -145,7 +153,9 @@ export function readFrame(prefix: string): string {
   };
   const writeText = (node: Node, depth: number) => {
     const text = clip(node.textContent ?? "", 160);
-    if (text) write(depth, `text: ${text}`);
+    const root = node.getRootNode();
+    const el = node.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+    if (text) write(depth, `text: ${text}${refIfCut(text, el)}`);
   };
   const walkChildren = (el: Element, depth: number) => {
     for (const child of (el.shadowRoot ?? el).childNodes) walk(child, depth);
@@ -154,7 +164,10 @@ export function readFrame(prefix: string): string {
     const role = roleOf(el) ?? "";
     const hasRef = rolesWithRefs.has(role);
     if (hasRef) writeWithRef(el, role, depth);
-    else if (rolesNamedByTheirContent.has(role)) write(depth, `${role} "${nameOf(el)}"`);
+    else if (rolesNamedByTheirContent.has(role)) {
+      const name = nameOf(el);
+      write(depth, `${role} "${name}"${role === "heading" ? refIfCut(name, el) : ""}`);
+    }
 
     if (hasRef && el.tagName === "SELECT") {
       return writeOptions(el as HTMLSelectElement, depth + 1);
@@ -170,5 +183,6 @@ export function readFrame(prefix: string): string {
   };
 
   walk(document.body ?? document.documentElement, 0);
+  if (lines.length > maxLines) lines.push("… (cut: the page is long)");
   return lines.join("\n");
 }
