@@ -34,6 +34,12 @@ const { diagnosticsReport, resetDiagnostics } = await import("./diagnostics.ts")
 
 type Fake = ReturnType<typeof fakeTab>;
 
+const picture = (width = 800, height = 600) => ({
+  getSize: () => ({ width, height }),
+  isEmpty: () => width === 0,
+  resize: () => ({ toPNG: () => Buffer.from("png") }),
+});
+
 function fakeTab(id: number, { attachedBy }: { attachedBy?: string } = {}) {
   let attached = Boolean(attachedBy);
   let destroyed = false;
@@ -58,21 +64,27 @@ function fakeTab(id: number, { attachedBy }: { attachedBy?: string } = {}) {
         return { frameTree: { frame: { id: "main", url: "https://a.example.com/" } } };
       }
       if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
-      if (method === "Runtime.evaluate") return { result: { value: '- button "Go"' } };
+      if (method === "Runtime.evaluate") return { result: { value: contents.answer } };
       return {};
     }),
   });
   const contents = Object.assign(new EventEmitter(), {
     id,
+    answer: '- button "Go"',
+    lastExpression: () =>
+      String(commands.findLast((c) => c.method === "Runtime.evaluate")?.params.expression),
     session: SESSION,
     debugger: debug,
     isDestroyed: () => destroyed,
     isLoading: (): boolean => false,
     loadURL: vi.fn(async () => {}),
-    executeJavaScript: vi.fn(async () => [800]),
-    capturePage: vi.fn(async () => ({
-      resize: () => ({ toPNG: () => Buffer.from("png") }),
-    })),
+    mainFrame: { executeJavaScript: vi.fn(async () => [800, 600]) },
+    hostWebContents: {
+      mainFrame: { visibilityState: "visible" },
+      isDestroyed: () => false,
+      setBackgroundThrottling: vi.fn(),
+    },
+    capturePage: vi.fn(async () => picture()),
     getURL: () => "https://a.example.com/",
     getTitle: () => "A",
     destroy() {
@@ -402,9 +414,9 @@ it("does not capture a screenshot across even a brief handback", async () => {
   const measured = new Promise<void>((resolve) => {
     resume = resolve;
   });
-  tab.executeJavaScript.mockImplementationOnce(async () => {
+  tab.mainFrame.executeJavaScript.mockImplementationOnce(async () => {
     await measured;
-    return [800];
+    return [800, 600];
   });
   const result = runAgentBrowser("screenshot", { tabId: tab.id });
   const expected = expect(result).rejects.toThrow(HELD);
@@ -530,4 +542,127 @@ it("lists the user's tabs and the chat's own, never another chat's", async () =>
   await expect(runAgentBrowser("snapshot", { tabId: 53, chatId: "mine" })).rejects.toThrow(
     "another chat's",
   );
+});
+
+const never = () => new Promise<never>(() => {});
+const screenshot = (tab: Fake) => runAgentBrowser("screenshot", { tabId: tab.id });
+
+it("gives up on a page that's never drawn, and pictures it once it is", async () => {
+  vi.useFakeTimers();
+  const tab = fakeTab(61);
+  tab.capturePage.mockImplementation(never);
+  const failure = expect(screenshot(tab)).rejects.toThrow(/isn't being drawn/);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await failure;
+  expect(vi.getTimerCount()).toBe(0);
+  expect(mocks.broadcast).toHaveBeenLastCalledWith("browser:agentWorking", {
+    webContentsId: tab.id,
+    working: false,
+  });
+  tab.capturePage.mockImplementation(async () => picture());
+  await expect(screenshot(tab)).resolves.toMatchObject({ mimeType: "image/png" });
+});
+
+it("tries again while a page is refused, stalled or only partly drawn", async () => {
+  vi.useFakeTimers();
+  const tab = fakeTab(62);
+  tab.capturePage
+    .mockRejectedValueOnce(new Error("UnknownVizError"))
+    .mockImplementationOnce(never)
+    .mockResolvedValueOnce(picture(0, 0))
+    .mockResolvedValueOnce(picture(241, 147));
+  const image = screenshot(tab);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await expect(image).resolves.toMatchObject({ mimeType: "image/png" });
+  expect(tab.capturePage).toHaveBeenCalledTimes(5);
+});
+
+it("stops taking a picture as soon as the user takes the tab", async () => {
+  vi.useFakeTimers();
+  const tab = fakeTab(63);
+  tab.capturePage.mockImplementation(never);
+  const failure = expect(screenshot(tab)).rejects.toThrow(HELD);
+  await vi.advanceTimersByTimeAsync(100);
+  await holdForUser(tab.id);
+  await vi.advanceTimersByTimeAsync(1_200);
+  await failure;
+  expect(tab.capturePage).toHaveBeenCalledOnce();
+});
+
+it("keeps a hidden window drawing until every picture of its pages is taken", async () => {
+  const tab = fakeTab(64);
+  tab.hostWebContents.mainFrame.visibilityState = "hidden";
+  let finish!: () => void;
+  tab.capturePage.mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => (finish = resolve));
+    return picture();
+  });
+  const slow = screenshot(tab);
+  await vi.waitFor(() => expect(tab.capturePage).toHaveBeenCalledOnce());
+  await screenshot(tab);
+  expect(tab.hostWebContents.setBackgroundThrottling.mock.lastCall).toEqual([false]);
+  finish();
+  await slow;
+  expect(tab.hostWebContents.setBackgroundThrottling.mock.lastCall).toEqual([true]);
+});
+
+it("stops waiting for a page that hangs, and answers the next call", async () => {
+  vi.useFakeTimers();
+  const tab = fakeTab(65);
+  await snapshot(tab);
+  const resume = tab.pause("Runtime.evaluate");
+  const hung = expect(snapshot(tab)).rejects.toThrow(/isn't responding/);
+  await vi.advanceTimersByTimeAsync(10_000);
+  await hung;
+  expect(vi.getTimerCount()).toBe(0);
+  resume();
+  await expect(snapshot(tab)).resolves.toContain('button "Go"');
+});
+
+it("stops a script that never ends before loading another page", async () => {
+  vi.useFakeTimers();
+  const tab = fakeTab(66);
+  await snapshot(tab);
+  const resume = tab.pause("Runtime.evaluate");
+  const navigating = runAgentBrowser("navigate", { tabId: tab.id, url: "b.example.com" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(tab.debugger.sendCommand).toHaveBeenCalledWith("Runtime.terminateExecution");
+  resume();
+  await vi.advanceTimersByTimeAsync(400);
+  await expect(navigating).resolves.toContain('button "Go"');
+});
+
+it("reads text a part at a time, whole and as it was, without spending the refs", async () => {
+  const tab = fakeTab(67);
+  const text = `${"Grüße,\n".repeat(2_857)}\u{1F9A6}\n  Ende – ß`;
+  await snapshot(tab);
+  const prefix = /"(s\d+f0)"\)$/.exec(tab.lastExpression())![1];
+  const ref = `${prefix}e1`;
+  tab.answer = text;
+  let read = "";
+  let offset: number | undefined;
+  do {
+    const part = (await runAgentBrowser("snapshot", { tabId: tab.id, ref, offset })) as string;
+    expect(part.length).toBeLessThan(20_200);
+    read += part.slice(part.indexOf("\n\n") + 2);
+    offset = Number(/go on with offset: (\d+)/.exec(part)?.[1]) || undefined;
+  } while (offset);
+  expect(read).toBe(text);
+  expect(await runAgentBrowser("snapshot", { tabId: tab.id, text: true })).toContain("Grüße,\n");
+  const nothing = { ref: null, text: null, offset: null };
+  expect(
+    await runAgentBrowser("snapshot", { tabId: tab.id, ref, text: null, offset: null }),
+  ).toMatch(/Characters 0 to/);
+  expect(await runAgentBrowser("snapshot", { tabId: tab.id, ...nothing })).not.toMatch(
+    /Characters/,
+  );
+  await snapshot(tab);
+  await expect(runAgentBrowser("snapshot", { tabId: tab.id, ref: "s0f0e1" })).rejects.toThrow(
+    /older snapshot/,
+  );
+  await expect(
+    runAgentBrowser("snapshot", { tabId: tab.id, text: true, offset: -1 }),
+  ).rejects.toThrow(/offset/);
+  await holdForUser(tab.id);
+  await expect(runAgentBrowser("snapshot", { tabId: tab.id, ref })).rejects.toThrow(HELD);
 });

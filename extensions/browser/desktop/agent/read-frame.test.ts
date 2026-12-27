@@ -195,6 +195,19 @@ it("keeps the elements its refs name", () => {
   ]);
 });
 
-it("stops after 1501 lines", () => {
-  expect(read("<p>A</p>".repeat(1600))).toHaveLength(1501);
+it("stops after 1501 lines, and says so", () => {
+  const lines = read("<p>A</p>".repeat(1600));
+  expect(lines).toHaveLength(1502);
+  expect(lines.at(-1)).toMatch(/cut/);
+});
+
+it("gives what it cuts a ref to read it by, one for each element", () => {
+  const long = "a".repeat(170);
+  expect(read(`<p>${long}<br>${long}</p><h2>${long}</h2><p>short</p>`)).toEqual([
+    `- text: ${"a".repeat(160)}… [ref=s1f0e1]`,
+    `- text: ${"a".repeat(160)}… [ref=s1f0e1]`,
+    `- heading "${"a".repeat(80)}…" [ref=s1f0e2]`,
+    "- text: short",
+  ]);
+  expect(refs().get("s1f0e1")).toBe(document.querySelector("p"));
 });

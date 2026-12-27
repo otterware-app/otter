@@ -30,6 +30,9 @@ after theirs. These files are ported or adapted from T3 Code's source:
 - The iPhone apps' over-the-air updates: `packages/mobile/src/updates.ts` and its test
 - Dragging chats in `extensions/agents/ui/sidebar/` (`drag.ts`, `chat-list.tsx`,
   `motion.ts` and `pointer.ts`)
+- Pictures of a page an agent works in: `extensions/browser/desktop/agent/capture.ts`,
+  the parked page's style in `extensions/browser/ui/page-host.tsx`, and leaving a page that hangs
+  in `extensions/browser/desktop/agent.ts`
 - The list of open-source licenses: `scripts/lib/third-party-licenses.ts` and its test,
   `scripts/sync-third-party-license-notices.ts`, `packages/shared/src/third-party-licenses.ts`
 - Parts of `packages/ui/src/styles/globals.css` (contrast, borders, the settings search pulse) and

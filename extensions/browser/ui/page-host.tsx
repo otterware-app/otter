@@ -189,7 +189,7 @@ function HostedPage({ tab, compact }: { tab: BrowserTab; compact: boolean }) {
       style={
         surface.visible
           ? { ...surface.rect, clipPath: surface.clip }
-          : { ...surface.rect, ...OFFSCREEN }
+          : { ...unseenSize(surface), ...(tab.working ? BEHIND : OFFSCREEN) }
       }
     >
       <BrowserPage
@@ -214,4 +214,17 @@ const UNSEEN: Surface = {
   visible: false,
 };
 
+/** Its last size, within the window: Electron cuts what it draws of a page at the window's edge. */
+function unseenSize({ rect }: Surface): CSSProperties {
+  const { width, height } = rect.width > 0 && rect.height > 0 ? rect : UNSEEN.rect;
+  return { width, height, maxWidth: "100vw", maxHeight: "100vh" };
+}
+
 const OFFSCREEN: CSSProperties = { top: -100_000, left: -100_000, pointerEvents: "none" };
+
+/**
+ * While an agent works in it, an unseen page waits behind the app, still drawn: off-screen, a
+ * picture of it would never come. At 0 opacity it wouldn't be drawn either. Adapted from T3 Code's
+ * apps/web/src/browser/hostedBrowserWebviewStyle.ts, MIT.
+ */
+const BEHIND: CSSProperties = { top: 0, left: 0, zIndex: -1, opacity: 0.01, pointerEvents: "none" };

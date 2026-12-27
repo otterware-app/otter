@@ -940,7 +940,12 @@ site's data forgets its answers. Screen sharing uses macOS's own picker.
 Agents drive the browser as Aside's does (`extensions/browser/desktop/agent.ts`, core's
 `tools/browser.ts`): Chrome's DevTools protocol on the tab, each frame read in its own session
 (1Password's menu in the page is a frame of its extension), and clicks and keys sent as the
-user's own input, which 1Password requires. Password fields read as `••••`; the agent picks a
+user's own input, which 1Password requires. A read cuts long text and gives it a ref: with that
+ref, or `text` for the whole page, `browser_snapshot` returns it in full, line breaks kept, in
+parts of 20,000 characters. There's no tool to run scripts: these are the user's signed-in pages.
+A page nobody sees is still drawn, behind the app, while an agent works in it, so it can be
+pictured; every command ends in a minute or less, with an error if the page doesn't answer.
+Password fields read as `••••`; the agent picks a
 login in 1Password's menu and 1Password fills it. Settings › Browser › Solve CAPTCHAs (synced)
 says whether the agent solves a CAPTCHA it meets or asks the user to.
 Each page is the user's or a chat's (`chatId` on the browser's tab; core's `turn-chats.ts` says

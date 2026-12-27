@@ -14,7 +14,8 @@ const SNAPSHOT_HELP =
   "Returns the page as a tree of what can be read and used, each control with a ref, " +
   "frame by frame: frames from other sites and extensions (1Password's menu shows as " +
   'frame [extension="1Password – Password Manager"]) come after the page, with their own refs. ' +
-  "Refs last until the next snapshot.";
+  "Refs last until the next snapshot. Text ending in … is cut: read it all with browser_snapshot " +
+  "and its ref.";
 
 export function hasBrowser(): boolean {
   try {
@@ -55,7 +56,10 @@ const tool = (
         ...args,
         ...(chatId && { chatId }),
       });
-      return typeof result === "string" && name !== "browser_diagnostics" && CAPTCHA.test(result)
+      const verbatim =
+        name === "browser_diagnostics" ||
+        (name === "browser_snapshot" && [args.ref, args.text, args.offset].some(Boolean));
+      return typeof result === "string" && !verbatim && CAPTCHA.test(result)
         ? result + (yield* captchaNote)
         : result;
     }),
@@ -87,8 +91,15 @@ export const browserTools: AgentTool[] = [
   tool(
     "browser_snapshot",
     "Read a browser tab",
-    `Reads a tab. ${SNAPSHOT_HELP}`,
-    { tabId },
+    `Reads a tab. ${SNAPSHOT_HELP} With \`ref\`, returns that element's whole text instead, as shown, ` +
+      "line breaks kept (a field's is its value); with `text`, the whole page's. Long text comes " +
+      "in parts: go on with the `offset` it gives. Reading text leaves the refs as they are.",
+    {
+      tabId,
+      ref,
+      text: { type: "boolean", description: "The whole page's text instead of the tree." },
+      offset: { type: "integer", description: "The character to read text from." },
+    },
     ["tabId"],
     true,
   ),
