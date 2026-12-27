@@ -122,27 +122,39 @@ export function closeChatPage(chatId: string, tabId: string): void {
   if (page) closeTabs([page]);
 }
 
-/** A page an agent opened for its chat: the chat's tab, the page waiting for main to hear its id. */
-function openForChat(chatId: string, url: string, requestId: string): void {
-  const chatTabId = uiHost().addChatPage?.(chatId, { url, title: hostOf(url) });
+/** A page of a chat's, opened by its agent (main waits to hear its id) or by another of its pages. */
+function openForChat(
+  chatId: string,
+  url: string,
+  {
+    background,
+    keep,
+    requestId,
+  }: Pick<BrowserTab, "keep" | "requestId"> & { background?: boolean },
+): string {
+  const chatTabId = uiHost().addChatPage?.(chatId, { url, title: hostOf(url), background });
   // No such chat here: the user's tabs, rather than nowhere.
-  if (!chatTabId) {
-    openTab(url, { requestId });
-    return;
-  }
+  if (!chatTabId) return openTab(url, { background, requestId });
+  const id = chatPageId(chatId, chatTabId);
   set((s) => ({
     tabs: [
       ...s.tabs,
       {
         ...blankTab(url),
-        id: chatPageId(chatId, chatTabId),
+        id,
         chatId,
         chatTabId,
-        keep: true,
+        keep,
         requestId,
       },
     ],
   }));
+  return id;
+}
+
+function openFromPage(opener: BrowserTab, chatId: string, url: string, background?: boolean): void {
+  const id = openForChat(chatId, url, { background, keep: opener.keep });
+  if (!background && get().activeId === opener.id) selectTab(id);
 }
 
 /** One of the user's tabs, given to a chat: the same page (signed in, filled in), the chat's now. */
@@ -489,8 +501,10 @@ export function useBrowserEvents(): void {
     window.addEventListener("error", quietDetachError, true);
     const offs = [
       onBrowser("browser:openTab", (params) => {
-        const { url, background, requestId, chatId } = params;
-        if (chatId && requestId) openForChat(chatId, url, requestId);
+        const { url, background, requestId, chatId, from } = params;
+        const opener = get().tabs.find((t) => from !== undefined && t.pageId === from);
+        if (chatId && requestId) openForChat(chatId, url, { keep: true, requestId });
+        else if (opener?.chatId) openFromPage(opener, opener.chatId, url, background);
         else if (linkHandler && !requestId) linkHandler(url);
         else openTab(url, { background, requestId });
       }),

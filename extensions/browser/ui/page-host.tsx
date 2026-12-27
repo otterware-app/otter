@@ -124,6 +124,9 @@ export function PageSlot({
       }
     };
     observeAround();
+    // Focusing a popover before it's placed scrolls the window for a moment.
+    const remeasure = () => measure();
+    document.addEventListener("scroll", remeasure);
     let pending = 0;
     const added = new MutationObserver(() => {
       if (pending) return;
@@ -137,6 +140,7 @@ export function PageSlot({
       added.observe(node, { childList: true });
     return () => {
       cancelAnimationFrame(pending);
+      document.removeEventListener("scroll", remeasure);
       observer.disconnect();
       added.disconnect();
       measureRef.current = null;

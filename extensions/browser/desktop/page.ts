@@ -12,9 +12,9 @@ import { extensionMenuItems } from "./extensions/menus.ts";
 import { host } from "./host.ts";
 import { isPageUrl, popupPolicy, schemeOf } from "./navigation-policy.ts";
 
-function openTab(win: BrowserWindow, url: string, background = false): void {
+function openTab(win: BrowserWindow, page: WebContents, url: string, background = false): void {
   if (!isPageUrl(url) || win.isDestroyed()) return;
-  win.webContents.send("browser:openTab", { url, background });
+  win.webContents.send("browser:openTab", { url, background, from: page.id });
 }
 
 export function preparePage(win: BrowserWindow, page: WebContents): void {
@@ -34,7 +34,7 @@ export function preparePage(win: BrowserWindow, page: WebContents): void {
     if (open === "window") {
       return { action: "allow", overrideBrowserWindowOptions: { width: 520, height: 680 } };
     }
-    if (open === "tab") openTab(win, url, disposition === "background-tab");
+    if (open === "tab") openTab(win, page, url, disposition === "background-tab");
     else host().logger.info("browser", "Refused a window a page opened", { reason, disposition });
     return { action: "deny" };
   });
@@ -55,7 +55,7 @@ function contextMenu(
   const groups: MenuItemConstructorOptions[][] = [];
   if (params.linkURL && isPageUrl(params.linkURL)) {
     groups.push([
-      { label: "Open Link in New Tab", click: () => openTab(win, params.linkURL, true) },
+      { label: "Open Link in New Tab", click: () => openTab(win, page, params.linkURL, true) },
       {
         label: "Open Link in Default Browser",
         click: () => void shell.openExternal(params.linkURL),
@@ -65,7 +65,7 @@ function contextMenu(
   }
   if (params.mediaType === "image" && params.srcURL) {
     groups.push([
-      { label: "Open Image in New Tab", click: () => openTab(win, params.srcURL, true) },
+      { label: "Open Image in New Tab", click: () => openTab(win, page, params.srcURL, true) },
       { label: "Copy Image", click: () => page.copyImageAt(params.x, params.y) },
       { label: "Copy Image Address", click: () => clipboard.writeText(params.srcURL) },
     ]);
@@ -80,7 +80,7 @@ function contextMenu(
       {
         label: `Search Google for “${quoted}”`,
         click: () =>
-          openTab(win, `https://www.google.com/search?q=${encodeURIComponent(selection)}`),
+          openTab(win, page, `https://www.google.com/search?q=${encodeURIComponent(selection)}`),
       },
     ]);
   }

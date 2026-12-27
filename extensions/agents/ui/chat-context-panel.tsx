@@ -1,4 +1,6 @@
 import { useNow } from "../client/chat-shelves.ts";
+import { useShallow } from "zustand/react/shallow";
+import { chatPage, useBrowser } from "@otter/extension-browser/ui/store";
 import { useState, type RefObject } from "react";
 import {
   ClockIcon,
@@ -118,9 +120,24 @@ export function ChatDetailsDock(props: DetailsProps) {
   );
 }
 
+/** Where its open pages are now: a page moves on (a redirect, a link) from the address it opened at. */
+function useLivePages(convo: Conversation): Conversation {
+  const pages = useBrowser(useShallow((s) => s.tabs.filter((t) => t.chatId === convo.id)));
+  if (pages.length === 0) return convo;
+  const tabs = convo.tabs.map((tab): ChatTab => {
+    const page = tab.ref.kind === "page" ? chatPage(pages, convo.id, tab.id) : undefined;
+    if (!page?.url) return tab;
+    return { ...tab, title: page.title || tab.title, ref: { kind: "page", url: page.url } };
+  });
+  return { ...convo, tabs };
+}
+
 /** The chat's context: the agent and session it runs in, and what it made and used, closed tabs included. */
 function ChatDetails({ convo, onOpen, onOpenTask }: DetailsProps) {
-  const { agent, agentName, about, outputs, sources } = chatDetails(convo, useChatProvider(convo));
+  const { agent, agentName, about, outputs, sources } = chatDetails(
+    useLivePages(convo),
+    useChatProvider(convo),
+  );
   return (
     <div className="flex flex-col gap-4 text-sm">
       <div className="flex items-center gap-2">

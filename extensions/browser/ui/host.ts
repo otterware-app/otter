@@ -37,7 +37,7 @@ export type BrowserUIHost = {
    * tab it took: the chat's id for the tab. Absent, agents open pages in the user's tabs.
    */
   closeChatPage?(chatId: string, pageId: string): void;
-  addChatPage?(chatId: string, page: { url: string; title: string }): string;
+  addChatPage?(chatId: string, page: { url: string; title: string; background?: boolean }): string;
 };
 
 let current: BrowserUIHost | null = null;

@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { hostOf } from "@otter/client/web-address";
 
 import { browserCall, onBrowser } from "./bridge";
-import { closeTab, selectTab, updateTab, useBrowser, type BrowserTab } from "./store";
+import { selectTab, updateTab, useBrowser, type BrowserTab } from "./store";
+import { closeBrowserTab } from "./tab-actions";
 
 export type PageView = HTMLElement & {
   getWebContentsId(): number;
@@ -141,7 +142,9 @@ export function useBrowserPage(tab: BrowserTab, active: boolean) {
         if (webContentsId === pageId) selectTab(tab.id);
       }),
       onBrowser("browser:closeTab", ({ webContentsId }) => {
-        if (webContentsId === pageId) closeTab(tab.id);
+        if (webContentsId !== pageId) return;
+        const open = useBrowser.getState().tabs.find((t) => t.id === tab.id);
+        if (open) closeBrowserTab(open);
       }),
       onBrowser("browser:find", ({ webContentsId }) => {
         if (webContentsId === pageId) setFind((key) => (key ?? 0) + 1);

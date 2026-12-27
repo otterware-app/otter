@@ -84,7 +84,14 @@ export interface BrowserCalls {
 type Page = { webContentsId: number };
 
 export interface BrowserEvents {
-  "browser:openTab": { url: string; background?: boolean; requestId?: string; chatId?: string };
+  "browser:openTab": {
+    url: string;
+    background?: boolean;
+    requestId?: string;
+    chatId?: string;
+    /** The page whose link or script asked for it. */
+    from?: number;
+  };
   "browser:takeTab": Page & { chatId: string };
   "browser:agentWorking": Page & { working: boolean };
   "browser:agentControl": Page & { control: "agent" | "user" | null };

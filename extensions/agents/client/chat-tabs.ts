@@ -65,6 +65,20 @@ export function openChatTab(
   });
 }
 
+/**
+ * Files a page the Browser already has open. The chat's own date stays, so a newer copy of it
+ * elsewhere still replaces this one.
+ */
+export function fileChatPage(convoId: string, id: string, url: string, title: string): void {
+  patchConversation(convoId, (c) => ({
+    ...c,
+    tabs: [
+      ...c.tabs,
+      { id, title: clampTitle(title), ref: { kind: "page", url }, addedAt: Date.now() },
+    ],
+  }));
+}
+
 export function showChatTab(convoId: string, tabId: string): void {
   set((s) => ({ activeTabs: { ...s.activeTabs, [convoId]: tabId } }));
 }

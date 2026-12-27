@@ -1,6 +1,13 @@
 import { onBrowser } from "@otter/extension-browser/ui/bridge";
+import { useShallow } from "zustand/react/shallow";
 import { useEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
-import { closeChatPage, ensureChatPage, routeLinks } from "@otter/extension-browser/ui/store";
+import {
+  closeChatPage,
+  ensureChatPage,
+  routeLinks,
+  useBrowser,
+} from "@otter/extension-browser/ui/store";
+import { isBlankPage } from "../../client/chat-details.ts";
 import { browserActivity } from "../../client/agent-browser.ts";
 import { features } from "@otter/otter-web/extension-kit/features";
 import { useCommandHandlers } from "@otter/otter-web/extension-kit/keybindings/dispatch";
@@ -37,8 +44,15 @@ export function useWorkspaceTabs({
   onPanelOpen: (open: boolean) => void;
 }) {
   const activeTab = useChats((s) => s.activeTabs[chatId]);
+  const openPages = useBrowser(
+    useShallow((s) => s.tabs.flatMap((t) => (t.chatId === chatId ? [t.chatTabId] : []))),
+  );
+  // A new tab is only this device's: its record elsewhere, or after its page went, has no page.
   const tabs = (convo?.tabs ?? []).filter(
-    (t) => isOpenTab(t) && (features.browser || t.ref.kind !== "page"),
+    (t) =>
+      isOpenTab(t) &&
+      (features.browser || t.ref.kind !== "page") &&
+      (!isBlankPage(t) || openPages.includes(t.id)),
   );
   const chatAgent = useChatProvider(convo);
 
@@ -134,9 +148,9 @@ export function useWorkspaceTabs({
   }, [chatId, browserSteps, run]);
   const newPage = () => {
     if (!features.browser) return;
-    openChatTab(chatId, { kind: "page", url: "" }, "New tab", {
-      id: `page:new:${crypto.randomUUID()}`,
-    });
+    const id = `page:new:${crypto.randomUUID()}`;
+    openChatTab(chatId, { kind: "page", url: "" }, "New tab", { id });
+    ensureChatPage(chatId, id, "", "New tab");
     setPanelHidden(false);
   };
   useEffect(() => {

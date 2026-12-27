@@ -12,6 +12,9 @@ export const isOutput = (tab: ChatTab) =>
 /** How many of each list the details show before "View all". */
 export const DETAILS_SHOWN = 5;
 
+/** A new tab nobody has taken anywhere: nothing the chat read, and nothing to open again. */
+export const isBlankPage = (tab: ChatTab) => tab.ref.kind === "page" && !tab.ref.url;
+
 /** A chat's details: who it's with, and what it made and read, newest first (closed tabs too). */
 export function chatDetails(convo: Conversation, chatAgent: ChatProvider) {
   const agent = openClawAgentId(convo.sessionId);
@@ -23,7 +26,7 @@ export function chatDetails(convo: Conversation, chatAgent: ChatProvider) {
     /** The agent behind a gateway's agent, and the computer a chat ran on. */
     about: [agent ? chatAgent.name : null, convo.device?.name].filter(Boolean).join(" · "),
     outputs: convo.tabs.filter(isOutput).toReversed(),
-    sources: convo.tabs.filter((t) => !isOutput(t)).toReversed(),
+    sources: convo.tabs.filter((t) => !isOutput(t) && !isBlankPage(t)).toReversed(),
   };
 }
 

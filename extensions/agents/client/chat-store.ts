@@ -186,7 +186,14 @@ export {
   answerQuestion,
 } from "./chat-turns.ts";
 export { showAgentInAppNotice } from "./run-notices.ts";
-export { isOpenTab, openChatTab, showChatTab, closeChatTab, reorderChatTabs } from "./chat-tabs.ts";
+export {
+  isOpenTab,
+  openChatTab,
+  fileChatPage,
+  showChatTab,
+  closeChatTab,
+  reorderChatTabs,
+} from "./chat-tabs.ts";
 export {
   setCitations,
   showChat,
