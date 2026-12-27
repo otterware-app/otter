@@ -21,6 +21,7 @@ export function ChatHeader({
   onFind: () => void;
 }) {
   const runs = useChats((s) => s.runs);
+  const background = useChats((s) => s.background);
   const approvals = useChats((s) => s.approvals);
   const questions = useChats((s) => s.questions);
   const menu = useChatMenu(chat, { settled: leaveChat, deleted: leaveChat });
@@ -28,7 +29,7 @@ export function ChatHeader({
   const alone = !useCanGoBack();
   const blank = isBlank(chat);
   const title = blank ? "New chat" : chat.title;
-  const activity = chatActivity({ runs, approvals, questions }, chat);
+  const activity = chatActivity({ runs, background, approvals, questions }, chat);
   const { id: agent, provider, gatewayAgent, label: name } = useChatAgent(chat.id);
   const status = activity
     ? activityStatus(activity)
@@ -85,7 +86,11 @@ export function ChatHeader({
               <Text size="base" weight="semibold" numberOfLines={1}>
                 {title}
               </Text>
-              <Text size="xs" color={activity ? "primary" : "mutedForeground"} numberOfLines={1}>
+              <Text
+                size="xs"
+                color={activity && activity.kind !== "background" ? "primary" : "mutedForeground"}
+                numberOfLines={1}
+              >
                 {status}
               </Text>
             </View>

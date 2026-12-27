@@ -9,6 +9,7 @@ import {
   PinIcon,
   ShieldQuestionIcon,
   SquarePenIcon,
+  TerminalIcon,
   type LucideIcon,
 } from "lucide-react";
 import { AgentAvatar } from "../agent-providers";
@@ -41,6 +42,7 @@ const STATUS_LOOK: Record<ChatStatus, { icon: LucideIcon; className: string }> =
   input: { icon: MessageCircleQuestionIcon, className: "text-question-foreground" },
   working: { icon: CircleDashedIcon, className: "text-info-foreground" },
   failed: { icon: CircleAlertIcon, className: "text-destructive-foreground" },
+  background: { icon: TerminalIcon, className: "text-sidebar-muted-foreground" },
   done: { icon: CircleCheckIcon, className: "text-success-foreground" },
 };
 

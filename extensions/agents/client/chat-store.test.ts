@@ -692,6 +692,22 @@ describe("the chat store", () => {
     expect(core.calls("agent:resume")).toHaveLength(1);
   });
 
+  it("keeps what an agent left running to the account it's for, and only in memory", async () => {
+    await running();
+    const left = {
+      provider: agent.id,
+      work: [{ sessionId: "s", waiting: false, commands: [{ id: "1", title: "Only A" }] }],
+    };
+    core.emit("agent:backgroundWork", { ...left, owner: "copy-b" });
+    expect(store.useChats.getState().background).toEqual({});
+    core.emit("agent:backgroundWork", { ...left, owner: "copy-a" });
+    expect(store.useChats.getState().background).toEqual({ [agent.id]: left.work });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(JSON.stringify(core.calls("chats:save"))).not.toContain("Only A");
+    core.emit("otter:state", account("b", "copy-b"));
+    expect(store.useChats.getState().background).toEqual({});
+  });
+
   it("only reports failed forks to the sign-in that asked for them", async () => {
     const { request, id } = await running();
     event({ requestId: request, type: "session", sessionId: "private" });

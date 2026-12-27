@@ -19,9 +19,11 @@ import {
   recentChats,
   rowRecedes,
   runClock,
+  runWaitsOn,
   setChatShelf,
   unreadChats,
   waitingLabel,
+  workingChats,
 } from "./chat-list.ts";
 import type { ApprovalRequest, ChatQuestion } from "./api.ts";
 import type { ChatsState, Conversation } from "./chat-store.ts";
@@ -46,10 +48,21 @@ const chat = (id: string, over: Partial<Conversation> = {}): Conversation => ({
 const approval = { id: "ap", kind: "command", title: "Run", choices: [] } as ApprovalRequest;
 const question = { id: "q", questions: [], expiresAt: 0 } as ChatQuestion;
 
-type Status = Pick<ChatsState, "runs" | "approvals" | "questions" | "conversations" | "unseen">;
+type Status = Pick<
+  ChatsState,
+  "runs" | "background" | "approvals" | "questions" | "conversations" | "unseen"
+>;
 
 function state(over: Partial<Status> = {}): Status {
-  return { runs: {}, approvals: [], questions: [], conversations: [], unseen: new Set(), ...over };
+  return {
+    runs: {},
+    background: {},
+    approvals: [],
+    questions: [],
+    conversations: [],
+    unseen: new Set(),
+    ...over,
+  };
 }
 
 const run = (convoId: string, requestId = `r-${convoId}`) => ({
@@ -66,6 +79,45 @@ describe("what a chat is doing", () => {
     expect(chatStatus(both, "c")).toBe("approval");
     expect(chatStatus({ ...both, approvals: [] }, "c")).toBe("input");
     expect(chatStatus({ ...both, approvals: [], questions: [] }, "c")).toBe("working");
+  });
+
+  it("says what still runs after a reply, over Done, and keeps it unread", () => {
+    const convo = chat("c", { sessionId: "s" });
+    const work = { sessionId: "s", waiting: false, commands: [{ id: "1", title: "Watch it" }] };
+    const left = state({
+      conversations: [convo],
+      unseen: new Set(["c"]),
+      background: { "hermes-1": [work] },
+    });
+    const status = chatRowStatus(left, convo, false, 0);
+    expect(status).toEqual({ kind: "background", label: "Running", title: "Running · Watch it" });
+    expect(rowRecedes(status, true, false)).toBe(false);
+    expect(rowRecedes(status, false, false)).toBe(true);
+    expect(unreadChats(left)).toEqual(new Set(["c"]));
+    expect(activityPreview(chatActivity(left, convo)!)).toBe("running · Watch it");
+    expect(workingChats(left)).toEqual(new Set(["c"]));
+
+    const waits = { ...left, background: { "hermes-1": [{ ...work, waiting: true }] } };
+    expect(chatRowStatus(waits, convo, false, 0)?.label).toBe("Waiting");
+
+    const failed = { ...convo, turns: [{ id: "a", role: "assistant", text: "", error: "Nope" }] };
+    expect(chatStatus(left, "c", failed as Conversation)).toBe("failed");
+    expect(chatStatus({ ...left, runs: run("c") }, "c")).toBe("working");
+    expect(
+      chatStatus({ ...left, runs: run("c"), approvals: [{ requestId: "r-c", approval }] }, "c"),
+    ).toBe("approval");
+    expect(chatStatus({ ...left, background: {} }, "c")).toBe("done");
+  });
+
+  it("names the command a run that yielded waits on, but only where that's confirmed", () => {
+    const convo = chat("c", { sessionId: "s" });
+    const yielded = { c: { ...run("c").c, waiting: [] as (string | null)[] } };
+    const work = { sessionId: "s", waiting: true, commands: [{ id: "1", title: "Watch it" }] };
+    const s = state({ runs: yielded, background: { "hermes-1": [work] } });
+    expect(runWaitsOn(s, convo)).toBe("Waiting · Watch it");
+    const unsure = { ...s, background: { "hermes-1": [{ ...work, waiting: false }] } };
+    expect(runWaitsOn(unsure, convo)).toBe("Waiting");
+    expect(runWaitsOn({ ...s, runs: run("c") }, convo)).toBeUndefined();
   });
 
   it("only counts what the chat's own run asks", () => {

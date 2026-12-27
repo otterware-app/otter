@@ -26,7 +26,9 @@ import {
   type QueuedMessage,
 } from "../client/chat-store.ts";
 import { QueuedMessages } from "./chat-queue";
-import { agentNameOf, waitingLabel } from "../client/chat-list.ts";
+import { agentNameOf, runWaitsOn } from "../client/chat-list.ts";
+import { chatBackground } from "../client/background-work.ts";
+import { BackgroundRow } from "./transcript/background-row";
 import { ChatTranscript } from "./transcript/chat-transcript";
 import { ChatComposer } from "./composer/chat-composer";
 import { toast } from "@otter/ui/components/toast";
@@ -268,7 +270,8 @@ function Transcript({
   onShowChat?: (chatId: string) => void;
 }) {
   const streaming = useChats((s) => Boolean(s.runs[chatId]));
-  const waitingOn = useChats((s) => s.runs[chatId]?.waiting);
+  const waiting = useChats((s) => convo && runWaitsOn(s, convo));
+  const background = useChats((s) => (convo ? chatBackground(s, convo) : null));
   const asking = useChats((s) => runAsking(s, chatId));
   const loadImage = useChatImageLoader(convo?.provider, convo?.sessionId);
   const canFork = chat.provider?.forks && convo?.sessionId;
@@ -287,7 +290,7 @@ function Transcript({
       <ChatTranscript
         turns={turns}
         streaming={streaming}
-        waiting={waitingOn && waitingLabel(waitingOn)}
+        waiting={waiting}
         asking={asking}
         detached={Boolean(convo?.openRequest)}
         providerName={chat.name}
@@ -301,6 +304,7 @@ function Transcript({
         onOpenChange={onOpenChange}
         onFork={canFork ? fork : undefined}
       />
+      {background ? <BackgroundRow work={background} /> : null}
     </>
   );
 }

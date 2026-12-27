@@ -1,3 +1,4 @@
+import { chatBackground, presentBackgroundWork } from "../../client/background-work.ts";
 import { runClock } from "../../client/chat-list.ts";
 import { useChats } from "../../client/chat-store.ts";
 import { Glass } from "@otter/ui-native/components/glass";
@@ -31,15 +32,21 @@ export const WorkingControl = memo(function WorkingControl({ chatId }: { chatId:
     const chat = s.conversations.find((c) => c.id === chatId);
     return chat ? runClock(s, chat, now) : null;
   });
+  const work = useChats((s) => {
+    const chat = s.conversations.find((c) => c.id === chatId);
+    return chat ? chatBackground(s, chat) : null;
+  });
+  const background = work && presentBackgroundWork(work);
+  const status = Boolean(clock || background);
   const queued = useChats((s) => s.queue.filter((m) => m.convoId === chatId).length);
   const browser = usePromotedBrowser(chatId);
-  if (!clock && !browser && queued === 0) return null;
+  if (!status && !browser && queued === 0) return null;
   return (
     <Animated.View
       entering={SlideInDown.duration(200)}
       exiting={SlideOutDown.duration(180)}
       layout={LinearTransition.duration(200)}
-      style={{ alignSelf: "center", marginBottom: 4 }}
+      style={{ alignSelf: "center", marginBottom: 4, marginHorizontal: 16 }}
     >
       <Glass interactive style={{ height: 38, flexDirection: "row", alignItems: "center" }}>
         {clock ? (
@@ -47,7 +54,32 @@ export const WorkingControl = memo(function WorkingControl({ chatId }: { chatId:
             {clock}
           </Text>
         ) : null}
-        {clock && (browser || queued > 0) ? (
+        {background ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={[background.title, background.description]
+              .filter(Boolean)
+              .join(": ")}
+            accessibilityHint="Shows what's still running"
+            onPress={() =>
+              router.push({ pathname: "/agents/[id]/background", params: { id: chatId } })
+            }
+            style={{
+              height: 38,
+              flexShrink: 1,
+              paddingHorizontal: 14,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <Icon name="terminal" size={13} color="mutedForeground" />
+            <Text size="body" weight="medium" numberOfLines={1} style={{ flexShrink: 1 }}>
+              {background.title}
+            </Text>
+          </Pressable>
+        ) : null}
+        {status && (browser || queued > 0) ? (
           <View style={{ width: 1, height: 16, backgroundColor: theme.colors.border }} />
         ) : null}
         {browser ? (
@@ -61,7 +93,7 @@ export const WorkingControl = memo(function WorkingControl({ chatId }: { chatId:
             style={{
               height: 38,
               minWidth: 44,
-              paddingHorizontal: !clock && queued === 0 ? 16 : 0,
+              paddingHorizontal: !status && queued === 0 ? 16 : 0,
               flexDirection: "row",
               justifyContent: "center",
               alignItems: "center",
@@ -69,14 +101,14 @@ export const WorkingControl = memo(function WorkingControl({ chatId }: { chatId:
             }}
           >
             <Icon name="globe" size={20} />
-            {!clock && queued === 0 ? (
+            {!status && queued === 0 ? (
               <Text size="body" weight="medium">
                 View browser
               </Text>
             ) : null}
           </Pressable>
         ) : null}
-        {(clock || browser) && queued > 0 ? (
+        {(status || browser) && queued > 0 ? (
           <View style={{ width: 1, height: 16, backgroundColor: theme.colors.border }} />
         ) : null}
         {queued > 0 ? (

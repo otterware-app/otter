@@ -25,6 +25,7 @@ import {
   tappedRuns,
   DELIVERY_WRITTEN_MS,
 } from "./deliveries.ts";
+import { createBackground } from "./background.ts";
 import { runOf, isDelivery } from "./transcript.ts";
 import {
   agentNames,
@@ -82,6 +83,12 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   let watching: Watching | null = null;
 
   let watchedClient: Gateway["client"] | null = null;
+
+  const background = createBackground(
+    { connection, activity },
+    (sessionKey) => watching?.sessions.has(sessionKey) === true,
+    (work) => watching?.background?.(work),
+  );
 
   let rewatch: Fiber.Fiber<void> | undefined;
 
@@ -170,6 +177,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     chat: onChat,
     "session.message": onMessage,
     "sessions.changed": onSessionChanged,
+    "sessions.processes.changed": background.changed,
   };
 
   listeners.add(({ event, payload: received }) => {
@@ -180,6 +188,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   });
 
   closeListeners.add((client) => {
+    background.lost(client);
     if (client !== watchedClient) return;
     watchedClient = null;
     scheduleWatch(RECONNECT_DELAYS_MS[0]);
@@ -338,9 +347,11 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     g: Gateway,
     delivered: Map<string, Pointer>,
   ): Effect.fn.Return<Record<string, unknown>[], Error> {
+    const listing = background.begin();
     const { sessions } = yield* g.client
       .request("sessions.list", { limit: 200 })
       .pipe(readSessions);
+    background.sync(g, sessions, listing);
     const listed = new Set(sessions.map((row) => String(row.key)));
     const unlisted = [...delivered.keys()].filter((key) => !listed.has(key));
     return [...sessions, ...unlisted.map((key) => ({ key }))];
@@ -460,7 +471,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     return { kind: "automation", ...(typeof jobId === "string" ? { jobId } : {}), ...job };
   });
   const methods: Methods<"watch" | "delivered"> = {
-    watch(settings, sessions, started, read) {
+    watch(settings, sessions, started, read, tellBackground) {
       const next = new Map(sessions.map((s) => [s.id, s.since]));
       const cursors = new Map(
         sessions.flatMap((s) => (s.cursor ? [[s.id, s.cursor] as const] : [])),
@@ -472,7 +483,8 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
         if (before && (was === undefined || (was === Number.MAX_SAFE_INTEGER && since !== was)))
           fresh.add(id);
       }
-      watching = { settings, sessions: next, cursors, started, read };
+      watching = { settings, sessions: next, cursors, started, read, background: tellBackground };
+      background.tell();
       if (fresh.size > 0 && watchedClient) catchUpNow();
       else if (!watchedClient) scheduleWatch(0);
     },
@@ -498,6 +510,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   }
   function close() {
     watching = null;
+    background.close();
     fresh.clear();
     pointed.clear();
     readAt.clear();

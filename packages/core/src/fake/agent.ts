@@ -1,3 +1,4 @@
+import { agentActivity } from "@otter/extension-agents/core/activity";
 import { evaluate } from "@otter/runtime/effects";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -6,6 +7,8 @@ import * as Deferred from "effect/Deferred";
  * and face, but answers from a script with the steps, approvals and questions a real one has, so
  * every part of a chat can be tried without an agent. "ask" or "plan" asks questions first; "send",
  * "run" or "approve" asks before a step; "delegate" waits on a subagent (on two with "both");
+ * "background" ends its reply with a command still running (two with "both", untitled with
+ * "untitled", awaited with "wait");
  * "fail" fails; "take your time" takes its time. A steer is read after the step running when it's
  * sent; one still unread when the run ends comes back. An OpenClaw gateway's sessions are on its
  * agents, Molty (`main`) and Scout (`research`), and Studio has the session of one chat whose
@@ -16,6 +19,7 @@ import type { CoreExtension } from "@otter/runtime/extensions";
 import type {
   AgentSettings,
   ApprovalDecision,
+  BackgroundWork,
   ChatProvider,
   Emit,
   SendTurnInput,
@@ -146,6 +150,16 @@ export function scriptedAgent(id: string, kind: string): ChatProvider<AgentSetti
   const runs = new Map<string, Deferred.Deferred<void>>();
   const steers = new Map<string, string[]>();
   const waiting = new Map<string, Deferred.Deferred<string>>();
+  const activity = agentActivity();
+  let background: BackgroundWork[] = [];
+  let tellBackground: ((work: BackgroundWork[]) => void) | undefined;
+  const leave = (work: BackgroundWork) => {
+    background = background.filter(({ sessionId }) => sessionId !== work.sessionId);
+    if (work.commands.length > 0) background.push(work);
+    tellBackground?.([...background]);
+    if (work.commands.length > 0)
+      activity.after(45_000, () => leave({ ...work, commands: work.commands.slice(1) }));
+  };
   const asked = (key: string) =>
     Effect.gen(function* () {
       const answer = yield* Deferred.make<string>();
@@ -197,14 +211,12 @@ export function scriptedAgent(id: string, kind: string): ChatProvider<AgentSetti
       }
     });
 
-    if (!input.sessionId) {
+    let { sessionId } = input;
+    if (!sessionId) {
       const session = `demo-${requestId.slice(0, 8)}`;
-      emit({
-        requestId,
-        type: "session",
-        sessionId:
-          kind === "openclaw" ? gatewaySession(startingAgent(id, settings), session) : session,
-      });
+      sessionId =
+        kind === "openclaw" ? gatewaySession(startingAgent(id, settings), session) : session;
+      emit({ requestId, type: "session", sessionId });
     }
     const text = input.input.toLowerCase();
     yield* Effect.sleep(500);
@@ -215,6 +227,22 @@ export function scriptedAgent(id: string, kind: string): ChatProvider<AgentSetti
         message: "The agent stopped answering: the request timed out.",
       });
       return false;
+    }
+    if (text.includes("background")) {
+      const titles = text.includes("both")
+        ? ["Watch release publication", "Build the docs"]
+        : ["Watch release publication"];
+      const startedAt = Date.now();
+      leave({
+        sessionId,
+        waiting: text.includes("wait"),
+        commands: titles.map((title, i) => ({
+          id: `${requestId}-${i}`,
+          ...(!text.includes("untitled") && { title }),
+          startedAt,
+        })),
+      });
+      return yield* say("All three PRs are merged. I'll confirm once the release is published.");
     }
     if (text.includes("delegate")) {
       const subagents = text.includes("both")
@@ -419,6 +447,10 @@ export function scriptedAgent(id: string, kind: string): ChatProvider<AgentSetti
           );
         waiting.delete(questionId);
       }),
+    watch: (_settings, _sessions, _started, _read, tell) => {
+      tellBackground = tell;
+      tell?.([...background]);
+    },
     listSkills: () => evaluate(() => SKILLS),
     listSessions: (_settings, limit, everywhere) =>
       evaluate(() => fakeSessions(id, everywhere).slice(0, limit)),
@@ -434,6 +466,7 @@ export function scriptedAgent(id: string, kind: string): ChatProvider<AgentSetti
     deleteSession: () => evaluate(() => {}),
     schedules: scriptedSchedules(id),
     shutdown: () => {
+      activity.close();
       for (const stop of runs.values()) Deferred.doneUnsafe(stop, Effect.void);
     },
   };

@@ -28,13 +28,18 @@ export function ChatSwitcherItems({
 }) {
   const conversations = useChats((s) => s.conversations);
   const runs = useChats((s) => s.runs);
+  const background = useChats((s) => s.background);
   const approvals = useChats((s) => s.approvals);
   const questions = useChats((s) => s.questions);
   const activeId = useChats((s) => s.activeId);
   const active = conversations.find((c) => c.id === activeId);
   const now = useNow(30_000);
   const autoSettleDays = useAutoSettleDays();
-  const open = openChats({ conversations, runs, approvals, questions }, now, autoSettleDays);
+  const open = openChats(
+    { conversations, runs, background, approvals, questions },
+    now,
+    autoSettleDays,
+  );
   return (
     <>
       {active && !isBlank(active) ? (

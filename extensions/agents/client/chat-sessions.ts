@@ -62,7 +62,13 @@ export function resumeRuns(providers: ProviderSnapshot[]): void {
 /** This device's chats with a session, so the provider can show runs the agent starts itself. */
 export function watchSessions(providers: ProviderSnapshot[]): void {
   const current = captureChatOwner();
-  const { conversations, device } = get();
+  const { conversations, device, background } = get();
+  const usable = new Set(providers.filter(isProviderUsable).map((host) => host.id));
+  // One turned off or removed stopped saying what it runs.
+  if (Object.keys(background).some((id) => !usable.has(id)))
+    set({
+      background: Object.fromEntries(Object.entries(background).filter(([id]) => usable.has(id))),
+    });
   for (const host of providers) {
     if (!isProviderUsable(host)) {
       // Turned off, it stopped watching: watched again once it's back.
