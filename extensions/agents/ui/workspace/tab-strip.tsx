@@ -67,7 +67,7 @@ export function TabStrip({
               key={tab.id}
               id={tab.id}
               title={title}
-              tooltip={tab.ref.kind === "page" ? `${title}\n${tab.ref.url}` : title}
+              tooltip={tab.ref.kind === "page" ? `${title}\n${page?.url || tab.ref.url}` : title}
               selected={tab.id === shownId}
               dragging={draggingId === tab.id}
               onSelect={() => showChatTab(chatId, tab.id)}

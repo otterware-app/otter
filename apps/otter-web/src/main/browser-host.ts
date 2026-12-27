@@ -20,10 +20,10 @@ export function startBrowserUI(): void {
     subscribeChats: useChats.subscribe,
     getChats: () => useChats.getState().conversations,
     closeChatPage: closeChatTab,
-    addChatPage(chatId, { url, title }) {
+    addChatPage(chatId, { url, title, background }) {
       if (!useChats.getState().conversations.some((c) => c.id === chatId)) return "";
       const id = `page:agent:${crypto.randomUUID()}`;
-      openChatTab(chatId, { kind: "page", url }, title, { id });
+      openChatTab(chatId, { kind: "page", url }, title, { id, show: !background });
       return id;
     },
   });

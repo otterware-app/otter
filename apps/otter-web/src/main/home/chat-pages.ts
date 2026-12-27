@@ -1,15 +1,16 @@
 import { useEffect } from "react";
 import { useAutoSettleDays } from "@otter/extension-agents/client/auto-settle";
 import { chatShelf, useNow } from "@otter/extension-agents/client/chat-shelves";
+import { fileChatPage, showChatTab } from "@otter/extension-agents/client/chat-store";
 import { useChats, type ChatsState } from "@otter/extension-agents/client/chat-state";
 import { isPageVisible, onPageHidden } from "@otter/extension-browser/ui/page-host";
-import { closeChatPages, useBrowser } from "@otter/extension-browser/ui/store";
+import { closeChatPage, closeChatPages, useBrowser } from "@otter/extension-browser/ui/store";
 
-type ChatPages = Pick<ChatsState, "owner" | "ready" | "conversations" | "runs" | "watched">;
+type ChatLife = Pick<ChatsState, "owner" | "ready" | "conversations" | "runs" | "watched">;
 
 export function cleanChatPages(
-  state: ChatPages,
-  previous: ChatPages,
+  state: ChatLife,
+  previous: ChatLife,
   now: number,
   autoSettleDays: number | null,
   visible = isPageVisible,
@@ -30,7 +31,29 @@ export function cleanChatPages(
   });
 }
 
-export function ChatPageCleanup() {
+/**
+ * A chat's tabs are what the Browser has open for it. Its record alone can miss a page (one opened
+ * before the chat was loaded, or since another device's copy) or have closed it elsewhere.
+ */
+export function fileChatPages() {
+  for (const { chatId, chatTabId, url, title } of useBrowser.getState().tabs) {
+    if (!chatId || !chatTabId) continue;
+    const { ready, conversations } = useChats.getState();
+    const chat = ready && conversations.find((c) => c.id === chatId);
+    if (!chat) continue;
+    const tab = chat.tabs.find((t) => t.id === chatTabId);
+    if (!tab) fileChatPage(chatId, chatTabId, url, title);
+    else if (tab.closedAt) closeChatPage(chatId, chatTabId);
+  }
+}
+
+/** The page last picked in Browser is the one its chat shows. */
+function showPicked(id: string | null) {
+  const page = useBrowser.getState().tabs.find((tab) => tab.id === id);
+  if (page?.chatId && page.chatTabId) showChatTab(page.chatId, page.chatTabId);
+}
+
+export function ChatPages() {
   const days = useAutoSettleDays();
   const now = useNow(30_000);
   useEffect(() => {
@@ -55,5 +78,20 @@ export function ChatPageCleanup() {
       stopHidden();
     };
   }, [days, now]);
+  useEffect(() => {
+    fileChatPages();
+    const stopChats = useChats.subscribe((state, previous) => {
+      if (state.conversations !== previous.conversations || state.ready !== previous.ready)
+        fileChatPages();
+    });
+    const stopPages = useBrowser.subscribe((state, previous) => {
+      if (state.tabs !== previous.tabs) fileChatPages();
+      if (state.activeId !== previous.activeId) showPicked(state.activeId);
+    });
+    return () => {
+      stopChats();
+      stopPages();
+    };
+  }, []);
   return null;
 }
