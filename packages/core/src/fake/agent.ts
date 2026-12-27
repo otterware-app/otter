@@ -158,7 +158,9 @@ export function scriptedAgent(id: string, kind: string): ChatProvider<AgentSetti
     if (work.commands.length > 0) background.push(work);
     tellBackground?.([...background]);
     if (work.commands.length > 0)
-      activity.after(45_000, () => leave({ ...work, commands: work.commands.slice(1) }));
+      activity.after(45_000, () => {
+        if (background.includes(work)) leave({ ...work, commands: work.commands.slice(1) });
+      });
   };
   const asked = (key: string) =>
     Effect.gen(function* () {

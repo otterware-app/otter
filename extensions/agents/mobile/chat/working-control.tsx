@@ -46,9 +46,13 @@ export const WorkingControl = memo(function WorkingControl({ chatId }: { chatId:
       entering={SlideInDown.duration(200)}
       exiting={SlideOutDown.duration(180)}
       layout={LinearTransition.duration(200)}
-      style={{ alignSelf: "center", marginBottom: 4, marginHorizontal: 16 }}
+      pointerEvents="box-none"
+      style={{ alignItems: "center", marginBottom: 4, marginHorizontal: 16 }}
     >
-      <Glass interactive style={{ height: 38, flexDirection: "row", alignItems: "center" }}>
+      <Glass
+        interactive
+        style={{ height: 38, maxWidth: "100%", flexDirection: "row", alignItems: "center" }}
+      >
         {clock ? (
           <Text size="body" weight="medium" tabular style={{ paddingHorizontal: 14 }}>
             {clock}
