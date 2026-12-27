@@ -36,6 +36,8 @@ export const rowList = readableItems(gatewayRow);
 export const historySchema = S.Struct({
   sessionId: optionalString,
   messages: S.optional(S.NullOr(rowList)),
+  olderCursor: optionalString,
+  windowReset: optionalBoolean,
   sessionInfo: S.optional(
     S.StructWithRest(
       S.Struct({

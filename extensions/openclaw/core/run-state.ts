@@ -5,6 +5,7 @@ import * as Deferred from "effect/Deferred";
 import { read, readChatHistory, type GatewayFailure, type Gateway } from "./gateway.ts";
 
 import * as Effect from "effect/Effect";
+import { OperationFailed } from "@otter/contracts/failures";
 import {
   type ApprovalDecision,
   type ChatEvent,
@@ -184,15 +185,42 @@ export function turnRows(
   return runChains(rows.slice(start))[0] ?? [];
 }
 
+const OLDER_PAGE = { limit: 1000, maxBytes: 3 * 1024 * 1024 };
+const MAX_OLDER_PAGES = 4;
+
+/**
+ * The session's latest rows, back to the turn's start. The gateway's page is cut at 512 KB, which
+ * some 25 tool calls fill: the message that started them is then on an older one.
+ */
+const readTurnHistory = Effect.fnUntraced(function* ({
+  gateway,
+  sessionKey,
+  requestId,
+  runId,
+}: Turn) {
+  const page = (params: object) =>
+    gateway.client.request("chat.history", { sessionKey, ...params }).pipe(readChatHistory);
+  const { messages, sessionInfo, olderCursor } = yield* page({ limit: 200 });
+  const all = [...(messages ?? [])];
+  let cursor = olderCursor;
+  for (let read = 0; cursor && read < MAX_OLDER_PAGES; read++) {
+    if (turnRows(all, requestId, runId)) break;
+    const older = yield* page({ ...OLDER_PAGE, cursor });
+    if (older.windowReset)
+      return yield* Effect.fail(
+        new OperationFailed({ message: "The session changed while it was read." }),
+      );
+    all.unshift(...(older.messages ?? []));
+    cursor = older.olderCursor;
+  }
+  return { all, info: sessionInfo ?? {} };
+});
+
 export const runState = Effect.fnUntraced(function* (
   turn: Turn,
 ): Effect.fn.Return<RunState, GatewayFailure> {
-  const result = yield* turn.gateway.client
-    .request("chat.history", { sessionKey: turn.sessionKey, limit: 200 })
-    .pipe(readChatHistory);
-  const all = result.messages ?? [];
+  const { all, info } = yield* readTurnHistory(turn);
   const rows = turnRows(all, turn.requestId, turn.runId);
-  const info = result.sessionInfo ?? {};
   // A continuation joins the chain: anything after it (a message sent since) ends the wait.
   const last = rows?.at(-1);
   const waiting =

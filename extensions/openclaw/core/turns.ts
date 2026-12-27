@@ -43,10 +43,14 @@ const MAX_MESSAGE_BYTES = 24 * 1024 * 1024;
 const QUIET_MS = 60_000;
 const MAX_ABORT_ATTEMPTS = 120;
 
-const unknownRun = (requestId: string): ChatEvent =>
+const REPLY_NOT_FOUND =
+  "agent_error: The run ended, but its reply isn't in OpenClaw's history any more.";
+
+/** A run of the agent's own that isn't in the history had nothing to say. */
+const missingRun = (requestId: string, message: string): ChatEvent =>
   requestId.startsWith(AGENT_RUN)
     ? { requestId, type: "done", responseId: null }
-    : { requestId, type: "error", message: "not_received" };
+    : { requestId, type: "error", message };
 
 export function turnMethods(
   { connection, activity, turns, listeners, closeListeners }: Session,
@@ -90,6 +94,8 @@ export function turnMethods(
 
     const settle = Effect.fnUntraced(function* (state?: RunState): Effect.fn.Return<void> {
       turn.ending = true;
+      if (state && !state.found && turn.finals.size === 0)
+        return turn.finish(missingRun(requestId, REPLY_NOT_FOUND));
       if (turn.resynced || steps.needTranscript()) yield* emitTranscript(state);
       turn.finish({ requestId, type: "done", responseId: null });
     });
@@ -378,7 +384,8 @@ export function turnMethods(
           !state.active.includes(turn.runId)
         )
           state.active.push(turn.runId);
-        if (!state.found && !state.active.includes(turn.runId)) return emit(unknownRun(requestId));
+        if (!state.found && !state.active.includes(turn.runId))
+          return emit(missingRun(requestId, "not_received"));
         takeOver(turn, state);
         if (state.active.length === 0 && !state.waiting)
           return emit({ requestId, type: "done", responseId: null });
