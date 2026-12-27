@@ -32,6 +32,7 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void, pan
     mailLoc,
     go,
     settings: { settingsRoute, dismissSettings },
+    compose: { composeOpen },
   } = routes;
   const isChats = space?.kind === "chats";
   const selectedLabelId = mailLoc?.label ?? null;
@@ -95,6 +96,20 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void, pan
     if (chatsLabel === NEW_CHAT) showNewChat.current();
     else if (chatsLabel && chatsLabel !== SCHEDULED_TASKS) showChat(chatsLabel);
   }, [chatsLabel, showNewChat]);
+  const chatToFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (composeOpen) return;
+    if (chatsLabel && chatsLabel === chatToFocus.current) chatInputRef.current?.focus();
+    chatToFocus.current = null;
+  }, [chatsLabel, composeOpen]);
+  const goToNewChat = () => {
+    const id = newChat(selectedKind);
+    if (id === chatsLabel && !composeOpen) chatInputRef.current?.focus();
+    else {
+      chatToFocus.current = id;
+      go({ label: id });
+    }
+  };
   const focusFrame = useRef<number | null>(null);
   const showing = useLatest(agentPanelShown);
   useLayoutEffect(
@@ -105,7 +120,7 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void, pan
   );
   const startNewChat = () => {
     if (isChats && !settingsRoute) {
-      go({ label: newChat(selectedKind) });
+      goToNewChat();
       return;
     }
     const owner = useChats.getState().owner;
@@ -134,7 +149,7 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void, pan
       const chat = useChats.getState().conversations.find((c) => c.id === activeChatId);
       if (!chat || isBlank(chat)) return false;
       void settleChat(chat.id);
-      if (isChats) go({ label: newChat(selectedKind) });
+      if (isChats) goToNewChat();
       else closeChat();
     },
   });
