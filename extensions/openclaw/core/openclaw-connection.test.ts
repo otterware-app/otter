@@ -652,6 +652,77 @@ describe("an OpenClaw turn whose connection drops", () => {
   });
 });
 
+describe("an OpenClaw turn that ends while the connection is down", () => {
+  const link = "Done, see [the report](https://example.com/report).";
+  const answered = (text?: string) => [
+    sent,
+    ...(text === undefined
+      ? []
+      : [{ role: "assistant", content: text, __openclaw: { runId: "req-1" } }]),
+  ];
+
+  async function endWhileAway(back: (cursor?: string) => object) {
+    history = () => running;
+    let away = false;
+    gateway((method, params) =>
+      away && method === "chat.history"
+        ? { sessionInfo: { activeRunIds: [] }, ...back((params as { cursor?: string }).cursor) }
+        : undefined,
+    );
+    const { events, ended } = send();
+    await flush();
+    away = true;
+    fixture.clients[0].connected = false;
+    fixture.clients[0].options.onClose();
+    await flush(2_000);
+    await ended;
+    return events;
+  }
+
+  it("shows the reply once, though the run's tools pushed its message off the first page", async () => {
+    const events = await endWhileAway((cursor) =>
+      cursor ? { messages: [sent] } : { messages: answered(link).slice(1), olderCursor: "older-1" },
+    );
+    expect(events).toEqual([
+      { requestId: "req-1", type: "transcript", messages: [{ role: "assistant", text: link }] },
+      { requestId: "req-1", type: "done", responseId: null },
+    ]);
+  });
+
+  it("says so when the history no longer has the turn", async () => {
+    const events = await endWhileAway(() => ({ messages: [] }));
+    expect(events).toEqual([
+      { requestId: "req-1", type: "error", message: expect.stringMatching(/^agent_error: /) },
+    ]);
+  });
+
+  it("ends without a word when a run of the agent's own left nothing in the history", async () => {
+    history = () => ({ messages: [], sessionInfo: { activeRunIds: ["wake-1"] } });
+    gateway();
+    const events: ChatEvent[] = [];
+    const ended = time.run(
+      openclaw.resume!({ requestId: "run:wake-1", sessionId: "s" }, settings, (e) =>
+        events.push(e),
+      ),
+    );
+    await flush();
+    history = () => missing;
+    fixture.clients[0].connected = false;
+    fixture.clients[0].options.onClose();
+    await flush(2_000);
+    await ended;
+    expect(events).toEqual([{ requestId: "run:wake-1", type: "done", responseId: null }]);
+  });
+
+  it("ends without a word when the agent chose to say nothing", async () => {
+    const events = await endWhileAway(() => ({ messages: answered() }));
+    expect(events).toEqual([
+      { requestId: "req-1", type: "transcript", messages: [] },
+      { requestId: "req-1", type: "done", responseId: null },
+    ]);
+  });
+});
+
 describe("an OpenClaw turn whose message isn't in the history read", () => {
   it("keeps what streamed when it ends", async () => {
     history = () => missing;

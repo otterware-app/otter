@@ -1159,6 +1159,25 @@ describe("the chat store", () => {
     ]);
   });
 
+  it("shows a message's reply once, though its run is announced as the agent's own too", async () => {
+    const { id, request } = await running();
+    event({ requestId: request, type: "session", sessionId: "s1" });
+    const again = { provider: agent.id, sessionId: "s1", requestId: `run:${request}` };
+    core.emit("agent:runStarted", again);
+    const reply = "Done, see [the report](https://example.com/report).";
+    event({ requestId: request, type: "delta", text: "Done, see" });
+    const messages = [{ role: "assistant" as const, text: reply }];
+    event({ requestId: request, type: "transcript", messages });
+    event({ requestId: request, type: "transcript", messages });
+    event({ requestId: request, type: "done", responseId: null });
+    await settle();
+    core.emit("agent:runStarted", again);
+    await settle();
+    expect(chat(id).turns.map((t) => t.id)).toEqual([`u-${request}`, `a-${request}`]);
+    expect(turn(id, `a-${request}`).items).toEqual([{ kind: "text", text: reply }]);
+    expect(core.calls("agent:resume")).toEqual([]);
+  });
+
   it("drops a run of the agent's own that said nothing", async () => {
     core.emit("agent:runStarted", {
       provider: agent.id,

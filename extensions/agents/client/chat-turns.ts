@@ -480,8 +480,10 @@ export async function followAgentRun(run: AgentRun): Promise<void> {
   if (!convo.loaded) await loadChat(convo.id);
   if (!signedIn()) return;
   const turnId = `a-${run.requestId}`;
+  // Read back past its message, a reply to one sent here looks like a run of the agent's own.
+  const answers = `u-${run.requestId.replace(/^run:/, "")}`;
   const current = get().conversations.find((c) => c.id === convo.id);
-  if (!current || current.turns.some((t) => t.id === turnId)) return;
+  if (!current || current.turns.some((t) => t.id === turnId || t.id === answers)) return;
   if (get().runs[convo.id]) return wait();
   // A turn about to be picked up again follows what it led to itself.
   if (current.openRequest) return;

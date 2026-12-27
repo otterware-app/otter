@@ -441,6 +441,46 @@ describe("OpenClaw runs picked up again", () => {
     expect(events.at(-1)).toEqual({ requestId: "req-1", type: "done", responseId: null });
   });
 
+  it("reads back to a message that a tool-heavy run pushed off the gateway's page", async () => {
+    const pages: unknown[] = [];
+    fixture.request.mockImplementation(async (method: string, params: { cursor?: string }) => {
+      if (method !== "chat.history") throw new Error(`unexpected ${method}`);
+      pages.push(params);
+      const sessionInfo = { hasActiveRun: false, activeRunIds: [] };
+      if (params.cursor === "older-1")
+        return { messages: [toolCall], olderCursor: "older-2", sessionInfo };
+      if (params.cursor === "older-2")
+        return { messages: [...earlier, sent], olderCursor: "older-3", sessionInfo };
+      return { messages: [toolResult, reply], olderCursor: "older-1", sessionInfo };
+    });
+    const { events, ended } = await resume("req-1");
+    await ended;
+    expect(events).toEqual([
+      {
+        requestId: "req-1",
+        type: "transcript",
+        messages: [
+          expect.objectContaining({ role: "assistant", text: "" }),
+          { role: "tool", text: "ok", toolName: "exec" },
+          { role: "assistant", text: "The build passes." },
+        ],
+      },
+      { requestId: "req-1", type: "done", responseId: null },
+    ]);
+    expect(pages).toHaveLength(3);
+  });
+
+  it("is left to pick up again when the session changes while its pages are read", async () => {
+    fixture.request.mockImplementation(async (_method: string, params: { cursor?: string }) =>
+      params.cursor
+        ? { messages: [], windowReset: true }
+        : { messages: [toolResult, reply], olderCursor: "older-1" },
+    );
+    const { events, ended } = await resume("req-1");
+    await ended;
+    expect(events).toEqual([{ requestId: "req-1", type: "error", message: "detached" }]);
+  });
+
   it("says so when the message never reached the gateway", async () => {
     gateway(() => ({ messages: earlier, sessionInfo: { hasActiveRun: false } }));
     const { events, ended } = await resume("req-1");
