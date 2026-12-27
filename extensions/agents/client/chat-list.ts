@@ -4,6 +4,12 @@ import { messageTokens, rankChatTitles, type SearchRange } from "@otter/shared/c
 import { host } from "@otter/client/host";
 import { openClawAgentId } from "./agent-providers.ts";
 import type { ProvidersState } from "./api.ts";
+import {
+  chatBackground,
+  chatsInBackground,
+  presentBackgroundWork,
+  sessionWork,
+} from "./background-work.ts";
 import { formatDuration, splitAnswer } from "./chat-runs.ts";
 import { shelveChats, tabsSummary } from "./chat-shelves.ts";
 import {
@@ -17,29 +23,31 @@ import {
   type Conversation,
 } from "./chat-store.ts";
 
-export type ChatStatus = "approval" | "input" | "working" | "failed" | "done";
+export type ChatStatus = "approval" | "input" | "working" | "failed" | "background" | "done";
 
 type StatusState = Pick<
   ChatsState,
-  "runs" | "approvals" | "questions" | "conversations" | "unseen"
+  "runs" | "background" | "approvals" | "questions" | "conversations" | "unseen"
 >;
 
 /**
  * What a chat is doing, the most pressing first: it waits on your approval or your answer, it
- * works, its last reply failed (stopping isn't failing), or it finished something you haven't seen.
+ * works, its last reply failed (stopping isn't failing), a command it started still runs, or it
+ * finished something you haven't seen.
  */
 export function chatStatus(
   s: StatusState,
   id: string,
   chat = s.conversations.find((c) => c.id === id),
 ): ChatStatus | null {
-  const activity = chatActivity(s, chat ?? { id, turns: [] });
-  if (activity)
+  const activity = chatActivity(s, chat ?? { id, provider: "", sessionId: null, turns: [] });
+  if (activity && activity.kind !== "background")
     return activity.kind === "compacting" || activity.kind === "waiting"
       ? "working"
       : activity.kind;
   const last = chat?.turns.at(-1);
   if (last?.error && last.error !== STOPPED) return "failed";
+  if (activity) return "background";
   return s.unseen.has(id) ? "done" : null;
 }
 
@@ -93,6 +101,10 @@ export function chatRowStatus(
     }
     case "failed":
       return { kind, label: "Failed", title: "Failed" };
+    case "background":
+      return activity?.kind === "background"
+        ? { kind, label: activity.waiting ? "Waiting" : "Running", title: activity.label }
+        : null;
     case "done":
       return selected ? null : { kind, label: "Done", title: "Done" };
     case null:
@@ -103,7 +115,8 @@ export function chatRowStatus(
 /** T3 Code's rows recede once there's nothing new in them, or while the agent is on it. */
 export const rowRecedes = (status: RowStatus | null, unread: boolean, selected: boolean) =>
   !selected &&
-  (status?.kind === "working" || ((status === null || status.kind === "approval") && !unread));
+  (status?.kind === "working" ||
+    ((status === null || status.kind === "approval" || status.kind === "background") && !unread));
 
 /** Who a chat is with: the agent, and the gateway's agent it talks to (OpenClaw), as one key. */
 export function chatAgentOf(c: Conversation): { key: string; id: string; agent: string | null } {
@@ -256,16 +269,20 @@ export function chatSearchResults(
   return [...titled, ...messages];
 }
 
+/** The chats that aren't idle: a run goes in them, or something their agent left running. */
+export const workingChats = (s: Pick<ChatsState, "runs" | "background" | "conversations">) =>
+  new Set([...Object.keys(s.runs), ...chatsInBackground(s)]);
+
 /** The chats to switch to: the pinned, then the active. */
 export function openChats(
-  s: Pick<ChatsState, "conversations" | "runs" | "approvals" | "questions">,
+  s: Pick<ChatsState, "conversations" | "runs" | "background" | "approvals" | "questions">,
   now: number,
   autoSettleDays: number | null,
 ): Conversation[] {
   const shelves = shelveChats(
     s.conversations.filter((c) => !isBlank(c)),
     {
-      working: new Set(Object.keys(s.runs)),
+      working: workingChats(s),
       needsYou: chatsWaitingOnYou(s),
       now,
       autoSettleDays,
@@ -284,7 +301,9 @@ export type ChatActivity =
   | { kind: "input"; question: string }
   | { kind: "compacting" | "working"; since?: number }
   /** Handed off to subagents: "Waiting · Research pricing". */
-  | { kind: "waiting"; label: string };
+  | { kind: "waiting"; label: string }
+  /** Its reply ended with a command still running: "Running · Watch the release". */
+  | { kind: "background"; label: string; waiting: boolean };
 
 /** What a run handed off to subagents says it waits on, as T3 Code's phone app words it. */
 export function waitingLabel(subagents: (string | null)[]): string {
@@ -293,18 +312,35 @@ export function waitingLabel(subagents: (string | null)[]): string {
   return subagents[0] ? `Waiting · ${subagents[0]}` : "Waiting on a subagent";
 }
 
+/** What a chat's run waits on once handed off: its subagents, else the commands holding it open. */
+export function runWaitsOn(
+  s: Pick<ChatsState, "runs" | "background">,
+  chat: Pick<Conversation, "id" | "provider" | "sessionId">,
+): string | undefined {
+  const subagents = s.runs[chat.id]?.waiting;
+  if (!subagents) return undefined;
+  const work = subagents.length === 0 ? sessionWork(s, chat) : null;
+  return work?.waiting ? presentBackgroundWork(work).title : waitingLabel(subagents);
+}
+
 export function chatActivity(
-  s: Pick<ChatsState, "runs" | "approvals" | "questions">,
-  chat: Pick<Conversation, "id" | "turns">,
+  s: Pick<ChatsState, "runs" | "background" | "approvals" | "questions">,
+  chat: Pick<Conversation, "id" | "provider" | "sessionId" | "turns">,
 ): ChatActivity | null {
   const run = s.runs[chat.id];
-  if (!run) return null;
+  if (!run) {
+    const work = chatBackground(s, chat);
+    if (!work) return null;
+    const { title, waiting } = presentBackgroundWork(work);
+    return { kind: "background", label: title, waiting };
+  }
   const approval = s.approvals.find((a) => a.requestId === run.requestId);
   if (approval) return { kind: "approval", title: approval.approval.title };
   const question = s.questions.find((q) => q.requestId === run.requestId);
   if (question) return { kind: "input", question: question.question.questions[0]?.question ?? "" };
   if (isCompacting(chat.turns)) return { kind: "compacting" };
-  if (run.waiting) return { kind: "waiting", label: waitingLabel(run.waiting) };
+  const waitsOn = runWaitsOn(s, chat);
+  if (waitsOn) return { kind: "waiting", label: waitsOn };
   const since = chat.turns.find((t) => t.id === `a-${run.requestId}`)?.startedAt;
   return { kind: "working", ...(since !== undefined && { since }) };
 }
@@ -314,14 +350,15 @@ export function chatActivity(
  * answer (else your last message) started, "Compacting…", or what it waits on; null when nothing runs.
  */
 export function runClock(
-  s: Pick<ChatsState, "runs">,
-  chat: Pick<Conversation, "id" | "turns">,
+  s: Pick<ChatsState, "runs" | "background">,
+  chat: Pick<Conversation, "id" | "provider" | "sessionId" | "turns">,
   now: number,
 ): string | null {
   const run = s.runs[chat.id];
   if (!run) return null;
   if (isCompacting(chat.turns)) return "Compacting…";
-  if (run.waiting) return waitingLabel(run.waiting);
+  const waitsOn = runWaitsOn(s, chat);
+  if (waitsOn) return waitsOn;
   const since =
     chat.turns.find((t) => t.id === `a-${run.requestId}`)?.startedAt ??
     chat.turns.findLast((t) => t.role === "user")?.startedAt;
@@ -340,6 +377,7 @@ export function activityStatus(activity: ChatActivity): string {
     case "working":
       return "working…";
     case "waiting":
+    case "background":
       return activity.label[0].toLowerCase() + activity.label.slice(1);
   }
 }

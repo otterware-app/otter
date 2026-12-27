@@ -20,6 +20,7 @@ export default function ChatsStack() {
         "agents/[id]/details": sheet([0.5, 1]),
         "agents/[id]/model": sheet(),
         "agents/[id]/queue": sheet([0.65, 1]),
+        "agents/[id]/background": sheet([0.5, 1]),
         "agents/[id]/browser": cover,
       }}
     >

@@ -32,6 +32,17 @@ const startedRun = S.Struct({
   owner: S.optional(S.String),
   provider: S.String,
 });
+const backgroundWork = S.Struct({
+  sessionId: S.String,
+  waiting: S.Boolean,
+  commands: array(
+    S.Struct({
+      id: S.String,
+      title: S.optional(S.String),
+      startedAt: S.optional(S.Finite),
+    }),
+  ),
+});
 const approvalRequest = S.Struct({
   id: S.String,
   kind: S.Literals(["tool", "command", "fileChange", "permission"]),
@@ -94,6 +105,11 @@ export const events = {
     provider: S.String,
     sessionId: S.String,
     cursor: S.String,
+  }),
+  "agent:backgroundWork": S.Struct({
+    owner: S.optional(S.String),
+    provider: S.String,
+    work: array(backgroundWork),
   }),
   "agent:chatEvent": S.Union([
     S.Struct({

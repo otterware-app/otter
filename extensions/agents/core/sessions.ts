@@ -30,6 +30,9 @@ export const watchSessions = Effect.fnUntraced(function* (
       (sessionId, cursor) => {
         if (current()) broadcast("agent:sessionRead", { provider: id, sessionId, cursor });
       },
+      (work) => {
+        if (current()) broadcast("agent:backgroundWork", { provider: id, work });
+      },
     ),
   );
 });

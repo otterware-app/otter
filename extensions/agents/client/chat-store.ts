@@ -122,6 +122,10 @@ export function followChats(): () => void {
       if (run?.provider && run.sessionId && run.requestId && ownsEvent(run))
         void followAgentRun(run);
     }),
+    listen("agent:backgroundWork", (said) => {
+      if (said && ownsEvent(said))
+        useChats.setState((s) => ({ background: { ...s.background, [said.provider]: said.work } }));
+    }),
     listen("agent:sessionRead", (read) => {
       if (!read || !ownsEvent(read)) return;
       const current = captureChatOwner();

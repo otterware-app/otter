@@ -12,6 +12,7 @@ const STATUS_DOT: Record<ChatStatus, string> = {
   input: "bg-question-foreground",
   working: "animate-pulse bg-info-foreground",
   failed: "bg-destructive-foreground",
+  background: "bg-info-foreground",
   done: "bg-success-foreground",
 };
 

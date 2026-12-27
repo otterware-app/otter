@@ -33,23 +33,25 @@ import { AgentAvatar } from "@otter/otter-agents-mobile/extension-kit/agents/age
 
 /**
  * What a chat is doing, the most pressing first: what blocks the agent on you, then what went
- * wrong, then what runs, then what's new, then what's left (ChatRow.swift's `RowState`).
+ * wrong, then what runs (a command left running after a reply too), then what's new, then what's left (ChatRow.swift's `RowState`).
  */
 type RowState =
   | { kind: "activity"; activity: ChatActivity; queued: number }
   | { kind: "failed"; error: string }
   | { kind: "lost" }
+  | { kind: "background"; activity: ChatActivity }
   | { kind: "draft"; draft: string }
   | { kind: "idle" };
 
 function useRowState(chat: Conversation): RowState {
   const runs = useChats((s) => s.runs);
+  const background = useChats((s) => s.background);
   const approvals = useChats((s) => s.approvals);
   const questions = useChats((s) => s.questions);
   const queue = useChats((s) => s.queue);
   const draft = useChats((s) => s.drafts[chat.id]);
-  const activity = chatActivity({ runs, approvals, questions }, chat);
-  if (activity)
+  const activity = chatActivity({ runs, background, approvals, questions }, chat);
+  if (activity && activity.kind !== "background")
     return {
       kind: "activity",
       activity,
@@ -58,6 +60,7 @@ function useRowState(chat: Conversation): RowState {
   const error = chat.loaded ? chat.turns.at(-1)?.error : undefined;
   if (error && error !== STOPPED) return { kind: "failed", error };
   if (isDetached({ runs }, chat)) return { kind: "lost" };
+  if (activity) return { kind: "background", activity };
   if (draft && hasDraft({ [chat.id]: draft }, chat.id)) return { kind: "draft", draft };
   return { kind: "idle" };
 }
@@ -302,6 +305,12 @@ function Preview({
       return (
         <Line icon="bolt.horizontal" color="mutedForeground">
           Lost {agentNameOf(agents, chat.provider, null)} mid-reply
+        </Line>
+      );
+    case "background":
+      return (
+        <Line icon="terminal" color="mutedForeground">
+          {activityPreview(state.activity)}
         </Line>
       );
     case "draft":

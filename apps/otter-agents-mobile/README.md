@@ -94,7 +94,7 @@ builds a binary file from a byte range and verifies its SHA-256 digest. Otter Ag
 Over the fake (`packages/core/src/fake`): an Otter account, four agents (brokk and rata on Hermes,
 Studio on OpenClaw, varys), chats on every shelf, scheduled tasks with runs, and a scripted agent:
 a message with "ask" or "plan" gets a question, "send", "run" or "approve" an approval, "fail" a
-failure, "delegate" a wait on a subagent, "take your time" a slow reply (to try steering, the queue and Stop). It has no Talk, no
+failure, "delegate" a wait on a subagent, "background" a command still running after the reply (two with "both"), "take your time" a slow reply (to try steering, the queue and Stop). It has no Talk, no
 live browser and no forks. It has sessions "On your agents", files of every kind (from "Get ready for
 Thursday's planning"), model options on brokk, scheduled tasks that fail to load (rata) or are
 read-only (varys), and an Otter account that signs out and in and lists other devices.

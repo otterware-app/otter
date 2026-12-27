@@ -1,3 +1,4 @@
+import type { BackgroundWork } from "@otter/contracts/agent-provider";
 import { type AgentRun } from "@otter/core/extension-kit";
 import { type OpenClawSettings } from "./settings.ts";
 import { runOf, isDelivery, transcript } from "./transcript.ts";
@@ -19,6 +20,7 @@ export type Watching = {
   cursors: Map<string, string>;
   started: (run: AgentRun) => void;
   read?: (sessionKey: string, cursor: string) => void;
+  background?: (work: BackgroundWork[]) => void;
 };
 
 /** Keeps the latest ids only: the app runs for weeks. */

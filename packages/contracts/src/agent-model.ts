@@ -249,6 +249,15 @@ export type AgentRun = {
   delivery?: ChatDelivery;
 };
 
+/** What a session's agent left running when its reply ended. */
+export type BackgroundWork = {
+  sessionId: string;
+  /** The agent's turn is held open until they end; else they only run, and may never wake it. */
+  waiting: boolean;
+  /** Each by the title the agent gave it. The command itself is never here. */
+  commands: { id: string; title?: string; startedAt?: number }[];
+};
+
 /** One of your messages in a session: the one sent with `requestId`, else the `fromEnd`th from the last (0). */
 export type ForkPoint = { requestId?: string; fromEnd: number };
 

@@ -9,6 +9,7 @@ import {
   getChatAgentFilter,
   newDraftChats,
   setChatAgentFilter,
+  workingChats,
 } from "../../client/chat-list.ts";
 import { hasDraft, isBlank, isElsewhere, useChats } from "../../client/chat-store.ts";
 import { shelveChats, useNow } from "../../client/chat-shelves.ts";
@@ -19,6 +20,7 @@ export function useSidebarChats(chatId: string) {
   const conversations = useChats((s) => s.conversations);
   const unseen = useChats((s) => s.unseen);
   const runs = useChats((s) => s.runs);
+  const background = useChats((s) => s.background);
   const approvals = useChats((s) => s.approvals);
   const questions = useChats((s) => s.questions);
   const drafts = useChats((s) => s.drafts);
@@ -38,12 +40,12 @@ export function useSidebarChats(chatId: string) {
   const agents = chatAgents(conversations);
   const agentName = (id: string, agent: string | null) => agentNameOf(providersState, id, agent);
   const filter = agentFilter && agents.has(agentFilter) ? agentFilter : null;
-  const statusState = { runs, approvals, questions, conversations, unseen };
+  const statusState = { runs, background, approvals, questions, conversations, unseen };
   const waiting = chatsWaitingOnYou(statusState);
   const listed = previewDrop(conversations, held);
   const shown = listed.filter((c) => !isBlank(c) && (!filter || chatAgentOf(c).key === filter));
   const shelves = shelveChats(shown, {
-    working: new Set(Object.keys(runs)),
+    working: workingChats(statusState),
     needsYou: waiting,
     now,
     autoSettleDays,

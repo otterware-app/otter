@@ -38,7 +38,8 @@ behaves as with Gmail. Search supports the common operators and free text.
 It's signed in to a made-up Otter account with scripted agents, fourteen chats and
 scheduled tasks (`packages/core/src/fake`: `chats.ts`, `agent.ts`,
 `schedules.ts`, `files.ts`, `sessions.ts`); a message with "ask", "send", "delegate" or "fail" in it tries
-questions, approvals, waiting on a subagent and failures, and "take your time" a
+questions, approvals, waiting on a subagent and failures, "background" leaves a command
+running after the reply (with "both", "untitled" or "wait"), and "take your time" a
 slow reply. Studio's chats run on its gateway agents Molty and Scout (turn one off
 in its Settings page), one chat ran on a Mac's Claude, and two are on a removed
 agent (Reconnect agent: "Book the venue in Alfama" moves to Studio, "Draft the

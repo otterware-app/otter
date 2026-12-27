@@ -13,6 +13,7 @@ import {
   type ListedShelf,
   unreadChats,
   useChatMessageSearch,
+  workingChats,
 } from "../../client/chat-list.ts";
 import { shelveChats, useNow } from "../../client/chat-shelves.ts";
 import { isBlank, useChats } from "../../client/chat-store.ts";
@@ -29,6 +30,7 @@ export function useChatList({ query, selecting }: { query: string; selecting: bo
   const drafts = useChats((s) => s.drafts);
   const unseen = useChats((s) => s.unseen);
   const runs = useChats((s) => s.runs);
+  const background = useChats((s) => s.background);
   const approvals = useChats((s) => s.approvals);
   const questions = useChats((s) => s.questions);
   const providers = useAgentProviders().data;
@@ -59,7 +61,7 @@ export function useChatList({ query, selecting }: { query: string; selecting: bo
   const listed = listedAll.filter((c) => !filter || chatAgentOf(c).key === filter);
   const needsYou = chatsWaitingOnYou({ runs, approvals, questions });
   const shelves = shelveChats(listed, {
-    working: new Set(Object.keys(runs)),
+    working: workingChats({ runs, background, conversations }),
     needsYou,
     now,
     autoSettleDays,

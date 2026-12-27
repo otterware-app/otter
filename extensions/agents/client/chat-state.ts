@@ -11,6 +11,7 @@ import {
   type ChatAttachment,
   type ChatQuestion,
   type AgentId,
+  type BackgroundWork,
   type ProviderSnapshot,
   type Skill,
 } from "./api.ts";
@@ -67,6 +68,8 @@ export type ChatsState = {
   activeTabs: Record<string, string>;
   watched: string | null;
   runs: Record<string, Run>;
+  /** What each agent says its sessions left running. Only ever what it last said: never kept. */
+  background: Record<AgentId, readonly BackgroundWork[]>;
   unseen: ReadonlySet<string>;
   approvals: { requestId: string; approval: ApprovalRequest }[];
   questions: { requestId: string; question: ChatQuestion }[];
@@ -171,6 +174,7 @@ export const emptyChats = (): ChatsState => ({
   activeTabs: {},
   watched: null,
   runs: {},
+  background: {},
   unseen: new Set(),
   approvals: [],
   questions: [],

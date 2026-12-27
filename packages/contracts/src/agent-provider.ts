@@ -15,6 +15,7 @@ import type {
   ResumeTurnInput,
   WatchedSession,
   AgentRun,
+  BackgroundWork,
   ForkPoint,
   BrowserView,
   BrowserInput,
@@ -132,6 +133,8 @@ export interface ChatProvider<S extends AgentSettings = AgentSettings> {
     started: (run: AgentRun) => void,
     /** A session was read up to `cursor`: the chat keeps it, and is read from there next. */
     read?: (sessionId: string, cursor: string) => void,
+    /** All that runs in the background of these sessions, each time that changes. */
+    background?: (work: BackgroundWork[]) => void,
   ): void;
   /**
    * The agent's gateway says it delivered something to Otter (relay.ts's `AgentPointer`): catch
