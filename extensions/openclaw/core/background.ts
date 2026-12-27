@@ -130,7 +130,9 @@ export function createBackground(
           Effect.catch(() => Effect.succeed(null)),
         )
       : null;
-    const running = (listed?.processes ?? []).filter((process) => process.status === "running");
+    const running = (listed?.processes ?? [])
+      .filter((process) => process.status === "running")
+      .sort((a, b) => a.startedAt - b.startedAt);
     const commands: BackgroundWork["commands"] = yield* withTitles(
       g,
       sessionId,

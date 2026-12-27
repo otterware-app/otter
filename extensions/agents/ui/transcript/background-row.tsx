@@ -45,7 +45,10 @@ export function BackgroundRow({ work }: { work: BackgroundWork }) {
         <span ref={textRef} dir="auto" className="min-w-0 truncate">
           {title}
           {description ? (
-            <span className="ms-1.5 text-muted-foreground/70">{description}</span>
+            <>
+              {" "}
+              <span className="ms-0.5 text-muted-foreground/70">{description}</span>
+            </>
           ) : null}
         </span>
         <span className="ms-1.5 flex shrink-0 items-baseline gap-2.5">
@@ -53,7 +56,7 @@ export function BackgroundRow({ work }: { work: BackgroundWork }) {
           {expands ? (
             <Button
               variant="link"
-              className="text-xs text-foreground"
+              className="h-auto px-0 text-xs text-foreground"
               aria-expanded={open}
               aria-controls={panelId}
               onClick={() => setOpen(!open)}
