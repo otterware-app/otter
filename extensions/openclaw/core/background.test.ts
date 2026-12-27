@@ -130,6 +130,33 @@ it("follows what's left, and stops asking once nothing is", async () => {
   expect(calls("sessions.list")).toBe(asked);
 });
 
+it("keeps what ran through one failed read, and drops it at the second", async () => {
+  connect();
+  rows = [];
+  start().changed("s");
+  await time.adjust(1_000);
+  const ran = work([{ id: "1", title: "Watch the release", startedAt: 5 }]);
+  expect(told).toEqual([ran]);
+  // An answer that can't be read fails as a refusal does.
+  answer = (method) => (method === LIST ? {} : undefined);
+  await time.adjust(RECHECK_MS);
+  expect(told).toEqual([ran]);
+  await time.adjust(RECHECK_MS);
+  expect(told).toEqual([ran, []]);
+});
+
+it("asks again when the first read fails", async () => {
+  connect();
+  rows = [];
+  answer = (method) => (method === LIST ? {} : undefined);
+  start().changed("s");
+  await time.adjust(1_000);
+  expect(told).toEqual([]);
+  answer = () => undefined;
+  await time.adjust(RECHECK_MS);
+  expect(told).toHaveLength(1);
+});
+
 it("asks once for a burst of changes", async () => {
   connect();
   const background = start();

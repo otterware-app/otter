@@ -29,7 +29,7 @@ const readProcesses = read(
 );
 
 /** OpenClaw's shell tool, under the name each of its runtimes gives it. */
-const SHELL_TOOLS = new Set(["exec", "gateway_exec"]);
+const SHELL_TOOLS = new Set(["exec", "gateway_exec", "sandbox_exec"]);
 
 const decodeParts = S.decodeUnknownOption(rowList);
 
@@ -79,6 +79,8 @@ export function createBackground(
   let applied = 0;
   /** Sessions said to have changed, to ask for even where the list doesn't reach. */
   const hinted = new Set<string>();
+  /** Sessions whose last read failed: what they ran stands for one more, and no longer. */
+  const missed = new Set<string>();
   /** Titles by process; an untitled one is looked for again once its session has moved on. */
   const titled = new Map<string, { title?: string; at: unknown }>();
   let next: Fiber.Fiber<void> | undefined;
@@ -123,13 +125,20 @@ export function createBackground(
   ): Effect.fn.Return<BackgroundWork | null> {
     const count = Number(row?.backgroundProcessCount) || 0;
     if (row && count <= 0) return null;
-    const waiting = row?.waitingForBackgroundProcess === true;
-    const listed = g.methods.includes(PROCESSES_LIST)
-      ? yield* g.client.request(PROCESSES_LIST, { key: sessionId }).pipe(
-          readProcesses,
-          Effect.catch(() => Effect.succeed(null)),
+    const waiting = row
+      ? row.waitingForBackgroundProcess === true
+      : known.some((work) => work.sessionId === sessionId && work.waiting);
+    const answer = g.methods.includes(PROCESSES_LIST)
+      ? yield* Effect.result(
+          g.client.request(PROCESSES_LIST, { key: sessionId }).pipe(readProcesses),
         )
       : null;
+    if (answer?._tag === "Failure" && !missed.has(sessionId)) {
+      missed.add(sessionId);
+      const before = known.find((work) => work.sessionId === sessionId);
+      if (before && (!row || before.commands.length === count)) return { ...before, waiting };
+    } else missed.delete(sessionId);
+    const listed = answer?._tag === "Success" ? answer.success : null;
     const running = (listed?.processes ?? [])
       .filter((process) => process.status === "running")
       .sort((a, b) => a.startedAt - b.startedAt);
@@ -171,7 +180,8 @@ export function createBackground(
     });
     if (!isCurrent(g) || order < applied) return;
     applied = order;
-    for (const key of asked) hinted.delete(key);
+    for (const key of asked) if (!missed.has(key)) hinted.delete(key);
+    for (const key of keys) if (missed.has(key)) hinted.add(key);
     set(
       work.filter((each) => each !== null),
       g.client,
@@ -225,6 +235,7 @@ export function createBackground(
       next?.interruptUnsafe();
       known = [];
       hinted.clear();
+      missed.clear();
       titled.clear();
     },
   };
