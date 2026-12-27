@@ -99,6 +99,7 @@ export function CitationCommentEditor({
 }) {
   const [comment, setComment] = useState(citation.comment ?? "");
   const ref = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
 
   useLayoutEffect(() => {
@@ -125,6 +126,12 @@ export function CitationCommentEditor({
       window.removeEventListener("resize", place);
     };
   }, [anchor, range, side]);
+
+  // Hidden while it's measured, and a hidden field can't take focus.
+  const placed = position !== null;
+  useLayoutEffect(() => {
+    if (placed) inputRef.current?.focus({ preventScroll: true });
+  }, [placed]);
 
   useEffect(() => {
     const highlights = typeof CSS !== "undefined" ? CSS.highlights : undefined;
@@ -156,7 +163,7 @@ export function CitationCommentEditor({
       }}
     >
       <Textarea
-        autoFocus
+        ref={inputRef}
         aria-label="Comment on the cited text"
         placeholder="Add an optional comment…"
         rows={2}

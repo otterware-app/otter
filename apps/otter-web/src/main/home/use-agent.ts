@@ -89,36 +89,35 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void, pan
           onOpen: () => openWorkspace(activeChatId),
         }
       : null;
-  const showNewChat = useLatest(() => go({ label: newChat(selectedKind) }, true));
   const chatsLabel = isChats ? selectedLabelId : null;
-  useEffect(() => {
-    if (chatsLabel === NEW_CHAT) showNewChat.current();
-    else if (chatsLabel && chatsLabel !== SCHEDULED_TASKS) showChat(chatsLabel);
-  }, [chatsLabel, showNewChat]);
   const focusFrame = useRef<number | null>(null);
-  const showing = useLatest(agentPanelShown);
+  const showing = useLatest(
+    settingsRoute ? null : isChats ? chatsLabel : agentPanelShown ? activeChatId : null,
+  );
   useLayoutEffect(
     () => () => {
       if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
     },
     [],
   );
-  const startNewChat = () => {
-    if (isChats && !settingsRoute) {
-      go({ label: newChat(selectedKind) });
-      return;
-    }
+  const startNewChat = (replace = false) => {
     const owner = useChats.getState().owner;
     const id = newChat(selectedKind);
-    openChat();
+    if (isChats && !settingsRoute) go({ label: id }, replace);
+    else openChat();
     if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
     focusFrame.current = requestAnimationFrame(() => {
       focusFrame.current = null;
       const current = useChats.getState();
-      if (showing.current && current.owner === owner && current.activeId === id)
+      if (showing.current === id && current.owner === owner && current.activeId === id)
         chatInputRef.current?.focus();
     });
   };
+  const showNewChat = useLatest(() => startNewChat(true));
+  useEffect(() => {
+    if (chatsLabel === NEW_CHAT) showNewChat.current();
+    else if (chatsLabel && chatsLabel !== SCHEDULED_TASKS) showChat(chatsLabel);
+  }, [chatsLabel, showNewChat]);
   useCommandScope(!settingsRoute && (isChats || agentPanelOpen) ? "chat" : null);
 
   useCommandHandlers({
@@ -144,7 +143,7 @@ export function useHomeAgent(routes: HomeRoutes, leaveWorkspace: () => void, pan
     chatInputRef,
     agentPanelOpen,
     agentPanelShown,
-    ...useHandlers({ openChat, closeChat, toggleChat, startNewChat }),
+    ...useHandlers({ openChat, closeChat, toggleChat, startNewChat: () => startNewChat() }),
     openWorkspace,
   };
 }
