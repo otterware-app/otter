@@ -1,6 +1,6 @@
 {
   "name": "@otter/otter-desktop",
-  "version": "0.13.65",
+  "version": "0.13.66",
   "private": true,
   "description": "Your daily work, with your agents.",
   "type": "module",
