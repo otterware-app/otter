@@ -1,22 +1,17 @@
 import { expect, it } from "vite-plus/test";
-import { adjacentTask } from "./navigation";
+import { adjacentKey } from "./navigation";
 
-const tasks = [
-  { provider: "a", id: "shared" },
-  { provider: "b", id: "shared" },
-  { provider: "a", id: "other" },
-];
+const keys = ["a:shared", "b:shared", "a:other"];
 
-it("uses the ordered rows and matches both the provider and task ID", () => {
-  expect(adjacentTask(tasks, "a:shared", 1)).toBe("b:shared");
-  expect(adjacentTask(tasks, "a:other", -1)).toBe("b:shared");
-  expect(adjacentTask(tasks.toReversed(), "a:other", 1)).toBe("b:shared");
+it("moves through the rows and stops at the ends", () => {
+  expect(adjacentKey(keys, "a:shared", 1)).toBe("b:shared");
+  expect(adjacentKey(keys, "a:other", -1)).toBe("b:shared");
+  expect(adjacentKey(keys, "a:shared", -1)).toBe("a:shared");
+  expect(adjacentKey(keys, "a:other", 1)).toBe("a:other");
 });
 
-it("enters at either edge when the selected task is filtered out and stops at the ends", () => {
-  expect(adjacentTask(tasks, "b:removed", 1)).toBe("a:shared");
-  expect(adjacentTask(tasks, null, -1)).toBe("a:other");
-  expect(adjacentTask(tasks, "a:shared", -1)).toBe("a:shared");
-  expect(adjacentTask(tasks, "a:other", 1)).toBe("a:other");
-  expect(adjacentTask([], "a:shared", -1)).toBeUndefined();
+it("enters at either edge when the current task is filtered out", () => {
+  expect(adjacentKey(keys, "b:removed", 1)).toBe("a:shared");
+  expect(adjacentKey(keys, null, -1)).toBe("a:other");
+  expect(adjacentKey([], "a:shared", -1)).toBeUndefined();
 });

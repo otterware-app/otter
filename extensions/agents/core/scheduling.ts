@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 import {
   type AgentScheduledTasks,
   type ChannelTarget,
@@ -7,6 +8,7 @@ import {
   type TaskRun,
 } from "@otter/contracts/scheduled";
 import { logger } from "@otter/runtime/logger";
+import { backendState } from "@otter/runtime/scope";
 import { type AgentId, type ChatSessionMessage } from "@otter/contracts/agent-provider";
 import { getProviderSettings } from "./settings.ts";
 import { captureAgent, runnable, agentOf } from "./providers.ts";
@@ -103,13 +105,17 @@ export const deleteScheduledTask = Effect.fnUntraced(function* (
   yield* Effect.uninterruptible(schedules.remove(settings, id));
 });
 
+/** Scheduled asks for every task's runs at once: a few at a time reach the agents. */
+const readingRuns = backendState(() => Semaphore.makeUnsafe(4));
+
 export const scheduledTaskRuns = Effect.fnUntraced(function* (
   agent: AgentId,
   id: string,
   limit: number,
 ): Effect.fn.Return<TaskRun[], Error> {
   const { schedules, settings } = yield* scheduler(agent);
-  return schedules.runs ? yield* schedules.runs(settings, id, limit) : [];
+  if (!schedules.runs) return [];
+  return yield* Semaphore.withPermit(yield* readingRuns, schedules.runs(settings, id, limit));
 });
 
 export const scheduledTargets = Effect.fnUntraced(function* (

@@ -78,7 +78,7 @@ new component starts in `@otter/ui` when more than one screen will use it, else 
 | Agent Button                                                                                        | `extensions/agents/ui/agent-button.tsx`                                                       |
 | Agent Avatar                                                                                        | `apps/otter-web/src/main/shell/agent-icon.tsx`                                                |
 | Browser Tab · File Viewer                                                                           | `apps/otter-web/src/main/shell/panel-tab.tsx`, `extensions/agents/ui/chat-workspace.tsx`      |
-| Task Group Header · Task Row · Detail Field · History Run · Tasks Toolbar                           | `extensions/agents/ui/scheduled/scheduled-tasks.tsx`                                          |
+| Task Group Header · Task Row · Detail Field · History Run · Tasks Toolbar                           | `extensions/agents/ui/scheduled/` (`task-list.tsx`, `task-row.tsx`, `task-dialog.tsx`)        |
 | App Shell · Calendar Shell · Agent Shell · Window Controls                                          | `apps/otter-web/src/main/root-view.tsx`, `home-view.tsx`                                      |
 
 ## Editing the file

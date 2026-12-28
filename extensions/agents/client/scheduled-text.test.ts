@@ -32,6 +32,10 @@ describe("cronText", () => {
     expect(cronText("5 * * * *")).toBe("Hourly at :05");
     expect(cronText("0 */2 * * *")).toBe("Every 2 hours");
     expect(cronText("* * * * *")).toBe("Every minute");
+    expect(cronText("4,19,34,49 * * * *")).toBe("Every 15 minutes");
+    expect(cronText("0 9,12,18 * * *")).toBe(
+      `Every day at ${at(9, 0)}, ${at(12, 0)}, ${at(18, 0)}`,
+    );
   });
 
   it("reads each field on its own", () => {
@@ -41,7 +45,7 @@ describe("cronText", () => {
     expect(cronText("0 9 * * 0-7")).toBe(`Every day at ${at(9, 0)}`);
     expect(cronText("0 9 * * 5-7")).toBe(`Sun, Fri, Sat at ${at(9, 0)}`);
     for (const expr of [
-      "0,30 * * * *",
+      "0,20 * * * *",
       "*/5 9 * * *",
       "*/5 */2 * * *",
       "0 */2 1 * *",

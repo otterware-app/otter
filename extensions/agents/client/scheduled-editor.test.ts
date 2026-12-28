@@ -89,7 +89,7 @@ describe("the list", () => {
       "Too many failures",
     );
     expect(taskProblem(task("a", { lastRun: { at: 0, status: "error", error: "Timeout" } }))).toBe(
-      "The last run failed: Timeout",
+      "Timeout",
     );
   });
 

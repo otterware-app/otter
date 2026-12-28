@@ -52,11 +52,21 @@ function anyMonthCron(expr: string) {
   return fields.length === 5 && month === "*" ? { minute, hour, monthDay, weekday } : null;
 }
 
+/** How many minutes apart a list of them is ("4,19,34,49": 15), around the hour; null when uneven. */
+function evenlyApart(minutes: string): number | null {
+  if (!/^\d+(,\d+)+$/.test(minutes)) return null;
+  const at = minutes.split(",").map(Number);
+  const apart = 60 / at.length;
+  return at.every((m, i) => m < 60 && m === at[0] + i * apart) ? apart : null;
+}
+
 function withinHourText(minute: string): string | null {
   if (minute === "*") return "Every minute";
   const step = CRON_STEP.exec(minute);
   if (step) return `Every ${plural(Number(step[1]), "minute")}`;
   if (minute === "0") return "Every hour";
+  const apart = evenlyApart(minute);
+  if (apart) return `Every ${plural(apart, "minute")}`;
   return NUMBER.test(minute) ? `Hourly at :${minute.padStart(2, "0")}` : null;
 }
 
@@ -74,17 +84,23 @@ function daysText(monthDay: string, weekday: string): string | null {
   return `Monthly on the ${ordinal(Number(monthDay))}`;
 }
 
-export function cronText(expr: string): string | null {
+/** A cron that runs all day, every day, by how often: "Every 15 minutes", "Every 2 hours". */
+function cronInterval(expr: string): string | null {
   const cron = anyMonthCron(expr);
-  if (!cron) return null;
-  const { minute, hour, monthDay, weekday } = cron;
-  const everyDay = monthDay === "*" && weekday === "*";
-  if (everyDay && hour === "*") return withinHourText(minute);
-  if (!NUMBER.test(minute)) return null;
-  const hours = everyDay && CRON_STEP.exec(hour);
-  if (hours) return `Every ${plural(Number(hours[1]), "hour")}`;
-  const days = NUMBER.test(hour) && daysText(monthDay, weekday);
-  return days ? `${days} at ${clock(Number(hour), Number(minute))}` : null;
+  if (!cron || cron.monthDay !== "*" || cron.weekday !== "*") return null;
+  if (cron.hour === "*") return withinHourText(cron.minute);
+  const hours = NUMBER.test(cron.minute) && CRON_STEP.exec(cron.hour);
+  return hours ? `Every ${plural(Number(hours[1]), "hour")}` : null;
+}
+
+export function cronText(expr: string): string | null {
+  const interval = cronInterval(expr);
+  if (interval) return interval;
+  const cron = anyMonthCron(expr);
+  if (!cron || !NUMBER.test(cron.minute) || !/^\d+(,\d+)*$/.test(cron.hour)) return null;
+  const days = daysText(cron.monthDay, cron.weekday);
+  const times = cron.hour.split(",").map((hour) => clock(Number(hour), Number(cron.minute)));
+  return days ? `${days} at ${times.join(", ")}` : null;
 }
 
 const onceText = (at: string) => {
@@ -112,10 +128,8 @@ export function scheduleText(schedule: TaskSchedule, here = localTimeZone()): st
 /** A day and time near `now`: "today at 6:47 PM", "tomorrow at 9:00 AM", "yesterday at…", "Monday at…". */
 export function dayTimeText(at: number, now: number): string {
   const date = new Date(at);
-  const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  const days = Math.round(
-    (new Date(date).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / DAY,
-  );
+  const time = timeText(at);
+  const days = daysAway(at, now);
   if (days === 0) return `today at ${time}`;
   if (days === 1) return `tomorrow at ${time}`;
   if (days === -1) return `yesterday at ${time}`;
@@ -127,6 +141,13 @@ export function dayTimeText(at: number, now: number): string {
   });
   return `${day} at ${time}`;
 }
+
+/** Whole days from today to the day of `at`. */
+const daysAway = (at: number, now: number) =>
+  Math.round((new Date(at).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / DAY);
+
+export const timeText = (at: number) =>
+  new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
 /** How long until `at`: "in 5 min", "in 3 h", "in 2 days"; "now" once it's due. */
 export function untilText(at: number, now: number): string {
