@@ -181,8 +181,6 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
                   if (!session.closed) armIdle(sessions, session);
                 }),
               );
-              if (session.sessionId !== turn.sessionId)
-                emit({ requestId, type: "session", sessionId: session.sessionId });
               session.idleTimer?.interruptUnsafe();
 
               if (session.mode !== settings.runtimeMode) {
@@ -203,6 +201,7 @@ export function createClaude(): ChatProvider<ClaudeSettings> {
               const finished = Deferred.makeUnsafe<void>();
               session.turn = {
                 requestId,
+                startsSession: session.sessionId !== turn.sessionId,
                 emit,
                 text: new TextStream(requestId, emit),
                 approvals: new Map(),
