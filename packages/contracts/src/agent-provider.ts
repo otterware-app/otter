@@ -11,6 +11,7 @@ import type {
   Skill,
   ChatSession,
   ChatSessionMessage,
+  RelatedSession,
   SendTurnInput,
   ResumeTurnInput,
   WatchedSession,
@@ -161,6 +162,8 @@ export interface ChatProvider<S extends AgentSettings = AgentSettings> {
     limit: number,
     everywhere?: boolean,
   ): Effect.Effect<ChatSession[], Error>;
+  /** The session that started this one, and the ones it started that you'd open: no helpers of its own. */
+  relatedSessions?(settings: S, sessionId: string): Effect.Effect<RelatedSession[], Error>;
   /** Whether `listSessions` leaves out sessions from elsewhere unless asked. */
   readonly otherSessions?: boolean;
   readSession(settings: S, sessionId: string): Effect.Effect<ChatSessionMessage[], Error>;

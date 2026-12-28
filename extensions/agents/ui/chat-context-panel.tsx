@@ -5,18 +5,21 @@ import { useState, type RefObject } from "react";
 import {
   ClockIcon,
   CopyIcon,
+  CornerLeftUpIcon,
   FileIcon,
   FilePenLineIcon,
   GlobeIcon,
   ListTodoIcon,
   MailIcon,
+  MessagesSquareIcon,
 } from "lucide-react";
 import type { ChatTab } from "@otter/contracts/chats";
 
 import { Popover, PopoverPopup, PopoverTrigger } from "@otter/ui/components/popover";
 import { AgentAvatar } from "./agent-providers";
 import { keyOf, useScheduledTasks } from "../client/agent-scheduled.ts";
-import { isOpenTab, type Conversation } from "../client/chat-store.ts";
+import { relatedLine, useRelatedSessions } from "../client/agent-sessions.ts";
+import { isOpenTab, openServerSession, type Conversation } from "../client/chat-store.ts";
 import {
   DETAILS_SHOWN,
   chatDetails,
@@ -42,6 +45,7 @@ type DetailsProps = {
   onOpen: (tab: ChatTab) => void;
   /** Opens one of the agent's scheduled tasks in Scheduled. */
   onOpenTask: (key: string) => void;
+  onShowChat: (chatId: string) => void;
 };
 
 /**
@@ -102,6 +106,10 @@ export function ChatContextButton({
             setOpen(false);
             props.onOpenTask(key);
           }}
+          onShowChat={(chatId) => {
+            setOpen(false);
+            props.onShowChat(chatId);
+          }}
         />
       </PopoverPopup>
     </Popover>
@@ -133,7 +141,7 @@ function useLivePages(convo: Conversation): Conversation {
 }
 
 /** The chat's context: the agent and session it runs in, and what it made and used, closed tabs included. */
-function ChatDetails({ convo, onOpen, onOpenTask }: DetailsProps) {
+function ChatDetails({ convo, onOpen, onOpenTask, onShowChat }: DetailsProps) {
   const { agent, agentName, about, outputs, sources } = chatDetails(
     useLivePages(convo),
     useChatProvider(convo),
@@ -163,6 +171,7 @@ function ChatDetails({ convo, onOpen, onOpenTask }: DetailsProps) {
           </HintTooltip>
         ) : null}
       </div>
+      <RelatedSection convo={convo} onShowChat={onShowChat} />
       {convo.sessionId ? (
         <ScheduledSection sessionId={convo.sessionId} onOpen={onOpenTask} />
       ) : null}
@@ -220,6 +229,38 @@ function TabSection({
           {all ? "Show fewer" : `View all ${tabs.length}`}
         </button>
       ) : null}
+    </section>
+  );
+}
+
+/** The chats that started this one, and that it started. */
+function RelatedSection({ convo, onShowChat }: Pick<DetailsProps, "convo" | "onShowChat">) {
+  const sessions = useRelatedSessions(convo);
+  const { name } = useChatProvider(convo);
+  if (sessions.length === 0) return null;
+  return (
+    <section className={sectionClass}>
+      <h3 className={headingClass}>Related chats</h3>
+      {sessions.map((session) => {
+        const Icon = session.relation === "parent" ? CornerLeftUpIcon : MessagesSquareIcon;
+        return (
+          <button
+            key={session.id}
+            type="button"
+            onClick={() => {
+              const chat = openServerSession(session, convo.provider, name);
+              if (chat) onShowChat(chat);
+            }}
+            className={cn(rowClass, "items-start")}
+          >
+            <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate text-foreground">{session.title ?? "Untitled chat"}</span>
+              <span className="truncate text-xs text-muted-foreground">{relatedLine(session)}</span>
+            </span>
+          </button>
+        );
+      })}
     </section>
   );
 }

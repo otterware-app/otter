@@ -55,6 +55,7 @@ export type {
   ChatProvider,
   ChatQuestion,
   ChatSession,
+  RelatedSession,
   ChatSessionMessage,
   Emit,
   ForkPoint,

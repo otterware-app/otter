@@ -43,6 +43,7 @@ export const sessionOperations = {
         p.everywhere === true,
       ),
     ),
+  relatedSessions: (p) => validated(() => sessions.relatedSessions(providerOf(p), sessionIdOf(p))),
   sessionMessages: (p) => validated(() => sessions.readSession(providerOf(p), sessionIdOf(p))),
   deleteSession: (p) => command(() => sessions.deleteSession(providerOf(p), sessionIdOf(p))),
   // An image in a new chat may arrive before the first session id.

@@ -198,6 +198,12 @@ export type ChatSession = {
   preview: string | null;
 };
 
+/** A session that started this one, or that it started, with what it's doing when that's known. */
+export type RelatedSession = ChatSession & {
+  relation: "parent" | "child";
+  state?: "working" | "waiting" | "failed" | "stopped";
+};
+
 export type ChatSessionMessage = {
   role: "user" | "assistant" | "tool" | "system";
   text: string;
