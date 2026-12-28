@@ -404,8 +404,15 @@ export function createConnection(
           onEvent: bindCallback((event) => {
             if (stopped) return;
             const parsed = decodeEvent(event);
-            if (Option.isSome(parsed))
-              for (const listener of events.listeners) listener(parsed.value);
+            if (Option.isNone(parsed)) return;
+            // The gateway lists its methods only on connecting, and lets devices in before its
+            // plugins have loaded: without Otter's, connect again to hear of it.
+            if (parsed.value.event === "plugins.changed" && !methods.includes(OTTER_SEND)) {
+              logger.info("agent", "openclaw plugins changed");
+              dropped();
+              return;
+            }
+            for (const listener of events.listeners) listener(parsed.value);
           }),
           handshake: { mode: "require-challenge", timeoutMs: CONNECT_TIMEOUT_MS },
           requestTimeoutMs: REQUEST_TIMEOUT_MS,

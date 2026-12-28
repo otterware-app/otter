@@ -292,6 +292,22 @@ describe("an OpenClaw connection", () => {
     expect(fixture.clients[0].connected).toBe(true);
   });
 
+  it("connects again once the gateway has loaded Otter's plugin, and only then", async () => {
+    history = () => running;
+    gateway();
+    resume();
+    await flush();
+    fixture.hello = { features: { methods: ["otter.chat.send"] } };
+    fixture.onEvent({ event: "plugins.changed", payload: { generation: 2 } });
+    await flush(1_000);
+    expect(fixture.clients).toHaveLength(2);
+    expect(fixture.clients[1].connected).toBe(true);
+    fixture.onEvent({ event: "plugins.changed", payload: { generation: 3 } });
+    await flush(1_000);
+    expect(fixture.clients).toHaveLength(2);
+    expect(fixture.clients[1].connected).toBe(true);
+  });
+
   it("keeps trying to pick a turn up while the gateway is away", async () => {
     gateway();
     const { events } = resume();
