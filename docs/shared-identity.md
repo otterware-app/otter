@@ -100,7 +100,7 @@ binding and selects the local identity implementation. Production always uses Ac
    user/session/document/version/file/key counts. Exports contain authentication material.
 2. Apply Mail's additive migrations and deploy the relay. Existing Mail clients keep working.
 3. Prepare and test the Drive build before its maintenance window. Apply migrations 0005
-   and 0006, then run its `admin:seed -- --remote --otter-subject VERIFIED_MAIL_ID
+   and 0006, then, with `ADMIN_EMAIL` set privately, run its `admin:seed -- --remote --otter-subject VERIFIED_MAIL_ID
 --link-existing` command after verifying both identities. The re-key is one transaction.
 4. Record the existing user's Mail `identity_apps` link for `otter-drive`, then immediately
    deploy Drive. Migration 0006 replaces organization tables; the old Worker cannot serve

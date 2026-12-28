@@ -368,7 +368,7 @@ Before handing work back, run and fix:
   only come down)
 - `pnpm fmt`
 - `pnpm test`
-- `node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts`
+- `node --test scripts/architecture.test.ts scripts/privacy.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts`
 
 For UI or behavior changes, run the app and check the change in it, at a 1600x1000 viewport.
 For an iPhone app, build it (`pnpm dev:mobile:mail`, `pnpm dev:mobile:agents`) and check the

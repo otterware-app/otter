@@ -224,15 +224,17 @@ Drive uses the existing Otter identity provider. `OTTER_AUTH_URL` in `wrangler.j
 callback `https://drive.otterware.app/api/auth/callback/otter`, S256 PKCE, and no client secret.
 No Google credentials or email delivery service are needed in Drive.
 
-Set `ADMIN_EMAIL` in `wrangler.jsonc` (the deployment's administrator; `admin:seed` reads it there), apply migrations, and verify the administrator's existing Otter subject
-through the identity service before seeding. The subject is an immutable user ID, not an email:
+Apply migrations, and verify the administrator's existing Otter subject through the identity
+service before seeding. The subject is an immutable user ID, not an email. `admin:seed` finds the
+account by `ADMIN_EMAIL`, which it reads only from its own environment: set it privately in your
+shell and never commit it. The Worker doesn't know it, and gives no one the role by email:
 
 ```bash
 pnpm --filter @otter/otter-drive-server admin:seed -- --remote --otter-subject VERIFIED_OTTER_USER_ID --name "Administrator"
 ```
 
-For an existing administrator, add `--link-existing` after verifying ownership of both accounts.
-This changes the Drive user ID to the canonical Mail subject, transfers all ownership and attribution, preserves sessions and API key hashes, and removes the old password identity. Automatic account
+For an existing account, add `--link-existing` after verifying ownership of both accounts.
+This gives it the administrator role, changes the Drive user ID to the canonical Mail subject, transfers all ownership and attribution, preserves sessions and API key hashes, and removes the old password identity. Automatic account
 linking by matching emails is disabled. Register the existing user in Otter Accounts' `identity_apps`
 with `app_id = 'otter-drive'` before enabling the integration.
 

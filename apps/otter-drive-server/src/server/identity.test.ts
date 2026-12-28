@@ -153,7 +153,6 @@ beforeEach(() => {
     MAIL_AUTH_URL: "http://relay.mail.test",
     MAIL_URL: "http://mail.test",
     BETTER_AUTH_SECRET: "test-drive-auth-secret-at-least-32-characters",
-    ADMIN_EMAIL: "owner@example.com",
     DB: db as unknown as D1Database,
   } as Env;
   const date = new Date().toISOString();
@@ -488,6 +487,9 @@ describe("shared Otter identity", () => {
         })
       )?.user.id,
     ).toBe("new-person");
+    const role = db.sqlite.prepare("SELECT role FROM user WHERE id=?");
+    expect(role.get("new-person")?.role).toBe("user");
+    expect(role.get("stable-otter-id")?.role).toBe("admin");
     expect(
       (await login("unverified", "unverified@example.com", false)).response.headers.get("location"),
     ).toContain("error=");

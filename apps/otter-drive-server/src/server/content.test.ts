@@ -16,7 +16,6 @@ function testEnv(): Env {
     MAIL_URL: "http://localhost:5833",
     OTTER_AUTH_URL: "http://localhost:8787/v1/auth",
     CONTENT_URL: "http://localhost:3000",
-    ADMIN_EMAIL: "owner@example.com",
     BETTER_AUTH_SECRET: "auth-secret-at-least-thirty-two-characters",
     CONTENT_SIGNING_KEY: "content-secret-at-least-thirty-two-characters",
     GOOGLE_CLIENT_ID: "",
