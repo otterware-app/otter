@@ -120,6 +120,7 @@ export const listChats = (owner?: string) =>
     SELECT c.value, (
       SELECT CASE WHEN json_valid(t.value) THEN coalesce(json_extract(t.value, '$.turn.finishedAt'), json_extract(t.value, '$.turn.startedAt')) END
       FROM agent_entries t WHERE t.chat = substr(c.key, 6) AND t.value IS NOT NULL
+        AND (NOT json_valid(t.value) OR json_extract(t.value, '$.turn.delivered.quiet') IS NULL)
       ORDER BY t.position DESC, t.key DESC LIMIT 1
     ) AS last
     FROM agent_entries c

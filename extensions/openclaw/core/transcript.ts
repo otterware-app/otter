@@ -177,6 +177,14 @@ export const runOf = (row: Record<string, unknown>) => {
   return steeredRun(row);
 };
 
+const isNoticeMirror = S.is(
+  S.Struct({ openclawDeliveryMirror: S.Struct({ kind: S.Literal("plugin-notice") }) }),
+);
+
+/** What the gateway or one of its plugins wrote itself (an automation it paused), not the agent. */
+export const isNotice = (row: Record<string, unknown> | undefined) =>
+  row !== undefined && isNoticeMirror(row);
+
 export const isDelivery = (row: Record<string, unknown>) =>
   String(runOf(row)).startsWith("delivery:");
 

@@ -219,6 +219,9 @@ export function patchConversation(id: string, fn: (c: Conversation) => Conversat
   set((s) => ({ conversations: s.conversations.map((c) => (c.id === id ? fn(c) : c)) }));
 }
 
+/** Keeps a chat where it sits in the list through a change that isn't news. */
+export const inPlace = (c: Conversation) => ({ returnedAt: c.returnedAt ?? c.updatedAt });
+
 export function setDraft(convoId: string, text: string): void {
   set((s) => ({ drafts: { ...s.drafts, [convoId]: text } }));
 }

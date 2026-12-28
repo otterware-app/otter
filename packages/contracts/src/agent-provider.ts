@@ -132,8 +132,11 @@ export interface ChatProvider<S extends AgentSettings = AgentSettings> {
     settings: S,
     sessions: WatchedSession[],
     started: (run: AgentRun) => void,
-    /** A session was read up to `cursor`: the chat keeps it, and is read from there next. */
-    read?: (sessionId: string, cursor: string) => void,
+    /**
+     * A session was read up to `cursor`: the chat keeps it, and is read from there next. `title` is
+     * the name of one the agent names itself (its main session), whatever the chat was called.
+     */
+    read?: (sessionId: string, cursor: string, title?: string) => void,
     /** All that runs in the background of these sessions, each time that changes. */
     background?: (work: BackgroundWork[]) => void,
   ): void;

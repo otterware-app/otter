@@ -106,6 +106,7 @@ export const events = {
     provider: S.String,
     sessionId: S.String,
     cursor: S.String,
+    title: S.optional(S.String),
   }),
   "agent:backgroundWork": S.Struct({
     owner: S.optional(S.String),

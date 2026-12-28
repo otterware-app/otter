@@ -78,7 +78,7 @@ export function forgetAsk(run: Run, askId: string): void {
 }
 
 /** What an agent delivered recently enough to notify about once it's read (by request id). */
-export const deliveries = new Map<string, { title: string; taskName?: string }>();
+export const deliveries = new Map<string, { taskName?: string }>();
 
 export const DELIVERY_NOTIFIES_MS = 10 * 60 * 1000;
 
@@ -167,10 +167,10 @@ export function notifyFinished(run: Run): void {
       provider: run.provider,
       key,
       kind: delivered ? "message" : "finished",
-      title: delivered?.title ?? convo.title,
+      title: convo.title,
       chat: run.convoId,
       ...(convo.sessionId ? { session: convo.sessionId } : {}),
-      chatTitle: delivered?.title ?? convo.title,
+      chatTitle: convo.title,
       taskName: delivered?.taskName,
       body: text.length > 200 ? `${text.slice(0, 200)}…` : text,
       ...senderOf(run.provider, convo.sessionId),

@@ -19,6 +19,7 @@ import {
   deliveredChatId,
   newConversation,
   captureChatOwner,
+  inPlace,
 } from "./chat-state.ts";
 import {
   runStartedAt,
@@ -30,6 +31,7 @@ import {
 } from "./run-notices.ts";
 import { openChatTab } from "./chat-tabs.ts";
 import { loadChat } from "./chat-cache.ts";
+import { isQuiet } from "./chat-shelves.ts";
 import { saveAccepted } from "./chat-saves.ts";
 
 /** Errors sending the message again won't fix: they need Settings, or were asked for. */
@@ -452,6 +454,7 @@ function chatForSession(run: AgentRun, title: string): Conversation {
     id,
     title: clampTitle(title),
     sessionId: run.sessionId,
+    ...(isQuiet({ delivered: run.delivery }) && { settledAt: Date.now() }),
   };
   set((s) => ({ conversations: [convo, ...s.conversations] }));
   return convo;
@@ -469,7 +472,6 @@ export async function followAgentRun(run: AgentRun): Promise<void> {
   if (!convo) return;
   if (run.deliveredAt !== undefined && Date.now() - run.deliveredAt < DELIVERY_NOTIFIES_MS)
     deliveries.set(run.requestId, {
-      title: convo.title,
       taskName:
         run.delivery?.kind === "automation" ? (run.delivery.name ?? "Scheduled task") : undefined,
     });
@@ -495,10 +497,12 @@ export async function followAgentRun(run: AgentRun): Promise<void> {
   }));
   // Something new from the agent (a scheduled task still running, say) brings a settled or snoozed chat back.
   const now = Date.now();
+  const quiet = isQuiet({ delivered: run.delivery });
   const away = current.settledAt != null || (current.snoozedUntil ?? 0) > now;
   patchConversation(convo.id, (c) => ({
     ...c,
-    ...(away && { settledAt: null, snoozedUntil: null, returnedAt: now, updatedAt: now }),
+    ...(quiet && inPlace(c)),
+    ...(away && !quiet && { settledAt: null, snoozedUntil: null, returnedAt: now, updatedAt: now }),
     turns: [
       ...c.turns,
       {

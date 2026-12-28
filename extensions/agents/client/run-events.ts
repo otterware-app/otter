@@ -2,6 +2,7 @@ import { host } from "@otter/client/host";
 import { agentApi, type ChatEvent } from "./api.ts";
 import { mergeChatChanges } from "./chat-changes.ts";
 import { placeDelivered } from "./chat-order.ts";
+import { isQuiet } from "./chat-shelves.ts";
 import {
   get,
   patchConversation,
@@ -262,7 +263,10 @@ function dropReply({ convoId, requestId }: Run) {
 }
 
 function finishReply(run: Run, finish: Parameters<typeof editReply>[1]) {
-  const open = editReply(run, (reply, c) => ({ ...finish(reply, c), snoozedUntil: null }));
+  const open = editReply(run, (reply, c) => ({
+    ...finish(reply, c),
+    ...(!isQuiet(reply.reply) && { snoozedUntil: null }),
+  }));
   for (const { href, title } of filesMentioned(open?.reply.items ?? []))
     openChatTab(run.convoId, { kind: "file", href }, title, { made: true, closed: true });
 }
@@ -276,11 +280,15 @@ function offerRetry(run: Run) {
 }
 
 function closeRun({ convoId, requestId }: Run) {
+  const turn = get()
+    .conversations.find((c) => c.id === convoId)
+    ?.turns.find((t) => t.id === `a-${requestId}`);
   set((s) => ({
     conversations: s.conversations.map((c) =>
       c.openRequest === requestId ? { ...c, openRequest: null } : c,
     ),
-    unseen: convoId === s.watched ? s.unseen : new Set(s.unseen).add(convoId),
+    unseen:
+      convoId === s.watched || (turn && isQuiet(turn)) ? s.unseen : new Set(s.unseen).add(convoId),
   }));
   endRun(requestId);
 }

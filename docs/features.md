@@ -738,7 +738,10 @@ this device can't see aren't listed. "Find on your agents…", under the chats' 
 OpenClaw keeps a delivery only among its sender's own chats, so the plugin refuses one to another
 agent's chat, which would be lost, and tells the agent to use `sessions_send`.
 Something new from the agent in a settled or snoozed chat (a scheduled task still running) brings
-the chat back.
+the chat back. An agent's main session, where OpenClaw reports its background work, is "Main chat"
+unless you name it, never a reminder or task that once reached it. A notice the gateway writes there
+itself (an automation it paused) notifies and shows in the chat as "Notice", but doesn't bring the
+chat back or mark it unread. What the agent sends there, and what you write, does.
 
 With the plugin installed, what you send goes through it, as a message on the `otter` channel
 from its owner (`otter.chat.send`, which needs full access) instead of `chat.send`, once

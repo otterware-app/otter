@@ -19,6 +19,7 @@ import {
   type ReplyLayout,
 } from "./chat-runs.ts";
 import { useChats } from "./chat-state.ts";
+import { isQuiet } from "./chat-shelves.ts";
 import type { StepItem } from "./work-log.ts";
 
 /** How many compactions a reply opens with: those ran before the agent read your message. */
@@ -220,6 +221,7 @@ export function deliveryLabel(turn: ChatTurn): string | null {
     ? new Date(turn.startedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
     : null;
   if (isScheduled(delivered)) return ["Scheduled", delivered.name, at].filter(Boolean).join(" · ");
+  if (isQuiet(turn)) return ["Notice", at].filter(Boolean).join(" · ");
   const from = delivered.kind === "message" ? delivered.from : undefined;
   return [from ? `From ${from}` : "Sent to you", at].filter(Boolean).join(" · ");
 }

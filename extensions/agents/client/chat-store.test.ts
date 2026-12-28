@@ -1227,6 +1227,130 @@ describe("the chat store", () => {
     expect(core.calls("agent:resume")).toEqual([]);
   });
 
+  describe("a notice in an agent's main session", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const MAIN = "agent:main:main";
+    const legacy = {
+      id: "main-chat",
+      title: "Reminder: check the tracker",
+      provider: agent.id,
+      sessionId: MAIN,
+      sessionOwned: false,
+      lastResponseId: null,
+      device: null,
+      createdAt: 1,
+      tabs: [],
+    };
+    const old = (from: number) => ({
+      id: "a-old",
+      role: "assistant" as const,
+      text: "Checked.",
+      startedAt: from,
+      finishedAt: from,
+    });
+    const relaunch = async (chats: object[], from: number) => {
+      store = await launch(undefined, ({ answers }) => {
+        answers["chats:list"] = () => ({ chats, device: { id: "mac", name: "Mac" } });
+        answers["chats:get"] = ({ id }) => ({
+          ...chats.find((c) => (c as { id: string }).id === id),
+          turns: [old(from)],
+        });
+      });
+    };
+    const deliver = async (requestId: string, delivery: object, sessionId = MAIN) => {
+      core.emit("agent:runStarted", {
+        provider: agent.id,
+        sessionId,
+        requestId,
+        deliveredAt: Date.now(),
+        delivery,
+      });
+      await settle();
+      event({ requestId, type: "text", id: requestId, text: "Automation paused." });
+      event({ requestId, type: "done", responseId: null });
+      await settle();
+    };
+    const quiet = { kind: "message", quiet: true };
+    const shelfOf = async (id: string) => {
+      const { chatShelf } = await import("./chat-shelves.ts");
+      return chatShelf(chat(id), {
+        working: false,
+        needsYou: false,
+        now: Date.now(),
+        autoSettleDays: 7,
+      });
+    };
+
+    it("notifies and shows, and leaves the chat settled and read however often it comes", async () => {
+      const from = Date.now() - DAY;
+      await relaunch([{ ...legacy, updatedAt: from, settledAt: from }], from);
+      await deliver("n1", quiet);
+      await deliver("n2", quiet);
+      expect(chat("main-chat").settledAt).toBe(from);
+      expect(store.useChats.getState().unseen.size).toBe(0);
+      expect(chat("main-chat").turns.map((t) => t.id)).toEqual(["a-old", "a-n1", "a-n2"]);
+      expect(core.calls("agent:notifyAsk")).toMatchObject([
+        { kind: "message", chat: "main-chat", body: "Automation paused." },
+        { kind: "message", chat: "main-chat", body: "Automation paused." },
+      ]);
+
+      await deliver("d1", { kind: "message", from: "Rowan" });
+      expect(await shelfOf("main-chat")).toBe("active");
+      expect([...store.useChats.getState().unseen]).toEqual(["main-chat"]);
+    });
+
+    it("leaves one that settled on its own there, one kept from before chats had a place included", async () => {
+      const from = Date.now() - 8 * DAY;
+      await relaunch([{ ...legacy, updatedAt: from }], from);
+      expect(await shelfOf("main-chat")).toBe("settled");
+      await deliver("n1", quiet);
+      expect(await shelfOf("main-chat")).toBe("settled");
+    });
+
+    it("leaves a snoozed one asleep", async () => {
+      const from = Date.now() - DAY;
+      const until = Date.now() + DAY;
+      await relaunch([{ ...legacy, updatedAt: from, snoozedUntil: until }], from);
+      await deliver("n1", quiet);
+      expect(chat("main-chat").snoozedUntil).toBe(until);
+    });
+
+    it("starts a settled chat when there was none", async () => {
+      core.emit("agent:runStarted", {
+        provider: agent.id,
+        sessionId: MAIN,
+        requestId: "n1",
+        chat: { title: "Main chat" },
+        deliveredAt: Date.now(),
+        delivery: quiet,
+      });
+      await settle();
+      event({ requestId: "n1", type: "text", id: "x", text: "Automation paused." });
+      event({ requestId: "n1", type: "done", responseId: null });
+      const id = store.deliveredChatId(agent.id, MAIN);
+      expect(chat(id).title).toBe("Main chat");
+      expect(await shelfOf(id)).toBe("settled");
+      expect(store.useChats.getState().unseen.size).toBe(0);
+    });
+
+    it("finds the chat under its own name, not an old reminder's, where it was", async () => {
+      const from = Date.now() - 8 * DAY;
+      await relaunch([{ ...legacy, updatedAt: from }], from);
+      core.emit("agent:sessionRead", {
+        provider: agent.id,
+        sessionId: MAIN,
+        cursor: "t:1",
+        title: "Main chat",
+      });
+      await deliver("n1", quiet);
+      expect(chat("main-chat").title).toBe("Main chat");
+      expect(await shelfOf("main-chat")).toBe("settled");
+      expect(core.calls("agent:notifyAsk")).toMatchObject([
+        { title: "Main chat", chatTitle: "Main chat" },
+      ]);
+    });
+  });
+
   it("drops a run of the agent's own that said nothing", async () => {
     core.emit("agent:runStarted", {
       provider: agent.id,

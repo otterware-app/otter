@@ -36,7 +36,7 @@ import {
 } from "./deliveries.ts";
 import { createBackground } from "./background.ts";
 import { openClawMessageText } from "./openclaw-stream.ts";
-import { copiedRun, isDelivery, runOf, transcript } from "./transcript.ts";
+import { copiedRun, isDelivery, isNotice, runOf, transcript } from "./transcript.ts";
 import {
   agentNames,
   deliveredAt,
@@ -398,10 +398,17 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
       if (repeatsReply(rows, id, key)) continue;
       const title = isWatched
         ? undefined
-        : (automationTitle(delivery, at ?? (yield* Clock.currentTimeMillis)) ??
+        : ((session.isMain
+            ? undefined
+            : automationTitle(delivery, at ?? (yield* Clock.currentTimeMillis))) ??
           sessionTitle(session) ??
           agent);
-      announce(key, id, { title, deliveredAt: at, delivery });
+      const isQuiet = session.isMain === true && isNotice(rows.find((m) => runOf(m) === id));
+      announce(key, id, {
+        title,
+        deliveredAt: at,
+        delivery: isQuiet ? { kind: "message", quiet: true } : delivery,
+      });
     }
   });
 
@@ -421,6 +428,9 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
       const runs = read.onlyNeedsCursor ? [] : unseenRuns(reading, read, delivered.get(key));
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
+          const ownTitle = row.isMain === true ? sessionTitle(row) : undefined;
+          // Before its runs, whose notifications say it.
+          if (ownTitle && reading.cursor) watching?.read?.(key, reading.cursor, ownTitle);
           if (runs.length > 0) {
             names ??= yield* agentNames(g);
             started.add(key);
@@ -430,7 +440,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
           readAt.set(key, reading.changedAt);
           const readTo = cursorOf(read.sessionId, read.rows);
           if (reading.isWatched && readTo && readTo !== reading.cursor)
-            watching?.read?.(key, readTo);
+            watching?.read?.(key, readTo, ...(ownTitle ? [ownTitle] : []));
         }),
       );
     }
