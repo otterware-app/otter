@@ -3,7 +3,7 @@ import { layerTracer } from "@sentry/effect/tracer";
 import * as ErrorReporter from "effect/ErrorReporter";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
-import { reportLog } from "./error-reports.ts";
+import { reportLog, wasLogged } from "./error-reports.ts";
 
 const reporter: ErrorReporter.ErrorReporter = {
   [ErrorReporter.TypeId]: ErrorReporter.TypeId,
@@ -11,7 +11,8 @@ const reporter: ErrorReporter.ErrorReporter = {
     for (const reason of cause.reasons) {
       if (reason._tag === "Interrupt") continue;
       const error = reason._tag === "Fail" ? reason.error : reason.defect;
-      if (ErrorReporter.isIgnored(error)) continue;
+      // RpcServer reports every failed call, also one its handler chose to log as a warning.
+      if (ErrorReporter.isIgnored(error) || wasLogged(error)) continue;
       reportLog("error", "effect", error instanceof Error ? error.message : "Effect failed", error);
     }
   },
