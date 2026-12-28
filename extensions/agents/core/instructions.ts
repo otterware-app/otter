@@ -1,6 +1,6 @@
 import type { AgentAccess } from "@otter/contracts/agent-tokens";
 
-export const TOOL_INSTRUCTIONS = [
+const TOOL_INSTRUCTIONS = [
   "Use list_connections to find connected services and check each resource's grant, availability and missing permissions. If a resource needs authorization, direct the user to Settings → Accounts.",
   "Use Otter's mail and calendar tools when available. They include list_accounts, search_mail, list_threads, get_thread, get_attachment, update_threads, save_draft, send_email, list_events and create_event.",
   "The app's color themes are yours too: list_themes, get_theme, save_theme (make a theme or change one; changing a built-in makes a copy) and use_theme. Pick colors that keep text readable.",
@@ -29,9 +29,3 @@ export function connectedAgentInstructions(access: AgentAccess): string {
     .filter(Boolean)
     .join("\n");
 }
-
-/** For an agent on a gateway elsewhere, given Otter's tools by the app open on the user's devices. */
-export const REMOTE_TOOL_INSTRUCTIONS = [
-  "Otter is the user's app for their mail, calendar and agents. While it's open on one of their devices, its tools act there:",
-  TOOL_INSTRUCTIONS,
-].join("\n");

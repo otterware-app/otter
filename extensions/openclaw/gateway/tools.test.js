@@ -28,6 +28,17 @@ describe("Otter's tools on the gateway", () => {
     });
   });
 
+  it("briefs the agent as the device with the most tools does, while it's there", async () => {
+    let t = 0;
+    const tools = createToolBroker({ now: () => t });
+    await tools.next({ device: "web", tools: mail, instructions: "Mail.", waitMs: 0 });
+    await tools.next({ device: "mac", tools: mac, instructions: "Mail and browser.", waitMs: 0 });
+    expect(tools.instructions()).toBe("Mail and browser.");
+    t += POLL_MS * 2;
+    await tools.next({ device: "web", tools: mail, instructions: "Mail.", waitMs: 0 });
+    expect(tools.instructions()).toBe("Mail.");
+  });
+
   it("hands a call to the device asking, and answers with what it says", async () => {
     const tools = createToolBroker();
     const polled = tools.next({ device: "mac", tools: mac, waitMs: POLL_MS });
