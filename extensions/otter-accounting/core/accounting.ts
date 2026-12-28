@@ -177,7 +177,11 @@ const call = Effect.fnUntraced(function* <T>(
 const json = (response: HttpClientResponse.HttpClientResponse) =>
   response.json.pipe(
     Effect.mapError(
-      () => new OperationFailed({ message: "Otter Accounting returned an unreadable response." }),
+      () =>
+        new OperationFailed({
+          message: "Otter Accounting returned an unreadable response.",
+          reason: "unreadable_answer",
+        }),
     ),
   );
 

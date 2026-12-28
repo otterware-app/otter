@@ -77,7 +77,7 @@ it.effect(
           }),
           expect.objectContaining({
             message: "ProviderRefused",
-            fingerprint: ["ProviderRefused"],
+            fingerprint: ["ProviderRefused", "scope:sync", "provider:gmail"],
             level: "error",
             tags: expect.objectContaining({ provider: "gmail", scope: "sync" }),
             breadcrumbs: expect.arrayContaining([

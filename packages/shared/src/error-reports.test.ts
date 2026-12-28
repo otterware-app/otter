@@ -2,7 +2,14 @@ import { it } from "@effect/vitest";
 import { describe, expect, vi } from "vite-plus/test";
 import * as ErrorReporter from "effect/ErrorReporter";
 import * as Effect from "effect/Effect";
-import { ProviderOffline, ProviderRateLimited, ProviderSignedOut } from "@otter/contracts/failures";
+import {
+  OperationFailed,
+  ProviderOffline,
+  ProviderRateLimited,
+  ProviderRefused,
+  ProviderSignedOut,
+  withCause,
+} from "@otter/contracts/failures";
 import { effectReports } from "./effect-reports.ts";
 import type { ErrorEvent, Event, TransactionEvent } from "@sentry/core";
 
@@ -35,13 +42,14 @@ describe("reportLog", () => {
     expect(sentry.captureException).toHaveBeenCalledWith(error, {
       tags: { provider: "imap", server: "other", scope: "handlers" },
       contexts: { log: { message: "gmail:updateLabel failed" } },
+      fingerprint: ["{{ default }}", "scope:handlers", "provider:imap"],
     });
 
     reportLog("error", "sync", "the label list came back empty");
     expect(sentry.captureMessage).toHaveBeenCalledWith("the label list came back empty", {
       level: "error",
       tags: { scope: "sync" },
-      fingerprint: ["sync", "the label list came back empty"],
+      fingerprint: ["the label list came back empty", "scope:sync"],
     });
   });
 });
@@ -69,7 +77,7 @@ it.effect("uses the failure name, severity and safe tags in both reporting paths
       [
         "FolderFailure",
         {
-          fingerprint: ["FolderFailure"],
+          fingerprint: ["FolderFailure", "scope:effect", "provider:imap"],
           tags: { failure: "FolderFailure", scope: "effect", provider: "imap" },
           level: "warning",
         },
@@ -119,6 +127,37 @@ it.effect("doesn't report a failure again once it was logged below an error", ()
   }),
 );
 
+it("tells failures of one kind apart by where and why they happened, never by their words", () => {
+  sentry.captureMessage.mockClear();
+  const report = (error: Error, tags: Record<string, string>) =>
+    reportLog("error", "handlers", "private", { error, tags });
+  const wrapped = (cause: Error) => withCause(new OperationFailed({ message: "private" }), cause);
+  const full = Object.assign(new Error("private.pdf"), { code: "ENOSPC" });
+  report(new OperationFailed({ message: "private", reason: "sign_in_refresh" }), {
+    provider: "gmail",
+    operation: "gmail:labels",
+  });
+  report(new OperationFailed({ message: "private", reason: "sign_in_refresh" }), {
+    provider: "gmail",
+    operation: "gmail:sendMessage",
+  });
+  report(wrapped(withCause(new Error("private"), full)), { provider: "gmail" });
+  report(wrapped(new TypeError("private")), { provider: "imap" });
+  report(wrapped(Object.assign(new Error("private"), { code: "private-token" })), {});
+  report(new ProviderRefused({ message: "private", status: 400, code: "private-code" }), {});
+  report(Object.assign(new Error("x"), { _tag: "OddFailure", reason: "private_words" }), {});
+  expect(sentry.captureMessage.mock.calls.map(([, { fingerprint }]) => fingerprint)).toEqual([
+    ["OperationFailed", "scope:handlers", "provider:gmail", "reason:sign_in_refresh"],
+    ["OperationFailed", "scope:handlers", "provider:gmail", "cause:ENOSPC"],
+    ["OperationFailed", "scope:handlers", "provider:imap", "cause:TypeError"],
+    ["OperationFailed", "scope:handlers"],
+    ["ProviderRefused", "scope:handlers", "status:400"],
+    ["OddFailure", "scope:handlers"],
+  ]);
+  expect(sentry.captureMessage.mock.calls[0]![1].tags.operation).toBe("gmail:labels");
+  expect(JSON.stringify(sentry.captureMessage.mock.calls)).not.toContain("private");
+});
+
 it("keeps named provider warnings private and limits repeats for ten minutes", () => {
   using now = vi.spyOn(Date, "now").mockReturnValue(1000);
   sentry.captureMessage.mockClear();
@@ -167,7 +206,7 @@ it("removes the exception and its fields from an SDK capture before checking con
   expect(allowed).toHaveBeenCalledWith(
     expect.objectContaining({
       message: "StorageFailure",
-      fingerprint: ["StorageFailure"],
+      fingerprint: ["StorageFailure", "provider:imap"],
       tags: { provider: "imap", failure: "StorageFailure" },
     }),
   );

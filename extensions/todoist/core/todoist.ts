@@ -140,7 +140,10 @@ const refusals: Record<number, string> = {
   400: "Todoist could not accept this task. Check the task fields or filter expression.",
 };
 const unreadable = () =>
-  new OperationFailed({ message: "Todoist returned an unreadable response. Try again shortly." });
+  new OperationFailed({
+    message: "Todoist returned an unreadable response. Try again shortly.",
+    reason: "unreadable_answer",
+  });
 const request = Effect.fnUntraced(function* <T>(
   decode: (value: unknown) => Effect.Effect<T, S.SchemaError>,
   path: string,

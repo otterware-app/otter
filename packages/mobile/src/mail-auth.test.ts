@@ -286,3 +286,18 @@ it("only returns a Google identity token after a completed native sign-in", asyn
   await expect(Effect.runPromise(auth.signInForIdToken!())).rejects.toThrow(SignInCancelledError);
   await expect(Effect.runPromise(auth.signInForIdToken!())).resolves.toBe("id");
 });
+
+it.each([
+  ["Couldn't refresh the Google sign-in. Try again.", "OperationFailed", "sign_in_refresh"],
+  ["Couldn't reach Google to refresh the sign-in: network error -1001.", "ProviderOffline"],
+])("says a token failed in the sign-in refresh: %s", async (message, _tag, reason?: string) => {
+  const auth = mailGoogleAuth();
+  await Effect.runPromise(auth.load());
+  for (const forceRefresh of [false, true]) {
+    bridge.mailToken.mockRejectedValueOnce(new Error(message));
+    const error = await Effect.runPromise(
+      Effect.flip(auth.getAccessToken(email, { forceRefresh })),
+    );
+    expect(error).toMatchObject({ _tag, message, ...(reason ? { reason } : {}) });
+  }
+});

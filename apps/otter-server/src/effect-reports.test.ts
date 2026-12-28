@@ -77,7 +77,10 @@ it.effect("keeps Effect spans and failures on the requesting app's Cloudflare tr
       },
     ]);
     expect(sent.errors).toMatchObject([
-      { contexts: { trace: { trace_id: trace } }, fingerprint: ["ProviderRefused"] },
+      {
+        contexts: { trace: { trace_id: trace } },
+        fingerprint: expect.arrayContaining(["ProviderRefused"]),
+      },
     ]);
     expect(JSON.stringify(sent)).not.toMatch(/private-fixture|fixture-secret/);
   }),

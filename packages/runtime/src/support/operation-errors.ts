@@ -26,7 +26,12 @@ export function operationFailure(error: Error): BackendFailure {
 export function reportFailure(channel: string, params: unknown, error: unknown) {
   const failure = error instanceof Error ? operationFailure(error) : undefined;
   if (failure?._tag === "OperationFailed" && Predicate.isTagged(failure.cause, "UserError"))
-    return logger.failure("handlers", `${channel} failed`, failure.cause, reportTags(params));
+    return logger.failure(
+      "handlers",
+      `${channel} failed`,
+      failure.cause,
+      reportTags(channel, params),
+    );
   if (Predicate.isTagged(failure?.cause, "SyncCancelled")) return;
   if (
     failure?._tag === "AccountChanged" ||
@@ -35,16 +40,16 @@ export function reportFailure(channel: string, params: unknown, error: unknown) 
   )
     logger.info("handlers", `${channel}: ${failure._tag}`, {
       error: failure,
-      tags: reportTags(params),
+      tags: reportTags(channel, params),
     });
   else if (failure?._tag !== "SignInCancelledError" && !Predicate.isTagged(error, "SyncCancelled"))
-    logger.failure("handlers", `${channel} failed`, error, reportTags(params));
+    logger.failure("handlers", `${channel} failed`, error, reportTags(channel, params));
 }
 
-function reportTags(params: unknown): ReportTags | undefined {
+function reportTags(operation: string, params: unknown): ReportTags {
   const accountId = (params as { accountId?: unknown } | null)?.accountId;
-  if (typeof accountId !== "string" || !isAccountId(accountId)) return undefined;
+  if (typeof accountId !== "string" || !isAccountId(accountId)) return { operation };
   const provider = providerKindOf(accountId);
-  if (provider !== "imap") return { provider };
-  return { provider, server: knownImapServer(imapHostOf(accountId)) };
+  if (provider !== "imap") return { operation, provider };
+  return { operation, provider, server: knownImapServer(imapHostOf(accountId)) };
 }

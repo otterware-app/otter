@@ -46,7 +46,7 @@ it.effect("forwards scrubbed Effect transactions and one report per error to the
     const traceId = transaction?.contexts?.trace?.trace_id;
     expect(events.find((event) => event.level === "warning")).toMatchObject({
       message: "ProviderOffline",
-      fingerprint: ["ProviderOffline"],
+      fingerprint: expect.arrayContaining(["ProviderOffline", "provider:gmail"]),
       tags: { provider: "gmail" },
       contexts: { trace: { trace_id: traceId } },
     });

@@ -244,7 +244,10 @@ export const askGmail = <A>(
       answer(value).pipe(
         Effect.mapError(
           () =>
-            new OperationFailed({ message: "Gmail answered in a way Otter doesn't understand." }),
+            new OperationFailed({
+              message: "Gmail answered in a way Otter doesn't understand.",
+              reason: "unreadable_answer",
+            }),
         ),
       ),
     ),

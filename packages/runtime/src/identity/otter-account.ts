@@ -211,7 +211,10 @@ function setSession(next: Session | null, expected: symbol, end?: "expired" | "s
       if (next) {
         if (!next.user?.id)
           return yield* Effect.fail(
-            new OperationFailed({ message: "The relay didn't return a session." }),
+            new OperationFailed({
+              message: "The relay didn't return a session.",
+              reason: "no_session",
+            }),
           );
         // Don't discard a local copy for a login the keychain couldn't save.
         yield* persist(next);
@@ -416,7 +419,7 @@ export const signIn = Effect.fnUntraced(function* (authorize: () => Effect.Effec
   );
   if (!data || !("user" in data) || (!token && !usesCookie())) {
     return yield* Effect.fail(
-      new OperationFailed({ message: "The relay didn't return a session." }),
+      new OperationFailed({ message: "The relay didn't return a session.", reason: "no_session" }),
     );
   }
   const { user } = data;

@@ -47,6 +47,7 @@ describe("a handler that fails", () => {
   });
 
   it("says what kind of mailbox it failed in, never which server a custom domain uses", async () => {
+    const operation = "test:mailbox";
     handle("test:mailbox", () => {
       throw new Error("Only your own folders can be renamed.");
     });
@@ -55,17 +56,19 @@ describe("a handler that fails", () => {
       await callHandler("test:mailbox", params);
       return logger.failure.mock.calls[0]![3];
     };
-    expect(await tagsFor({ accountId: "me@gmail.com" })).toEqual({ provider: "gmail" });
+    expect(await tagsFor({ accountId: "me@gmail.com" })).toEqual({ operation, provider: "gmail" });
     expect(await tagsFor({ accountId: "me@icloud.com" })).toEqual({
+      operation,
       provider: "imap",
       server: "imap.mail.me.com",
     });
     expect(await tagsFor({ accountId: "me@smith-family.com" })).toEqual({
+      operation,
       provider: "imap",
       server: "other",
     });
-    expect(await tagsFor({ accountId: "someone@else.com" })).toBeUndefined();
-    expect(await tagsFor(undefined)).toBeUndefined();
+    expect(await tagsFor({ accountId: "someone@else.com" })).toEqual({ operation });
+    expect(await tagsFor(undefined)).toEqual({ operation });
   });
 
   it("returns a cancelled read without reporting a failure when a mailbox is removed", async () => {

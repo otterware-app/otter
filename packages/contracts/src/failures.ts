@@ -47,8 +47,17 @@ export class ExtensionUnavailable extends S.TaggedError<ExtensionUnavailable>()(
   "ExtensionUnavailable",
   { message: S.String },
 ) {}
+/** Why an operation failed, in words an error report may carry. */
+export const FailureReason = S.Literals([
+  "unreadable_answer",
+  "sign_in_refresh",
+  "no_id_token",
+  "no_session",
+  "session_changed",
+]);
 export class OperationFailed extends S.TaggedError<OperationFailed>()("OperationFailed", {
   message: S.String,
+  reason: S.optional(FailureReason),
 }) {}
 export class BackendStopped extends S.TaggedError<BackendStopped>()("BackendStopped", {}) {
   override readonly message = "Otter's backend has stopped.";

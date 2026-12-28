@@ -9,9 +9,11 @@ import {
   OperationFailed,
   ProviderSignedOut,
   SignInCancelledError,
+  withCause,
 } from "@otter/contracts/failures";
 import { backendState } from "@otter/runtime/scope";
 import * as accountStore from "@otter/runtime/connections/account-store";
+import { providerFailure } from "@otter/runtime/connections/provider-failure";
 import { attempt, evaluate } from "@otter/runtime/effects";
 import { broadcast } from "@otter/runtime/events";
 import { SIGNED_OUT_MESSAGE } from "@otter/runtime/identity/google";
@@ -21,6 +23,16 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
 import { native, type MailOAuthProvider } from "./native.ts";
+
+/** iOS says only in its message what stopped a refresh. */
+function refreshFailure(error: Error) {
+  const failure = providerFailure(error);
+  if (failure._tag !== "OperationFailed") return failure;
+  return withCause(
+    new OperationFailed({ message: failure.message, reason: "sign_in_refresh" }),
+    error,
+  );
+}
 
 type Refresh = { current(): boolean; result: Fiber.Fiber<string | null, Error> };
 
@@ -49,7 +61,9 @@ function mailboxAuth(provider: MailOAuthProvider, signedOutMessage: string) {
     const pending = forcedRefreshes.get(grant);
     if (pending?.current()) return yield* Fiber.join(pending.result);
     const result = yield* Effect.forkDetach(
-      attempt(() => native.mailToken(provider, key, false, true)),
+      attempt(() => native.mailToken(provider, key, false, true)).pipe(
+        Effect.mapError(refreshFailure),
+      ),
       { startImmediately: true },
     );
     forcedRefreshes.set(grant, { current, result });
@@ -67,7 +81,9 @@ function mailboxAuth(provider: MailOAuthProvider, signedOutMessage: string) {
     if (!grant) return yield* signedOut();
     const value = yield* force
       ? refreshAccessToken(key, grant, owner.current)
-      : attempt(() => native.mailToken(provider, key, id, false));
+      : attempt(() => native.mailToken(provider, key, id, false)).pipe(
+          Effect.mapError(refreshFailure),
+        );
     yield* evaluate(owner.assertActive);
     if (signIns.get(key) !== grant) return yield* signedOut();
     if (value) return value;
