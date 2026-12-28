@@ -47,6 +47,8 @@ nonisolated enum MailAuth: String {
         } catch is MailCredentialStore.LockTimeout {
             // Requests queue behind one refresh, which can outlast the wait when it retries a slow network.
             throw OAuthSignIn.Failure.message("Timed out waiting for another \(provider) request. Check the network and try again.")
+        } catch is MailCredentialStore.Suspended {
+            throw OAuthSignIn.Failure.message("iOS paused Otter before it could reach \(provider). Check the network and try again.")
         } catch {
             throw OAuthSignIn.Failure.message("Couldn't refresh the \(provider) sign-in. Try again.")
         }

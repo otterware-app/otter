@@ -94,10 +94,11 @@ describe("an iPhone token refresh", () => {
       google: { getAccessToken: () => Effect.fail(new Error(message)) },
     } as unknown as Platform);
 
-  // What packages/mobile/ios/MailAuth.swift throws when the iPhone wakes offline.
+  // What packages/mobile/ios/MailAuth.swift throws when the iPhone wakes offline or runs out of background time.
   it.each([
     "Couldn't reach Google to refresh the sign-in: network error -1001.",
     "Timed out waiting for another Google request. Check the network and try again.",
+    "iOS paused Otter before it could reach Google. Check the network and try again.",
   ])("waits for the connection: %s", async (message) => {
     failRefresh(message);
     const err = await Effect.runPromise(listLabelNames("me@example.com")).catch((e: unknown) => e);

@@ -18,6 +18,11 @@ nonisolated enum MailCredentialStore {
         var errorDescription: String? { "Timed out waiting for another request on this iPhone." }
     }
 
+    /// iOS gave the app no more time in the background, so it may not hold the lock.
+    struct Suspended: LocalizedError {
+        var errorDescription: String? { "iOS paused Otter before it could use the mail credentials." }
+    }
+
     static func get(_ name: String) -> String? {
         try? read(name)
     }
@@ -90,10 +95,11 @@ nonisolated enum MailCredentialStore {
         guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
         let hold = LockHold(fd)
         defer { hold.release() }
-        guard await hold.keepAwake() else { throw CocoaError(.fileLocking) }
+        guard await hold.keepAwake() else { throw Suspended() }
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
         let deadline = ContinuousClock.now + .seconds(20)
         while let failure = hold.tryLock() {
+            if failure == EBADF { throw Suspended() }
             guard failure == EWOULDBLOCK else { throw CocoaError(.fileLocking) }
             guard ContinuousClock.now < deadline else { throw LockTimeout() }
             try await Task.sleep(for: .milliseconds(25))
