@@ -15,6 +15,7 @@ import {
   DetachedRow,
   DeliveryRow,
   ErrorRow,
+  SilentRow,
   ThinkingRow,
   WorkFoldRow,
   WorkingRow,
@@ -169,6 +170,7 @@ export function ChatTranscript({
               </div>
             </div>
           ) : null}
+          {layout?.silent && !row.detached ? <SilentRow /> : null}
           {row.detached ? <DetachedRow providerName={providerName} /> : null}
           {turn.error ? (
             <ErrorRow

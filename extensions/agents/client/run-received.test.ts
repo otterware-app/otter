@@ -51,3 +51,25 @@ it("knows a run read back with its session, so following it adds no second turn"
   ]);
   expect(turn.id).toBe("a-run:2");
 });
+
+it("keeps two steers in a row as you sent them when the run is read back", () => {
+  const steer = (key: string): ChatTurn[] => [
+    { id: `u-1-${key}`, role: "user", text: key, intent: "steer", startedAt: 7 },
+    { id: `a-1-${key}`, role: "assistant", text: "", items: [], startedAt: 7 },
+  ];
+  const turns = [...run.slice(0, 2), ...steer("x"), ...steer("y")];
+  const read = withTranscript(turns, "1", [
+    { role: "assistant", text: "Hello." },
+    { role: "user", text: "x" },
+    { role: "user", text: "y" },
+    { role: "assistant", text: "All done." },
+  ]);
+  expect(read.map((turn) => [turn.id, turn.intent])).toEqual([
+    ["u-1", undefined],
+    ["a-1", undefined],
+    ["u-1-x", "steer"],
+    ["u-1-y", "steer"],
+    ["a-1-y", undefined],
+  ]);
+  expect(read.at(-1)).toMatchObject({ startedAt: 7, items: [{ text: "All done." }] });
+});

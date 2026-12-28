@@ -35,7 +35,8 @@ import {
   DELIVERY_WRITTEN_MS,
 } from "./deliveries.ts";
 import { createBackground } from "./background.ts";
-import { runOf } from "./transcript.ts";
+import { openClawMessageText } from "./openclaw-stream.ts";
+import { copiedRun, isDelivery, runOf, transcript } from "./transcript.ts";
 import {
   agentNames,
   deliveredAt,
@@ -89,6 +90,18 @@ const readJob = read(
     ),
   }),
 );
+
+/** Whether a delivery is a copy of what a run of this chat said, which that run shows. */
+function repeatsReply(rows: Record<string, unknown>[], runId: string, sessionKey: string) {
+  const row = rows.find((m) => runOf(m) === runId);
+  const run = row && isDelivery(row) ? copiedRun(row) : undefined;
+  if (!row || !run) return false;
+  const text = openClawMessageText(row).trim();
+  return transcript(
+    rows.filter((m) => runOf(m) === run),
+    sessionKey,
+  ).some((said) => said.role === "assistant" && said.text.trim() === text);
+}
 
 export function createWatcher({ connection, activity, turns, listeners, closeListeners }: Session) {
   const { gateway } = connection;
@@ -382,6 +395,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
       const at = deliveredAt(rows, id);
       const delivery = yield* deliveryOf(g, rows, id, key, names);
       if (connection.version !== version) return;
+      if (repeatsReply(rows, id, key)) continue;
       const title = isWatched
         ? undefined
         : (automationTitle(delivery, at ?? (yield* Clock.currentTimeMillis)) ??
@@ -482,8 +496,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
       return { kind: "message", ...(from && { from }), ...(source && { sessionId: source }) };
     }
     // The message tool's copy of a reply a turn of this chat sent (`<run>:message-tool:…`): its answer.
-    const key = String(Option.getOrUndefined(decodeRow(row?.__openclaw))?.idempotencyKey);
-    const sender = /^(.+?):message-tool:/.exec(key)?.[1];
+    const sender = copiedRun(row);
     if (sender && rows.some((m) => runOf(m) === sender)) return undefined;
     const agent = names.get(agentOf(sessionKey));
     return { kind: "message", ...(agent && { from: agent }) };

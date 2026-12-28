@@ -34,6 +34,8 @@ export function splitAnswer(items: ChatTurnItem[]): { work: ChatTurnItem[]; answ
   };
 }
 
+export const NO_REPLY = "Finished without writing a reply.";
+
 export function formatDuration(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
   if (total < 60) return `${total}s`;
@@ -56,6 +58,8 @@ export type ReplyLayout = {
    * sent while it answered can split it across replies).
    */
   answers: boolean;
+  /** The end of a run your message started, that wrote nothing back: said, so it isn't taken for lost. */
+  silent: boolean;
   /** Written for a call, and said since by the voice in its own words: its answer folds too. */
   heard: boolean;
   /**
@@ -67,7 +71,11 @@ export type ReplyLayout = {
   stepping: boolean;
 };
 
-type Run = { replies: { turn: ChatTurn; steer: ChatTurn | null }[] };
+type Run = {
+  replies: { turn: ChatTurn; steer: ChatTurn | null }[];
+  /** You wrote what started it. */
+  asked: boolean;
+};
 
 /**
  * A run is the reply to a message and the replies to the steers sent into it. What's said in a
@@ -77,18 +85,26 @@ function runsOf(turns: ChatTurn[]): Run[] {
   const runs: Run[] = [];
   let current: Run | null = null;
   let steer: ChatTurn | null = null;
+  let asked = false;
   for (const turn of turns) {
     if (turn.spoken) {
-      if (turn.role === "assistant") runs.push({ replies: [{ turn, steer: null }] });
+      asked = false;
+      if (turn.role === "assistant") runs.push({ replies: [{ turn, steer: null }], asked });
       continue;
     }
     if (turn.role === "user") {
       if (current && isSteer(turn)) steer = turn;
-      else current = steer = null;
+      else {
+        current = steer = null;
+        asked = true;
+      }
       continue;
     }
     if (current && steer && !turn.delivered) current.replies.push({ turn, steer });
-    else runs.push((current = { replies: [{ turn, steer: null }] }));
+    else {
+      runs.push((current = { replies: [{ turn, steer: null }], asked }));
+      asked = false;
+    }
     steer = null;
   }
   return runs;
@@ -125,7 +141,13 @@ export function layoutReplies(
     const base = { live, working: false, fold: null, foldedUnder: null };
     const idle = { thinking: false, stepping: false };
     replies.forEach((turn, index) =>
-      layouts.set(turn.id, { ...base, ...idle, answers: index >= lastStep, heard: false }),
+      layouts.set(turn.id, {
+        ...base,
+        ...idle,
+        answers: index >= lastStep,
+        silent: false,
+        heard: false,
+      }),
     );
     if (live) {
       const tail = shownItems(last).at(-1);
@@ -142,6 +164,12 @@ export function layoutReplies(
       continue;
     }
     if (replies.some((turn) => turn.error)) continue;
+    const wroteBack = replies.some(
+      (turn) =>
+        layouts.get(turn.id)!.answers && (splitAnswer(shownItems(turn)).answer || turn.text),
+    );
+    if (run.asked && last.finishedAt && !wroteBack)
+      layouts.set(last.id, { ...layouts.get(last.id)!, silent: true });
     // What a call asked of the agent, once the voice has said it: its written answer folds too.
     if (replies.every((turn) => heard.has(turn.id)))
       replies.forEach((turn) =>

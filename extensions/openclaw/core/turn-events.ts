@@ -14,6 +14,7 @@ interface RunLifecycle {
   showedActivity(): void;
   started(runId: string): void;
   ended(yielded: boolean): void;
+  failed(message: string): void;
 }
 
 const rowOrigin = S.Struct({
@@ -94,6 +95,7 @@ export function createTurnListener(
 
   function onItem(item: Payload): void {
     const ended = item.phase === "end";
+    if (item.kind === "tool") steps.uses(item.name);
     if (item.kind === "preamble" && typeof item.progressText === "string")
       turn.text.preamble(stringOf(item.itemId), item.progressText, ended);
     else if (item.kind === "tool" && ended && typeof item.toolCallId === "string")
@@ -119,8 +121,7 @@ export function createTurnListener(
       run.ended(payload.yielded === true);
     },
     aborted: () => turn.finish({ requestId, type: "error", message: "cancelled" }),
-    error: ({ errorMessage }) =>
-      turn.finish({ requestId, type: "error", message: runError(errorMessage) }),
+    error: ({ errorMessage }) => run.failed(runError(errorMessage)),
   };
 
   function recordRunEdge(event: string, payload: Payload): void {

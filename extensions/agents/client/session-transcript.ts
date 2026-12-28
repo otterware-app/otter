@@ -41,6 +41,22 @@ export function turnsFromMessages(messages: ChatSessionMessage[]): ChatTurn[] {
   return turns.filter((t) => t.role === "user" || (t.items?.length ?? 0) > 0);
 }
 
+/**
+ * The messages you steered a run with, as you sent them, with the replies after them: the record has
+ * one reply after two in a row, where the chat has one after each.
+ */
+function withSteers(recorded: ChatTurn[], local: ChatTurn[]): ChatTurn[] {
+  const steers = local.filter((t) => t.role === "user");
+  if (steers.length !== recorded.filter((t) => t.role === "user").length) return recorded;
+  let steer: ChatTurn | undefined;
+  return recorded.map((turn) => {
+    if (turn.role === "user") return (steer = steers.shift()!);
+    if (!steer) return turn;
+    const reply = local.find((t) => t.id === steer!.id.replace(/^u-/, "a-"));
+    return { ...turn, ...(reply && { id: reply.id, startedAt: reply.startedAt }) };
+  });
+}
+
 export function withTranscript(
   turns: ChatTurn[],
   requestId: string,
@@ -64,10 +80,13 @@ export function withTranscript(
     );
   } else {
     // The turn keeps its id (a run of the agent's own is known by it).
-    next = recorded.map((t, i) =>
-      i === 0 && t.role === "assistant"
-        ? { ...t, id: local[0]?.role === "assistant" ? local[0].id : t.id, startedAt }
-        : t,
+    next = withSteers(
+      recorded.map((t, i) =>
+        i === 0 && t.role === "assistant"
+          ? { ...t, id: local[0]?.role === "assistant" ? local[0].id : t.id, startedAt }
+          : t,
+      ),
+      local,
     );
   }
   if (next[next.length - 1]?.role !== "assistant")

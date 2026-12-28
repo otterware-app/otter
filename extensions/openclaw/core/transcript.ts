@@ -1,4 +1,6 @@
 import { openClawStep, type ChatSessionMessage, type ToolStep } from "@otter/core/extension-kit";
+import * as Option from "effect/Option";
+import * as S from "effect/Schema";
 import { openClawMessageText as textOf } from "./openclaw-stream.ts";
 import {
   isRequest,
@@ -23,7 +25,70 @@ export const isCompaction = (row: Record<string, unknown>) =>
 /** A compaction is known by its item, the same in its events and its row. */
 export const compactionId = (item: unknown) => `compaction:${String(item)}`;
 
-export function transcript(messages: Record<string, unknown>[]): ChatSessionMessage[] {
+export const MESSAGE_TOOL = "message";
+
+const decodeSend = S.decodeUnknownOption(
+  S.Struct({
+    action: S.Literal("send"),
+    message: S.String,
+    final: S.optional(S.Unknown),
+  }),
+);
+const decodeSent = S.decodeUnknownOption(
+  S.fromJsonString(S.Struct({ to: S.String, deliveryStatus: S.Literal("sent") })),
+);
+
+/**
+ * What the agent told you with its message tool rather than in its reply, as it does when a helper
+ * it waited on wakes it. The gateway keeps no other copy of what it sends to the chat it's in.
+ */
+export function saidHere(
+  sessionKey: string | undefined,
+  name: unknown,
+  args: unknown,
+  output: string,
+): { text: string; final: boolean } | undefined {
+  if (name !== MESSAGE_TOOL || !sessionKey) return undefined;
+  const to = Option.getOrUndefined(decodeSent(output))?.to;
+  if (to !== `chat:${sessionKey}`) return undefined;
+  const send = Option.getOrUndefined(decodeSend(args));
+  const text = send?.message.trim();
+  return text ? { text, final: send?.final === true } : undefined;
+}
+
+/** The run a message tool's copy (`[outbound-delivery:]<run>:message-tool:…`) is of. */
+export const copiedRun = (row: Record<string, unknown> | undefined) => {
+  const key = (row?.__openclaw as { idempotencyKey?: unknown } | undefined)?.idempotencyKey;
+  return /^(?:outbound-delivery:)?(.+?):message-tool:/.exec(String(key))?.[1];
+};
+
+const callsIn = (messages: Record<string, unknown>[]) =>
+  new Map(
+    messages.flatMap((m) =>
+      m.role === "assistant" && Array.isArray(m.content)
+        ? (m.content as Record<string, unknown>[])
+            .filter((part) => part.type === "toolCall")
+            .map((part) => [part.id, part] as const)
+        : [],
+    ),
+  );
+
+/** Whether a run ended by sending you its answer: the gateway can still call it failed for not writing one. */
+export function answeredHere(messages: Record<string, unknown>[], sessionKey: string): boolean {
+  const calls = callsIn(messages);
+  return messages.some(
+    (m) =>
+      m.role === "toolResult" &&
+      saidHere(sessionKey, m.toolName, calls.get(m.toolCallId)?.arguments, textOf(m))?.final,
+  );
+}
+
+/** `sessionKey`: the chat's own, to know what was sent to it. */
+export function transcript(
+  messages: Record<string, unknown>[],
+  sessionKey?: string,
+): ChatSessionMessage[] {
+  const calls = callsIn(messages);
   const unshown = new Set(
     messages.flatMap((m) => {
       const meta = m.__openclaw as { toolOutput?: { source?: string } } | undefined;
@@ -35,6 +100,15 @@ export function transcript(messages: Record<string, unknown>[]): ChatSessionMess
         .map((part) => part.id);
     }),
   );
+  const sentIn = (m: Record<string, unknown>) =>
+    saidHere(sessionKey, m.toolName, calls.get(m.toolCallId)?.arguments, textOf(m));
+  // Its copy can come before the tool's result.
+  const said = new Set(
+    messages.flatMap((m) => {
+      const sent = m.role === "toolResult" ? sentIn(m) : undefined;
+      return sent ? [`${String(runOf(m))}:${sent.text}`] : [];
+    }),
+  );
   return messages.flatMap((m): ChatSessionMessage[] => {
     if (isCompaction(m)) return [{ role: "assistant", text: "", toolCalls: [COMPACTION] }];
     const received = receivedIn(m);
@@ -43,16 +117,22 @@ export function transcript(messages: Record<string, unknown>[]): ChatSessionMess
       return [{ role: "system", ...received, ...(run ? { run } : { steered: true }) }];
     }
     if (m.role === "user") return isYours(m) ? [{ role: "user", text: textOf(m) }] : [];
-    if (m.role === "toolResult")
-      return unshown.has(m.toolCallId)
-        ? []
-        : [{ role: "tool", text: textOf(m), toolName: String(m.toolName ?? "") }];
+    if (m.role === "toolResult") {
+      if (unshown.has(m.toolCallId)) return [];
+      const text = textOf(m);
+      const sent = sentIn(m);
+      return [
+        { role: "tool", text, toolName: String(m.toolName ?? "") },
+        ...(sent ? [{ role: "assistant" as const, text: sent.text }] : []),
+      ];
+    }
     if (m.role !== "assistant") return [];
     const toolCalls = (Array.isArray(m.content) ? (m.content as Record<string, unknown>[]) : [])
       .filter((part) => part.type === "toolCall" && !unshown.has(part.id))
       .map((part) => openClawStep(String(part.name ?? "tool"), part.arguments));
     const text = isDelivery(m) ? withoutInspectLink(textOf(m)) : textOf(m);
     if (!text && toolCalls.length === 0) return [];
+    if (isDelivery(m) && said.has(`${copiedRun(m)}:${text.trim()}`)) return [];
     return [{ role: "assistant", text, ...(toolCalls.length > 0 ? { toolCalls } : {}) }];
   });
 }

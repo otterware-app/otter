@@ -10,7 +10,7 @@ import {
   SendIcon,
 } from "lucide-react";
 import { type ChatTurn } from "../../client/chat-store.ts";
-import { formatDuration } from "../../client/chat-runs.ts";
+import { formatDuration, NO_REPLY } from "../../client/chat-runs.ts";
 import { deliveryLabel, isScheduled } from "../../client/transcript.ts";
 import { Button } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
@@ -89,6 +89,10 @@ export function DetachedRow({ providerName }: { providerName: string }) {
       </div>
     </div>
   );
+}
+
+export function SilentRow() {
+  return <p className="px-1 py-2 text-sm text-muted-foreground">{NO_REPLY}</p>;
 }
 
 /** The end of the run in flight while no step runs. */

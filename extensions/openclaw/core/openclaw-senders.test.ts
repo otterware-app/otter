@@ -390,3 +390,182 @@ describe("what another session sends the agent", () => {
     expect(started).toHaveLength(1);
   });
 });
+
+describe("an answer the agent gave with its message tool", () => {
+  const call = (id: string, args: object) => ({
+    role: "assistant",
+    content: [{ type: "toolCall", id, name: "message", arguments: { action: "send", ...args } }],
+    __openclaw: { runId: "announce:1", recordTimestampMs: 2 },
+  });
+  const result = (id: string, to: string, deliveryStatus = "sent") => ({
+    role: "toolResult",
+    toolCallId: id,
+    toolName: "message",
+    content: [{ type: "text", text: JSON.stringify({ channel: "otter", to, deliveryStatus }) }],
+    __openclaw: { runId: "announce:1" },
+  });
+  const here = `chat:${HERE}`;
+  const said = (rows: object[]) =>
+    transcript(rows as Record<string, unknown>[], HERE)
+      .filter((m) => m.role === "assistant" && m.text)
+      .map((m) => m.text);
+
+  it("is said in this chat, whether it names it or not", () => {
+    expect(said([call("m", { message: "All moored.", final: true }), result("m", here)])).toEqual([
+      "All moored.",
+    ]);
+    expect(said([call("m", { message: "All moored.", target: here }), result("m", here)])).toEqual([
+      "All moored.",
+    ]);
+  });
+
+  it.each([
+    ["went to another chat", result("m", "chat:agent:pine:otter-mail:other")],
+    ["went to a new one", result("m", "chat:new")],
+    ["failed", result("m", here, "failed")],
+    ["is still going", undefined],
+  ])("isn't when it %s", (_name, end) => {
+    expect(said([call("m", { message: "Hello" }), ...(end ? [end] : [])])).toEqual([]);
+  });
+
+  it("shows once live, after the step that sent it", async () => {
+    gateway(() => ({
+      messages: [mine("req-1", "Hello")],
+      sessionInfo: { activeRunIds: ["req-1"] },
+    }));
+    const events: ChatEvent[] = [];
+    const ended = Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: HERE }, settings, (e) => events.push(e)),
+    );
+    await vi.waitFor(() => expect(events.some((e) => e.type === "transcript")).toBe(true));
+    const tool = (data: object) =>
+      fixture.onEvent({
+        event: "agent",
+        payload: { sessionKey: HERE, runId: "req-1", stream: "tool", data },
+      });
+    const args = { action: "send", message: "All moored.", final: true };
+    const end = {
+      phase: "result",
+      toolCallId: "m",
+      result: { content: result("m", here).content },
+    };
+    tool({ phase: "start", toolCallId: "m", name: "message", args });
+    tool(end);
+    tool(end);
+    const live = events.filter((e) => e.type !== "transcript");
+    openclaw.shutdown();
+    await ended;
+    expect(live.map((e) => e.type)).toEqual(["tool", "toolResult", "text"]);
+    expect(live.at(-1)).toMatchObject({ type: "text", id: "said:m", text: "All moored." });
+  });
+
+  it.each([
+    ["ends", { state: "final", message: {} }],
+    ["is called failed for writing no reply", { state: "error", errorMessage: "No result." }],
+  ])("is read back when the gateway only named the tool, and the run %s", async (_name, end) => {
+    let messages: object[] = [mine("req-1", "Hello")];
+    fixture.request.mockImplementation(async (method: string) => {
+      if (method === "chat.send") return { runId: "req-1" };
+      if (method === "chat.history") return { sessionId: "t", messages, sessionInfo: {} };
+      return method === "question.list" ? { questions: [] } : {};
+    });
+    const events: ChatEvent[] = [];
+    const ended = Effect.runPromise(
+      openclaw.sendTurn({ requestId: "req-1", input: "Hello", sessionId: HERE }, settings, (e) =>
+        events.push(e),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(fixture.request).toHaveBeenCalledWith(
+        "question.list",
+        expect.anything(),
+        expect.anything(),
+      ),
+    );
+    const emit = (event: string, payload: object) =>
+      fixture.onEvent({ event, payload: { sessionKey: HERE, runId: "req-1", ...payload } });
+    const item = { kind: "tool", name: "message", toolCallId: "m", itemId: "m" };
+    emit("agent", { stream: "item", data: { ...item, phase: "start" } });
+    const inRun = { __openclaw: { runId: "req-1" } };
+    messages = [
+      ...messages,
+      { ...call("m", { message: "All moored.", final: true }), ...inRun },
+      { ...result("m", here), ...inRun },
+    ];
+    emit("agent", { stream: "item", data: { ...item, phase: "end", status: "failed" } });
+    emit("chat", end);
+    await ended;
+    expect(events.at(-1)?.type).toBe("done");
+    const read = events.findLast((e) => e.type === "transcript");
+    expect(read?.messages.at(-1)).toEqual({ role: "assistant", text: "All moored." });
+  });
+
+  it("says why when a restarted gateway gave the run up", async () => {
+    const note = {
+      role: "custom",
+      customType: "run-failed-before-reply",
+      display: true,
+      content: "OpenClaw did not resume this run after the Gateway restarted.",
+      __openclaw: { runId: "restart-resume:req-1" },
+    };
+    gateway(() => ({ messages: [mine("req-1", "Hello"), note] }));
+    const events: ChatEvent[] = [];
+    await Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: HERE }, settings, (e) => events.push(e)),
+    );
+    expect(events.at(-1)).toEqual({
+      requestId: "req-1",
+      type: "error",
+      message: `agent_error: ${note.content}`,
+    });
+  });
+
+  it.each(["announce:1:message-tool:m", "outbound-delivery:announce:1:message-tool:m:0"])(
+    "isn't repeated by the copy some gateways keep of it (%s)",
+    async (idempotencyKey) => {
+      const copy = {
+        ...delivered(undefined, "delivery-mirror"),
+        content: [{ type: "text", text: "All moored." }],
+        __openclaw: { id: "copy", idempotencyKey, recordTimestampMs: Date.now() },
+      };
+      const rows = [
+        mine("req-1", "Hello"),
+        call("m", { message: "All moored." }),
+        result("m", here),
+        copy,
+      ];
+      expect(said(rows)).toEqual(["All moored."]);
+      expect(said([rows[0], rows[1], copy, rows[2]])).toEqual(["All moored."]);
+      const started: AgentRun[] = [];
+      gateway(() => ({ messages: rows }));
+      openclaw.watch!(settings, [{ id: HERE, since: 0 }], (run) => started.push(run));
+      await vi.waitFor(() => expect(started).not.toHaveLength(0));
+      expect(started.map((run) => run.requestId)).toEqual(["run:announce:1"]);
+    },
+  );
+
+  it("shows when the run, picked up again after the tool ran, is then called failed", async () => {
+    let messages: object[] = [mine("req-1", "Hello")];
+    gateway(() => ({ messages, sessionInfo: { activeRunIds: ["req-1"] } }));
+    const events: ChatEvent[] = [];
+    const ended = Effect.runPromise(
+      openclaw.resume!({ requestId: "req-1", sessionId: HERE }, settings, (e) => events.push(e)),
+    );
+    await vi.waitFor(() => expect(events.some((e) => e.type === "transcript")).toBe(true));
+    const inRun = { __openclaw: { runId: "req-1" } };
+    messages = [
+      ...messages,
+      { ...call("m", { message: "All moored.", final: true }), ...inRun },
+      { ...result("m", here), ...inRun },
+    ];
+    fixture.onEvent({
+      event: "chat",
+      payload: { sessionKey: HERE, runId: "req-1", state: "error", errorMessage: "No result." },
+    });
+    await ended;
+    expect(events.at(-1)?.type).toBe("done");
+    expect(events.findLast((e) => e.type === "transcript")?.messages.at(-1)?.text).toBe(
+      "All moored.",
+    );
+  });
+});
