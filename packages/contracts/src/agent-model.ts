@@ -204,9 +204,10 @@ export type ChatSessionMessage = {
   toolName?: string;
   toolCalls?: ToolStep[];
   id?: string;
-  /** A `system` message someone else sent the agent: into the run going (`steered`), else it started one. */
+  /** A `system` message someone else sent the agent: into the run going (`steered`), else it started `run`. */
   sender?: ChatSender;
   steered?: true;
+  run?: string;
 };
 
 export type ChatAttachment = {

@@ -28,7 +28,9 @@ export function turnsFromMessages(messages: ChatSessionMessage[]): ChatTurn[] {
       const item: ChatTurnItem = { kind: "text", id: m.id, text: m.text, sender: m.sender };
       if (open && m.steered) open.items!.push(item);
       else {
-        open = { id: `h-${i}`, role: "assistant", text: "", items: [item] };
+        // The id its run's turn has when it's followed, so catching up on it adds no other.
+        const id = m.run ? `a-run:${m.run}` : `h-${i}`;
+        open = { id, role: "assistant", text: "", items: [item] };
         turns.push(open);
       }
     } else if (m.role === "tool" && open) {

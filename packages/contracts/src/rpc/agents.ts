@@ -117,6 +117,7 @@ export const chatSessionMessage = S.Struct({
   id: S.optional(S.String),
   sender: S.optional(chatSender),
   steered: S.optional(S.Literal(true)),
+  run: S.optional(S.String),
 });
 const talkStart = S.Struct({
   talkId: S.String,

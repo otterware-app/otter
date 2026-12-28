@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { setTestHost, type Platform } from "@otter/core/testing";
 import type { AgentRun, ChatEvent } from "@otter/core/extension-kit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { agentRunsSince } from "./deliveries.ts";
+import { agentRunsSince, newRuns } from "./deliveries.ts";
 import { runChains, turnRows } from "./run-state.ts";
 import { isYours, senderOf } from "./rows.ts";
 import type { OpenClawSettings } from "./settings.ts";
@@ -188,6 +188,7 @@ describe("what another session sends the agent", () => {
         id: "row-run-2",
         text: "Pick a codename.",
         sender: { sessionId: SOURCE },
+        run: "run-2",
       },
       { role: "assistant", text: "Kestrel" },
     ]);
@@ -240,6 +241,28 @@ describe("what another session sends the agent", () => {
     expect(transcript([task])).toMatchObject([
       { role: "system", text: "Check the links.", sender: { sessionId: SOURCE } },
     ]);
+  });
+
+  it("catches up on what a child session answered its parent", () => {
+    const provenance = {
+      kind: "inter_session",
+      sourceSessionKey: SOURCE,
+      sourceTool: "sessions_spawn",
+    };
+    const task = { ...sentBy("run-4", "Check the links."), role: "user", provenance };
+    expect(agentRunsSince([task, reply("run-4", "Moored.")], 0)).toEqual(["run-4"]);
+    expect(runChains([task, reply("run-4", "Moored."), reply("run-5", "Later.")])).toHaveLength(2);
+  });
+
+  it("isn't taken for read when only the message was there, before its run started", () => {
+    const lastRun = new Map<string, Record<string, unknown> | undefined>();
+    expect(newRuns(lastRun, HERE, rows.slice(0, 3), [request])).toEqual([]);
+    expect(newRuns(lastRun, HERE, rows, [rows[3]])).toEqual(["run-2"]);
+  });
+
+  it("keeps all of a message that says the time as the scheduler does", () => {
+    const text = "Meeting details\nCurrent time: 09:00\nPlease confirm.";
+    expect(transcript([sentBy("run-7", text)])).toMatchObject([{ text }]);
   });
 
   it("shows nothing of an envelope the gateway left on, only that something came", () => {

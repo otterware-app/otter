@@ -30,8 +30,10 @@ export function transcript(messages: Record<string, unknown>[]): ChatSessionMess
   return messages.flatMap((m): ChatSessionMessage[] => {
     if (isCompaction(m)) return [{ role: "assistant", text: "", toolCalls: [COMPACTION] }];
     const received = receivedIn(m);
-    if (received)
-      return [{ role: "system", ...received, ...(isRequest(m) ? {} : { steered: true as const }) }];
+    if (received) {
+      const run = isRequest(m) ? stringOf(runOf(m)) : undefined;
+      return [{ role: "system", ...received, ...(run ? { run } : { steered: true }) }];
+    }
     if (m.role === "user") return isYours(m) ? [{ role: "user", text: textOf(m) }] : [];
     if (m.role === "toolResult")
       return unshown.has(m.toolCallId)
@@ -55,7 +57,8 @@ export function receivedIn(row: Record<string, unknown>) {
   const sender = senderOf(row);
   if (!sender) return undefined;
   const id = stringOf((row.__openclaw as { id?: unknown } | undefined)?.id);
-  const text = withoutPreamble(textOf(row)).trim();
+  const sent = textOf(row);
+  const text = (sender.scheduled ? withoutPreamble(sent) : sent).trim();
   return { ...(id && { id }), text: ENVELOPE.test(text) ? "" : text, sender };
 }
 

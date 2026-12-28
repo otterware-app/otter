@@ -25,6 +25,7 @@ import {
   CHANGE_SETTLE_MS,
   DELIVERED_BACKLOG_MS,
   cursorOf,
+  lastRunIn,
   newRuns,
   rowsAfter,
   agentRunsSince,
@@ -34,7 +35,7 @@ import {
   DELIVERY_WRITTEN_MS,
 } from "./deliveries.ts";
 import { createBackground } from "./background.ts";
-import { runOf, isDelivery } from "./transcript.ts";
+import { runOf } from "./transcript.ts";
 import {
   agentNames,
   deliveredAt,
@@ -346,10 +347,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   ): string[] {
     if (cursor !== undefined)
       return newRuns(lastRun, key, rows, rowsAfter(rows, cursor, sessionId), active);
-    lastRun.set(
-      key,
-      rows.findLast((m) => runOf(m) !== undefined && !isDelivery(m)),
-    );
+    lastRun.set(key, lastRunIn(rows));
     const missed = [
       ...new Set([...agentRunsSince(rows, since, active), ...deliveredSince(rows, backlog)]),
     ];

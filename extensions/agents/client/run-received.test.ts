@@ -43,3 +43,11 @@ it("reads a session back with a turn for each thing sent, but one steered into a
     ["assistant", 2],
   ]);
 });
+
+it("knows a run read back with its session, so following it adds no second turn", () => {
+  const [turn] = turnsFromMessages([
+    { ...received, run: "2" },
+    { role: "assistant", text: "Done." },
+  ]);
+  expect(turn.id).toBe("a-run:2");
+});

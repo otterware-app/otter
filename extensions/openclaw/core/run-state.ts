@@ -172,7 +172,7 @@ export function runChains(rows: Record<string, unknown>[]): Record<string, unkno
       last = [row];
       chains.push(last);
     } else last.push(row);
-    if (row.role === "user") steered = true;
+    if (row.role === "user" && !requested) steered = true;
     else if (id !== run) steered = false;
     run = id;
   }
