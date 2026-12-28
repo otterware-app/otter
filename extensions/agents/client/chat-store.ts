@@ -12,6 +12,7 @@ import {
   patchConversation,
   ownsEvent,
   captureChatOwner,
+  inPlace,
 } from "./chat-state.ts";
 import {
   respondApproval,
@@ -132,9 +133,17 @@ export function followChats(): () => void {
       const convo = get().conversations.find(
         (c) => c.provider === read.provider && c.sessionId === read.sessionId,
       );
-      if (!convo || !read.cursor || convo.cursor === read.cursor) return;
+      if (!convo || !read.cursor) return;
+      const title = read.title && clampTitle(read.title);
+      const moved = convo.cursor !== read.cursor;
+      if (!moved && (!title || convo.title === title)) return;
       void loadChat(convo.id).then(() => {
-        if (current()) patchConversation(convo.id, (c) => ({ ...c, cursor: read.cursor }));
+        if (!current()) return;
+        patchConversation(convo.id, (c) => ({
+          ...c,
+          ...(moved && { cursor: read.cursor }),
+          ...(title && c.title !== title && { ...inPlace(c), title, updatedAt: Date.now() }),
+        }));
       });
     }),
     followCache(),

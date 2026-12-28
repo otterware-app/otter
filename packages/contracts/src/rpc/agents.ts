@@ -357,6 +357,7 @@ export const delivery = S.optional(
       kind: S.Literal("message"),
       from: S.optional(S.String),
       sessionId: S.optional(S.String),
+      quiet: S.optional(S.Literal(true)),
     }),
   ]),
 );

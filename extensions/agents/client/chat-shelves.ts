@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Chat, ChatTab } from "@otter/contracts/chats";
+import type { Chat, ChatTab, ChatTurn } from "@otter/contracts/chats";
 
 export type ChatShelf = "pinned" | "active" | "snoozed" | "settled";
 
@@ -83,11 +83,15 @@ export function chatReturnedAt(
   return Math.max(chat.returnedAt ?? chat.updatedAt, woke);
 }
 
-/** When its last message came, from its turns once they're loaded, else as core listed it. */
+/** A notice of the gateway's own, which doesn't bring its chat back or mark it unread. */
+export const isQuiet = ({ delivered }: Pick<ChatTurn, "delivered">) =>
+  delivered?.kind === "message" && delivered.quiet === true;
+
+/** When its last message came (a quiet notice is none), from its turns once they're loaded, else as core listed it. */
 export function chatLastMessageAt(
   chat: Pick<Chat, "turns" | "updatedAt"> & { loaded: boolean; lastMessageAt?: number },
 ): number {
-  const last = chat.loaded ? chat.turns.at(-1) : undefined;
+  const last = chat.loaded ? chat.turns.findLast((t) => !isQuiet(t)) : undefined;
   return last?.finishedAt ?? last?.startedAt ?? chat.lastMessageAt ?? chat.updatedAt;
 }
 

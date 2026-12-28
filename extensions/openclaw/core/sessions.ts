@@ -85,8 +85,7 @@ const LISTED = {
 
 const chatSession = (s: Record<string, unknown>): ChatSession => ({
   id: String(s.key),
-  title:
-    sessionTitle(s, ["derivedTitle", "displayName", "label"]) ?? (s.isMain ? "Main chat" : null),
+  title: sessionTitle(s, ["derivedTitle", "displayName", "label"]) ?? null,
   source: String(s.agentId ?? "openclaw"),
   lastActive: Number(s.updatedAt) || 0,
   messageCount: s.lastMessagePreview ? 1 : 0,

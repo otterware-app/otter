@@ -399,10 +399,25 @@ describe("agent sync", () => {
       }),
     );
     await save(mac, chat("c3"));
+    await save(
+      mac,
+      chat("c4", {
+        turns: [
+          { id: "a-1", role: "assistant", text: "Checked.", finishedAt: 60 },
+          {
+            id: "a-2",
+            role: "assistant",
+            text: "Automation paused.",
+            finishedAt: 70,
+            delivered: { kind: "message", quiet: true },
+          },
+        ],
+      }),
+    );
 
     const { chats } = await time.run(mac.chats.listChats());
     const listed = Object.fromEntries(chats.map((c) => [c.id, c.lastMessageAt]));
-    expect(listed).toEqual({ c1: 40, c2: 51, c3: undefined });
+    expect(listed).toEqual({ c1: 40, c2: 51, c3: undefined, c4: 60 });
   });
 
   it("gives another device a chat whole, every turn as it was written", async () => {

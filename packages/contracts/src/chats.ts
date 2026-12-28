@@ -58,6 +58,11 @@ export type ChatDelivery =
       kind: "message";
       from?: string;
       /** The session that sent it. Never shown. */ sessionId?: string;
+      /**
+       * A notice of the gateway's own in its agent's main session, which its background work reports
+       * to: it notifies and shows in the chat, which stays on its shelf, read.
+       */
+      quiet?: true;
     };
 
 export interface ChatTurn {

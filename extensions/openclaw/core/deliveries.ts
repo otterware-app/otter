@@ -19,7 +19,7 @@ export type Watching = {
   /** Where each chat's session was last read up to (`cursorOf`). */
   cursors: Map<string, string>;
   started: (run: AgentRun) => void;
-  read?: (sessionKey: string, cursor: string) => void;
+  read?: (sessionKey: string, cursor: string, title?: string) => void;
   background?: (work: BackgroundWork[]) => void;
 };
 

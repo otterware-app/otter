@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import { testClock, setTestHost, type Platform } from "@otter/core/testing";
 import type { AgentRun, ChatEvent } from "@otter/core/extension-kit";
+import type { WatchedSession } from "@otter/contracts/agent-model";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { OpenClawSettings } from "./settings.ts";
 import { testAgent } from "./test-agent.ts";
@@ -1539,6 +1540,125 @@ describe("what an agent delivers to Otter", () => {
         },
       ]),
     );
+  });
+
+  describe("in an agent's main session", () => {
+    const notice = (id: string, at: number) => ({
+      ...delivered(id, "Automation paused.", at, "delivery-mirror"),
+      openclawDeliveryMirror: {
+        kind: "plugin-notice",
+        pluginId: "cron",
+        type: "system-notice",
+        data: {},
+      },
+    });
+    const watchRows = async (
+      row: object,
+      messages: (key: string) => object[],
+      sessions: WatchedSession[] = [{ id: "agent:main:main", since: 0, cursor: "t:1" }],
+    ) => {
+      const keys = ["agent:main:main", "agent:pine:main"];
+      gateway((method, params) => {
+        if (method === "sessions.list")
+          return {
+            sessions: keys.map((key) => ({
+              key,
+              isMain: true,
+              lastActivityAt: Date.now(),
+              ...row,
+            })),
+          };
+        if (method === "agents.list")
+          return {
+            agents: [
+              { id: "main", identity: { name: "Rowan" } },
+              { id: "pine", identity: { name: "Pine" } },
+            ],
+          };
+        if (method === "cron.get") return { name: "Check the tracker" };
+        if (method === "chat.history")
+          return {
+            sessionId: "t",
+            messages: messages((params as { sessionKey: string }).sessionKey),
+          };
+        return undefined;
+      });
+      const started: AgentRun[] = [];
+      const read = vi.fn();
+      openclaw.watch!(settings, sessions, (run) => started.push(run), read);
+      return { started, read };
+    };
+
+    it("marks the gateway's notices quiet, for each agent and each time, and nothing else", async () => {
+      const now = Date.now();
+      const { started } = await watchRows(
+        {},
+        (key) =>
+          key === "agent:main:main"
+            ? [
+                notice("n-1", now - 3),
+                notice("n-2", now - 2),
+                delivered("d-1", "Two rows are overdue.", now - 1, "delivery-mirror"),
+              ]
+            : [notice("n-3", now)],
+        [
+          { id: "agent:main:main", since: 0 },
+          { id: "agent:pine:main", since: 0 },
+        ],
+      );
+      await vi.waitFor(() => expect(started).toHaveLength(4));
+      const quiet = { kind: "message", quiet: true };
+      expect(
+        started.map((run) => [run.sessionId, run.requestId.split(":").at(-1), run.delivery]),
+      ).toEqual([
+        ["agent:main:main", "n-1", quiet],
+        ["agent:main:main", "n-2", quiet],
+        ["agent:main:main", "d-1", { kind: "message", from: "Rowan" }],
+        ["agent:pine:main", "n-3", quiet],
+      ]);
+    });
+
+    it("leaves a notice in an ordinary chat as it was", async () => {
+      const now = Date.now();
+      const { started } = await watchRows({ isMain: false }, () => [notice("n-1", now)]);
+      await vi.waitFor(() => expect(started).toHaveLength(1));
+      expect(started[0]!.delivery).toEqual({ kind: "message", from: "Rowan" });
+    });
+
+    it("is never named after what was sent to it", async () => {
+      const derived = { derivedTitle: "Reminder: check the tracker", displayName: "Reminder" };
+      const { read } = await watchRows(derived, () => []);
+      await vi.waitFor(() =>
+        expect(read).toHaveBeenCalledWith("agent:main:main", "t:1", "Main chat"),
+      );
+      expect((await Effect.runPromise(openclaw.listSessions(settings, 10)))[0]!.title).toBe(
+        "Main chat",
+      );
+      openclaw.shutdown();
+      openclaw = createOpenClaw(testAgent());
+      const named = await watchRows({ ...derived, label: "Home" }, () => []);
+      await vi.waitFor(() =>
+        expect(named.read).toHaveBeenCalledWith("agent:main:main", "t:1", "Home"),
+      );
+    });
+
+    it("isn't named after a scheduled task that delivers to it", async () => {
+      const now = Date.now();
+      const result = {
+        ...delivered("d-1", "Two rows are overdue.", now),
+        openclawAutomation: { jobId: "job-1" },
+      };
+      const { started } = await watchRows({}, () => [result], []);
+      openclaw.delivered!(settings, "agent:main:main");
+      await vi.waitFor(() =>
+        expect(started).toMatchObject([
+          {
+            chat: { title: "Main chat" },
+            delivery: { kind: "automation", name: "Check the tracker" },
+          },
+        ]),
+      );
+    });
   });
 
   it("isn't a delivery when the agent answered a message in this chat with the message tool", async () => {
