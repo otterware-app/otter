@@ -44,6 +44,7 @@ function workVisibility({ work, layout }: ReplyRow, live: boolean, expanded: boo
   const onlyReceived = work.every(isReceived);
   return {
     showsFold: Boolean(layout?.fold) || (hasWork && (live || !(inEarlierFold || onlyReceived))),
+    onlyReceived,
     showsWork: hasWork && (inEarlierFold || onlyReceived || expanded),
   };
 }
@@ -70,7 +71,7 @@ export function AssistantTurn({
   const theme = useTheme();
   const { turn, work, layout } = row;
   const isLive = live !== null;
-  const { showsFold, showsWork } = workVisibility(row, isLive, expanded);
+  const { showsFold, showsWork, onlyReceived } = workVisibility(row, isLive, expanded);
   const changes = row.showsChanges ? mergeChatChanges(turn.changes ?? []) : [];
   const rule = (
     <View style={{ flex: 1, height: 1, backgroundColor: alpha(theme.colors.border, 0.7) }} />
@@ -87,7 +88,8 @@ export function AssistantTurn({
           onToggle={() => onToggleFold(layout?.fold?.id ?? turn.id)}
         />
       ) : null}
-      {showsWork ? (
+      {showsWork && onlyReceived ? <WorkLog items={work} live={isLive} turnId={turn.id} /> : null}
+      {showsWork && !onlyReceived ? (
         <View
           style={{
             alignSelf: "stretch",
