@@ -29,6 +29,8 @@ import {
   type StepItem,
 } from "../../client/work-log.ts";
 
+import { ReceivedRow, type Source } from "./received-row";
+
 const STEP_ICONS: Record<StepIcon, typeof WrenchIcon> = {
   terminal: TerminalIcon,
   "file-text": FileTextIcon,
@@ -44,10 +46,12 @@ export function WorkLog({
   items,
   live = false,
   stepping = false,
+  source,
   onOpenFile,
   loadImage,
 }: {
   items: ChatTurnItem[];
+  source: Source;
   /** The turn is still going: a step without a result is running (else it never reported one). */
   live?: boolean;
   /**
@@ -67,6 +71,8 @@ export function WorkLog({
           <div key={i} data-cite-source className="min-w-0 px-1 py-2">
             <ChatMarkdown text={block.text} onOpenFile={onOpenFile} loadImage={loadImage} />
           </div>
+        ) : block.kind === "received" ? (
+          <ReceivedRow key={i} item={block.item} source={source} />
         ) : block.kind === "group" ? (
           <StepGroup key={i} source={block.source} items={block.items} live={live} lit={lit} />
         ) : block.item.step.compaction ? (

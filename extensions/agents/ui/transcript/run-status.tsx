@@ -11,26 +11,30 @@ import {
 } from "lucide-react";
 import { type ChatTurn } from "../../client/chat-store.ts";
 import { formatDuration } from "../../client/chat-runs.ts";
-import { deliveryLabel } from "../../client/transcript.ts";
+import { deliveryLabel, isScheduled } from "../../client/transcript.ts";
 import { Button } from "@otter/ui/components/button";
 import { HintTooltip } from "@otter/ui/components/tooltip";
 import { cn } from "@otter/ui/lib/utils";
 import { useNow } from "../../client/chat-shelves.ts";
 import { MessageTime } from "./message-actions";
+import { SourceLabel, type Source } from "./received-row";
 
-export function DeliveryRow({ turn }: { turn: ChatTurn }) {
+export function DeliveryRow({ turn, source }: { turn: ChatTurn; source: Source }) {
   const delivered = turn.delivered;
   const label = deliveryLabel(turn);
   if (!delivered || !label) return null;
-  const automation = delivered.kind === "automation";
-  const Icon = automation ? ClockIcon : SendIcon;
+  const Icon = isScheduled(delivered) ? ClockIcon : SendIcon;
   const row = (
     <div className="flex min-w-0 items-center gap-1.5 px-1 pt-2 text-xs text-muted-foreground">
       <Icon className="size-3.5 shrink-0" />
-      <span className="min-w-0 truncate">{label}</span>
+      <SourceLabel
+        label={label}
+        sessionId={delivered.kind === "message" ? delivered.sessionId : undefined}
+        source={source}
+      />
     </div>
   );
-  return automation && delivered.schedule ? (
+  return delivered.kind === "automation" && delivered.schedule ? (
     <HintTooltip label={delivered.schedule}>{row}</HintTooltip>
   ) : (
     row

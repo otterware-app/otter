@@ -1,9 +1,9 @@
 import { chatChangeKey, chatChangeLine, mergeChatChanges } from "../../client/chat-changes.ts";
-import { formatDuration } from "../../client/chat-runs.ts";
+import { formatDuration, isReceived } from "../../client/chat-runs.ts";
 import { STOPPED, retryTurn } from "../../client/chat-store.ts";
 import { clockText } from "../../client/chat-time.ts";
 import { replyBubbles } from "../../client/reply-bubbles.ts";
-import { deliveryLabel, type ReplyRow } from "../../client/transcript.ts";
+import { deliveryLabel, isScheduled, type ReplyRow } from "../../client/transcript.ts";
 import type { ChatTurn } from "@otter/contracts/chats";
 import { bubbleColors } from "@otter/ui-native/components/bubble";
 import { Button } from "@otter/ui-native/components/button";
@@ -14,6 +14,7 @@ import { alpha, useTheme } from "@otter/ui-native/theme";
 import { useMappingHelper } from "@shopify/flash-list";
 import { Pressable, View } from "react-native";
 
+import { ReceivedMessage } from "./received-message.tsx";
 import { ReplyText, SpokenWords } from "./reply-text.tsx";
 import { TypingBubble } from "./typing-bubble.tsx";
 import { Shimmer, WorkLog } from "./work-log.tsx";
@@ -40,9 +41,11 @@ function doneSummary({ turn, work, layout }: ReplyRow, continued: boolean): stri
 function workVisibility({ work, layout }: ReplyRow, live: boolean, expanded: boolean) {
   const hasWork = work.length > 0;
   const inEarlierFold = Boolean(layout?.foldedUnder);
+  const onlyReceived = work.every(isReceived);
   return {
-    showsFold: Boolean(layout?.fold) || (hasWork && (live || !inEarlierFold)),
-    showsWork: hasWork && (inEarlierFold || expanded),
+    showsFold: Boolean(layout?.fold) || (hasWork && (live || !(inEarlierFold || onlyReceived))),
+    onlyReceived,
+    showsWork: hasWork && (inEarlierFold || onlyReceived || expanded),
   };
 }
 
@@ -68,7 +71,7 @@ export function AssistantTurn({
   const theme = useTheme();
   const { turn, work, layout } = row;
   const isLive = live !== null;
-  const { showsFold, showsWork } = workVisibility(row, isLive, expanded);
+  const { showsFold, showsWork, onlyReceived } = workVisibility(row, isLive, expanded);
   const changes = row.showsChanges ? mergeChatChanges(turn.changes ?? []) : [];
   const rule = (
     <View style={{ flex: 1, height: 1, backgroundColor: alpha(theme.colors.border, 0.7) }} />
@@ -76,6 +79,7 @@ export function AssistantTurn({
   return (
     <View style={{ gap: 3, alignItems: "flex-start" }}>
       <DeliveredPill turn={turn} />
+      {row.request ? <ReceivedMessage item={row.request} turnId={turn.id} /> : null}
       {showsFold ? (
         <WorkFold
           summary={live ? LIVE_SUMMARY[live] : doneSummary(row, continued)}
@@ -84,7 +88,8 @@ export function AssistantTurn({
           onToggle={() => onToggleFold(layout?.fold?.id ?? turn.id)}
         />
       ) : null}
-      {showsWork ? (
+      {showsWork && onlyReceived ? <WorkLog items={work} live={isLive} turnId={turn.id} /> : null}
+      {showsWork && !onlyReceived ? (
         <View
           style={{
             alignSelf: "stretch",
@@ -149,7 +154,7 @@ function DeliveredPill({ turn }: { turn: ChatTurn }) {
       }}
     >
       <Icon
-        name={turn.delivered.kind === "automation" ? "clock" : "paperplane"}
+        name={isScheduled(turn.delivered) ? "clock" : "paperplane"}
         size={12}
         color="mutedForeground"
       />

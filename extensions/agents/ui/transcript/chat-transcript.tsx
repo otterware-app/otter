@@ -20,6 +20,7 @@ import {
   WorkingRow,
 } from "./run-status";
 import { MessageTime, CopyMessageButton } from "./message-actions";
+import { ReceivedRow, type Source } from "./received-row";
 import { UserMessage } from "./user-message";
 
 /** Marks the query's words in a message, as T3 Code's find does for a search result. */
@@ -51,6 +52,7 @@ export function ChatTranscript({
   asking,
   detached,
   providerName,
+  source,
   onOpenFile,
   loadImage,
   onOpenContext,
@@ -65,6 +67,7 @@ export function ChatTranscript({
   asking: boolean;
   detached: boolean;
   providerName: string;
+  source: Source;
   onOpenFile: (href: string) => void;
   loadImage: (href: string) => Promise<string>;
   onOpenContext: (item: { title: string; target: ChatChange["target"] }) => void;
@@ -119,7 +122,8 @@ export function ChatTranscript({
     return (
       <MessageScroller.Item key={turn.id} messageId={turn.id}>
         <div className="flex flex-col">
-          <DeliveryRow turn={turn} />
+          <DeliveryRow turn={turn} source={source} />
+          {row.request ? <ReceivedRow item={row.request} source={source} /> : null}
           {row.working ? (
             <WorkingRow startedAt={turn.startedAt} compacting={false} waiting={waiting} />
           ) : null}
@@ -136,6 +140,7 @@ export function ChatTranscript({
               items={shown}
               live={live}
               stepping={layout?.stepping}
+              source={source}
               onOpenFile={onOpenFile}
               loadImage={loadImage}
             />

@@ -722,8 +722,16 @@ remembers how far it has read its session (by the gateway's row numbers), so wha
 no device was looking shows up, in its place, even after you've written in the chat since; a
 chat read for the first time catches up on the day's deliveries. What no
 message of yours started carries a one-line header: "Scheduled · Morning brief · 9:00 AM" (its
-schedule on hover, while the job exists; a finished one-shot is just "Scheduled"), or "Sent by
-Rowan" for what the agent sent with its message tool; its notification names the scheduled task.
+schedule on hover, while the job exists; a finished one-shot is just "Scheduled"), only when the
+gateway records that the scheduler wrote it, or "From Rowan" for what an agent sent with its
+message tool, linked to the chat it sent it from when you have it. One the gateway says nothing
+about is "Sent to you". Its notification names the scheduled task.
+What another chat's agent asks of this one (`sessions_send`, or the task that opened a child
+session) shows on the agent's side, never as your message: "From Rowan" and the first line, over the
+run it started or where it joined one going. A click opens all of it, and the name opens that chat.
+The gateway's own traffic between sessions (a subagent reporting back) stays out.
+OpenClaw keeps a delivery only among its sender's own chats, so the plugin refuses one to another
+agent's chat, which would be lost, and tells the agent to use `sessions_send`.
 Something new from the agent in a settled or snoozed chat (a scheduled task still running) brings
 the chat back.
 

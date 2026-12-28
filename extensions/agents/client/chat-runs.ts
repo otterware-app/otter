@@ -3,15 +3,28 @@ import type { ChatTurn, ChatTurnItem } from "@otter/contracts/chats";
 export const isSteer = (turn: ChatTurn | undefined) =>
   turn?.role === "user" && (turn.intent === "steer" || turn.intent === "promoted");
 
+type TextItem = Extract<ChatTurnItem, { kind: "text" }>;
+export type ReceivedItem = TextItem & Required<Pick<TextItem, "sender">>;
+
+/** What someone other than you sent the agent (another chat, a scheduled task), not its own words. */
+export const isReceived = (item: ChatTurnItem | undefined): item is ReceivedItem =>
+  item?.kind === "text" && item.sender !== undefined;
+
+export const isWritten = (item: ChatTurnItem): item is TextItem =>
+  item.kind === "text" && item.sender === undefined;
+
 export const shownItems = (turn: ChatTurn | undefined): ChatTurnItem[] =>
-  (turn?.items ?? []).filter((item) => item.kind === "step" || item.text.trim());
+  (turn?.items ?? []).filter((item) => !isWritten(item) || item.text.trim());
 
 export const isCompaction = (item: ChatTurnItem | undefined) =>
   item?.kind === "step" && Boolean(item.step.compaction);
 
-/** A reply's work, up to its last step, and its answer: what it wrote after. */
+/** What a closed fold leaves in view: the compactions, and what the agent was sent. */
+export const staysInView = (item: ChatTurnItem) => isCompaction(item) || isReceived(item);
+
+/** A reply's work, up to its last step or what it was last sent, and its answer: what it wrote after. */
 export function splitAnswer(items: ChatTurnItem[]): { work: ChatTurnItem[]; answer: string } {
-  const lastStep = items.findLastIndex((item) => item.kind === "step");
+  const lastStep = items.findLastIndex((item) => !isWritten(item));
   return {
     work: items.slice(0, lastStep + 1),
     answer: items
@@ -155,7 +168,7 @@ export function layoutReplies(
         (layouts.get(turn.id)!.answers
           ? splitAnswer(shownItems(turn)).work
           : shownItems(turn)
-        ).some((item) => !isCompaction(item)),
+        ).some((item) => !staysInView(item)),
       );
     if (!segments.some(hides)) continue;
 

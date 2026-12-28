@@ -10,6 +10,7 @@ import type { SharedValue } from "react-native-reanimated";
 
 import type { Live } from "./assistant-turn.tsx";
 import { FindBar } from "./find-bar.tsx";
+import { ReceivedInContext } from "./received-message.tsx";
 import { TranscriptItem } from "./transcript-item.tsx";
 import { itemKey, itemType, transcriptItems, type TranscriptItemData } from "./transcript-items.ts";
 import type { TranscriptFind } from "./use-transcript-find.ts";
@@ -136,8 +137,12 @@ export function Transcript({
     },
     [name, live, speakingId, foundId, expanded, toggleFold, onFork],
   );
+  const inChat = useMemo(
+    () => ({ chatId: chat.id, provider: chat.provider }),
+    [chat.id, chat.provider],
+  );
   return (
-    <>
+    <ReceivedInContext value={inChat}>
       <Footer value={scroll.footer}>
         <FlashList
           {...scroll.listProps}
@@ -157,6 +162,6 @@ export function Transcript({
           <FindBar {...find.bar} />
         </View>
       ) : null}
-    </>
+    </ReceivedInContext>
   );
 }

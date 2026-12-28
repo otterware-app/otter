@@ -294,6 +294,7 @@ function Transcript({
         asking={asking}
         detached={Boolean(convo?.openRequest)}
         providerName={chat.name}
+        source={{ provider: chat.id ?? "", onShowChat }}
         onOpenFile={onOpenFile}
         loadImage={loadImage}
         onOpenContext={({ title, target }) => {

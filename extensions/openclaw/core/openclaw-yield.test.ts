@@ -923,7 +923,7 @@ describe("what an agent delivers to Otter", () => {
           requestId: "run:delivery:d-new",
           chat: { title: "Rowan" },
           deliveredAt: now,
-          delivery: { kind: "automation" },
+          delivery: { kind: "message" },
         },
       ]),
     );
@@ -947,7 +947,7 @@ describe("what an agent delivers to Otter", () => {
         sessionId: "agent:main:otter-mail:n-1",
         requestId: "run:delivery:d-next",
         deliveredAt: now + 1,
-        delivery: { kind: "automation" },
+        delivery: { kind: "message" },
       }),
     );
   });
@@ -1036,7 +1036,7 @@ describe("what an agent delivers to Otter", () => {
           sessionId: "s",
           requestId: "run:delivery:d-checkin",
           deliveredAt: now - 5000,
-          delivery: { kind: "automation" },
+          delivery: { kind: "message" },
         },
       ]),
     );
@@ -1199,7 +1199,7 @@ describe("what an agent delivers to Otter", () => {
             sessionId: "s",
             requestId: "run:delivery:d-changed",
             deliveredAt: now,
-            delivery: { kind: "automation" },
+            delivery: { kind: "message" },
           },
         ]),
       { timeout: 3000 },
@@ -1329,7 +1329,7 @@ describe("what an agent delivers to Otter", () => {
             requestId: "run:delivery:d-far",
             chat: { title: "Rowan" },
             deliveredAt: now,
-            delivery: { kind: "automation" },
+            delivery: { kind: "message" },
           },
         ]),
       );

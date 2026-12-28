@@ -1,6 +1,14 @@
 import { openClawStep, type ChatSessionMessage, type ToolStep } from "@otter/core/extension-kit";
 import { openClawMessageText as textOf } from "./openclaw-stream.ts";
-import { isYours } from "./rows.ts";
+import {
+  isRequest,
+  isTaskPrompt,
+  isYours,
+  senderOf,
+  sendKeyOf,
+  steeredRun,
+  stringOf,
+} from "./rows.ts";
 
 /** Tools the chat doesn't show as steps: a yield is the turn waiting, not something it did. */
 export const UNSHOWN_TOOLS = new Set(["sessions_yield"]);
@@ -29,6 +37,11 @@ export function transcript(messages: Record<string, unknown>[]): ChatSessionMess
   );
   return messages.flatMap((m): ChatSessionMessage[] => {
     if (isCompaction(m)) return [{ role: "assistant", text: "", toolCalls: [COMPACTION] }];
+    const received = receivedIn(m);
+    if (received) {
+      const run = isRequest(m) ? stringOf(runOf(m)) : undefined;
+      return [{ role: "system", ...received, ...(run ? { run } : { steered: true }) }];
+    }
     if (m.role === "user") return isYours(m) ? [{ role: "user", text: textOf(m) }] : [];
     if (m.role === "toolResult")
       return unshown.has(m.toolCallId)
@@ -44,6 +57,22 @@ export function transcript(messages: Record<string, unknown>[]): ChatSessionMess
   });
 }
 
+/** The envelope the gateway puts around such a message for the model: source keys and instructions. */
+const ENVELOPE = /^\[(?:Inter-session message|Spawning-parent assignment)\]/;
+
+/** What a row says someone else sent the agent: only that something came when it's in its envelope. */
+export function receivedIn(row: Record<string, unknown>) {
+  const sender = senderOf(row);
+  if (!sender) return undefined;
+  const id = stringOf((row.__openclaw as { id?: unknown } | undefined)?.id);
+  const sent = textOf(row);
+  const text = (isTaskPrompt(row) ? withoutPreamble(sent) : sent).trim();
+  return { ...(id && { id }), text: ENVELOPE.test(text) ? "" : text, sender };
+}
+
+/** A scheduled task's prompt, without what the scheduler adds for unattended runs. */
+export const withoutPreamble = (text: string) => text.split(/\nCurrent time: /)[0];
+
 const MAX_TOOL_OUTPUT = 20_000;
 
 /** A tool result's text (a `tool` event's `result`, or a transcript row). */
@@ -55,13 +84,17 @@ export function toolOutput(result: unknown): string {
 /** What OpenClaw wrote into a session as delivered to a channel (a cron job's announce, the message tool), not by a run. */
 const DELIVERED_MODELS = new Set(["delivery-mirror", "automation-result"]);
 
-/** A row's run; a delivery, which no run wrote, is a run of its own: `delivery:<row id>`. */
+/**
+ * A row's run; a delivery, which no run wrote, is a run of its own: `delivery:<row id>`. What
+ * another session sent is in its run before the gateway writes that there.
+ */
 export const runOf = (row: Record<string, unknown>) => {
   const meta = row.__openclaw as { runId?: unknown; id?: unknown } | undefined;
   if (meta?.runId !== undefined) return meta.runId;
   if (row.role === "assistant" && DELIVERED_MODELS.has(String(row.model)) && meta?.id)
     return `delivery:${String(meta.id)}`;
-  return undefined;
+  if (isRequest(row)) return sendKeyOf(row);
+  return steeredRun(row);
 };
 
 export const isDelivery = (row: Record<string, unknown>) =>

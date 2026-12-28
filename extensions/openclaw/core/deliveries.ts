@@ -3,7 +3,7 @@ import { type AgentRun } from "@otter/core/extension-kit";
 import { type OpenClawSettings } from "./settings.ts";
 import { runOf, isDelivery, transcript } from "./transcript.ts";
 import { runChains, waitingOnYield } from "./run-state.ts";
-import { sendKeyOf } from "./rows.ts";
+import { isRequest, isYours, sendKeyOf } from "./rows.ts";
 
 /** How far back a device that has no chat yet for a session the gateway delivered to shows what it delivered. */
 export const DELIVERED_BACKLOG_MS = 24 * 60 * 60 * 1000;
@@ -56,6 +56,10 @@ export function rowsAfter(
   return rows.slice(rows.findLastIndex((m) => seqOf(m) <= seq) + 1);
 }
 
+/** The last row a run wrote: not what it was asked, which says nothing of whether it has started. */
+export const lastRunIn = (rows: Record<string, unknown>[]) =>
+  rows.findLast((m) => runOf(m) !== undefined && !isDelivery(m) && !isRequest(m));
+
 /**
  * The runs in what was written to a session since it was last read that no message started:
  * what was delivered (wherever it falls), and runs of the agent's own after the last message.
@@ -70,11 +74,7 @@ export function newRuns(
 ): string[] {
   const before = lastRun.get(sessionKey);
   const continued = before ? runOf(before) : undefined;
-  if (rows.length > 0)
-    lastRun.set(
-      sessionKey,
-      rows.findLast((m) => runOf(m) !== undefined && !isDelivery(m)) ?? before,
-    );
+  if (rows.length > 0) lastRun.set(sessionKey, lastRunIn(rows) ?? before);
   // A continuation can be after the cursor while the yield that started it is before it.
   const chains = runChains(history);
   const continuations = new Set<string>();
@@ -161,7 +161,7 @@ export function agentRunsSince(
   since: number,
   active: string[] = [],
 ): string[] {
-  const sent = rows.findLastIndex((m) => m.role === "user" && sendKeyOf(m));
+  const sent = rows.findLastIndex((m) => isYours(m) && sendKeyOf(m));
   const chains = runChains(rows.slice(sent + 1));
   const own = sent < 0 ? undefined : sendKeyOf(rows[sent]);
   const written = chains.flatMap((chain) => {

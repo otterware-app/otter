@@ -1,4 +1,5 @@
 import type { ChatStep, ChatTurn, ChatTurnItem } from "@otter/contracts/chats";
+import { isReceived, isWritten, type ReceivedItem } from "./chat-runs.ts";
 import { runReplyIds } from "./chat-state.ts";
 import { basename, linkedFiles } from "./chat-tabs.ts";
 
@@ -27,8 +28,9 @@ export function withReply({ turns, at, reply }: OpenReply, changes: Partial<Chat
 }
 
 function continuedTextIndex(items: ChatTurnItem[], id: string | undefined): number {
-  if (id) return items.findIndex((item) => item.kind === "text" && item.id === id);
-  return items.at(-1)?.kind === "text" ? items.length - 1 : -1;
+  if (id) return items.findIndex((item) => isWritten(item) && item.id === id);
+  const last = items.at(-1);
+  return last && isWritten(last) ? items.length - 1 : -1;
 }
 
 export function writeText(
@@ -40,6 +42,10 @@ export function writeText(
   if (previous?.kind !== "text") return [...items, { kind: "text", id, text }];
   return replaceAt(items, index, { ...previous, text: replaces ? text : previous.text + text });
 }
+
+/** Puts what someone else sent the agent where it came, once however often it's said. */
+export const withReceived = (items: ChatTurnItem[], item: ReceivedItem): ChatTurnItem[] =>
+  items.some((known) => isReceived(known) && known.id === item.id) ? items : [...items, item];
 
 const isUnfinished = (item: ChatTurnItem): item is StepItem =>
   item.kind === "step" && item.output === undefined;
@@ -108,4 +114,7 @@ const editedFiles = (step: ChatStep) =>
     : [];
 
 export const filesMentioned = (items: ChatTurnItem[]) =>
-  items.flatMap((item) => (item.kind === "text" ? linkedFiles(item.text) : editedFiles(item.step)));
+  items.flatMap((item) => {
+    if (item.kind === "step") return editedFiles(item.step);
+    return isReceived(item) ? [] : linkedFiles(item.text);
+  });

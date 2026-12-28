@@ -1,11 +1,13 @@
 import type { ChatTurnItem } from "@otter/contracts/chats";
 import type { ToolStep } from "./api.ts";
+import { isReceived, type ReceivedItem } from "./chat-runs.ts";
 
 export type StepItem = Extract<ChatTurnItem, { kind: "step" }>;
 
 /** How a reply's work reads: its text, its steps, and the steps one integration ran in a row. */
 export type WorkBlock =
   | { kind: "text"; text: string }
+  | { kind: "received"; item: ReceivedItem }
   | { kind: "step"; item: StepItem }
   | { kind: "group"; source: string; items: StepItem[] };
 
@@ -14,6 +16,7 @@ export const stepItemKey = (item: StepItem, index: number): string =>
 
 export function workBlockKey(block: WorkBlock, index: number): string {
   if (block.kind === "text") return `text:${index}`;
+  if (block.kind === "received") return `received:${block.item.id ?? index}`;
   if (block.kind === "step") return `step:${stepItemKey(block.item, index)}`;
   return `group:${index}:${block.source}`;
 }
@@ -21,6 +24,10 @@ export function workBlockKey(block: WorkBlock, index: number): string {
 export function blocksOf(items: ChatTurnItem[]): WorkBlock[] {
   const blocks: WorkBlock[] = [];
   for (const item of items) {
+    if (isReceived(item)) {
+      blocks.push({ kind: "received", item });
+      continue;
+    }
     if (item.kind === "text") {
       blocks.push({ kind: "text", text: item.text });
       continue;

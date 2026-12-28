@@ -1,6 +1,7 @@
 import { host } from "@otter/client/host";
 import { openClawAgentId } from "./agent-providers.ts";
 import { agentApi, type AgentNoticeKind, type AgentId } from "./api.ts";
+import { isWritten } from "./chat-runs.ts";
 import { get, knownAgent, type Run, ownsEvent, captureChatOwner } from "./chat-state.ts";
 
 /** When each turn started in this window, and which runs were initiated from this device. */
@@ -90,7 +91,9 @@ export function isSilentAgentTurn(convoId: string, requestId: string): boolean {
     !turns.some((t) => t.id === `u-${requestId}`) &&
     !turn.text &&
     !turn.error &&
-    !(turn.items ?? []).some((item) => item.kind === "step" || item.text.trim()),
+    !(turn.items ?? []).some((item) =>
+      item.kind === "step" ? true : isWritten(item) && item.text.trim(),
+    ),
   );
 }
 
@@ -154,7 +157,7 @@ export function notifyFinished(run: Run): void {
   }
   const text = convo.turns
     .find((t) => t.id === `a-${run.requestId}`)
-    ?.items?.findLast((item) => item.kind === "text")
+    ?.items?.findLast(isWritten)
     ?.text.trim();
   if (!text) return;
   const key = `${run.provider}:${run.requestId}`;

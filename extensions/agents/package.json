@@ -16,6 +16,7 @@
     "./mobile/chat/chat-screen": "./mobile/chat/chat-screen.tsx",
     "./mobile/chat/model-sheet": "./mobile/chat/model-sheet.tsx",
     "./mobile/chat/queue-sheet": "./mobile/chat/queue-sheet.tsx",
+    "./mobile/chat/received-sheet": "./mobile/chat/received-sheet.tsx",
     "./mobile/chat/background-sheet": "./mobile/chat/background-sheet.tsx",
     "./mobile/chats/chats-screen": "./mobile/chats/chats-screen.tsx",
     "./mobile/chat/new-from-mail": "./mobile/chat/new-from-mail.tsx",

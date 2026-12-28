@@ -18,6 +18,7 @@ import {
   optionalString,
   nullableString,
 } from "./rows.ts";
+import { withoutPreamble } from "./transcript.ts";
 
 import { read, type Request, gatewayCode, CONNECT_PROBLEMS } from "./gateway.ts";
 
@@ -944,6 +945,6 @@ export const runRows = Effect.fnUntraced(function* (
     if (provenance?.kind !== "internal_system" || provenance.sourceTool !== "cron") return row;
     // Without its provenance: the task's prompt is shown as the run's message.
     const text = typeof row.content === "string" ? row.content : "";
-    return { ...rest, role: "user", content: text.split(/\nCurrent time: /)[0] };
+    return { ...rest, role: "user", content: withoutPreamble(text) };
   });
 });

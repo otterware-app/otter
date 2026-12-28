@@ -4,7 +4,13 @@
  * agent. Times are from when the store was seeded.
  */
 import { type AgentMutation, type AgentRecord, type ChatRecord } from "@otter/contracts/agent-sync";
-import { chatTabId, type ChatTab, type ChatTabRef, type ChatTurn } from "@otter/contracts/chats";
+import {
+  chatTabId,
+  type ChatSender,
+  type ChatTab,
+  type ChatTabRef,
+  type ChatTurn,
+} from "@otter/contracts/chats";
 
 import { DEMO_ACCOUNTS } from "@otter/shared/demo-mailboxes";
 
@@ -92,6 +98,9 @@ const REVIEW_DRAFT = (() => {
 /** The brokk chat that used and made the most: a scheduled task belongs to its session. */
 export const PLANNING_PACK_SESSION = "demo-session-14";
 
+/** The Studio chat another of its agents was sent work from. */
+const OFFSITE_SOURCE = "demo-session-2";
+
 /** A picture as you'd give an agent one: an emoji on a color. */
 const picture = (emoji: string, color: string) =>
   `data:image/svg+xml,${encodeURIComponent(
@@ -156,7 +165,10 @@ export function seedAgents(now: number): AgentMutation[] {
     id: string,
     at: number,
     took: number,
-    items: ({ text: string } | (Step & { output: string; source?: string }))[],
+    items: (
+      | { text: string; sender?: ChatSender; id?: string }
+      | (Step & { output: string; source?: string })
+    )[],
     more: Partial<ChatTurn> = {},
   ): ChatTurn => ({
     id: `a-${id}`,
@@ -173,7 +185,7 @@ export function seedAgents(now: number): AgentMutation[] {
             },
             output: item.output,
           }
-        : { kind: "text", text: item.text },
+        : { kind: "text", ...item },
     ),
     startedAt: at,
     finishedAt: at + took,
@@ -585,6 +597,51 @@ export function seedAgents(now: number): AgentMutation[] {
           now - 46 * MINUTE,
           true,
         ),
+      ],
+    },
+    {
+      title: "Offsite venue checks",
+      provider: DEMO_AGENTS.studio,
+      on: "research",
+      ago: 20 * MINUTE,
+      turns: [
+        reply(
+          "venue-news",
+          now - 26 * MINUTE,
+          1_000,
+          [{ text: "The Alfama venue holds the 15th for us until Friday. Nothing needs you yet." }],
+          {
+            delivered: {
+              kind: "message",
+              from: "Molty",
+              sessionId: gatewaySession("main", OFFSITE_SOURCE),
+            },
+          },
+        ),
+        reply("run:venue-ask", now - 24 * MINUTE, 12_000, [
+          {
+            id: "venue-ask",
+            text: "Check whether the Alfama venue has step-free access and a quiet room for calls, and say which of the two photos in the listing shows the entrance.",
+            sender: { sessionId: gatewaySession("main", OFFSITE_SOURCE) },
+          },
+          { kind: "web", title: "Opened casadofado.example", output: "200 OK" },
+          {
+            text: "Yes to both: the entrance on Rua dos Remédios is step-free, and the back room closes. The second photo shows the entrance.",
+          },
+        ]),
+        user("venue", "Compare it with the Bairro Alto one.", now - 21 * MINUTE),
+        reply("venue", now - 21 * MINUTE, 48_000, [
+          { kind: "web", title: "Opened bairroalto.example", output: "200 OK" },
+          {
+            id: "venue-lunch",
+            text: "Include lunch for twelve in the comparison.",
+            sender: { sessionId: gatewaySession("main", OFFSITE_SOURCE) },
+          },
+          { kind: "search", title: "Searched lunch menus", output: '{"found": 2}' },
+          {
+            text: "**Alfama** is quieter, step-free and includes lunch for twelve. **Bairro Alto** is closer to the hotel, but lunch is €18 a person and there are stairs.",
+          },
+        ]),
       ],
     },
   ];

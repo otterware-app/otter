@@ -1,4 +1,4 @@
-import { rowSchema, rowList, decodeRow, sendKeyOf } from "./rows.ts";
+import { rowSchema, rowList, decodeRow, isRequest, sendKeyOf } from "./rows.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import * as Deferred from "effect/Deferred";
@@ -144,7 +144,8 @@ const continuesRestart = S.is(
  * Rows grouped by run into what each turn showed: a run that starts after one
  * that yielded is its continuation, one after a message sent mid-turn (a
  * steer) that message's run; any other is a turn of its own. A message sent
- * after a yield starts a turn of its own, as it does in the chat.
+ * after a yield starts a turn of its own, as it does in the chat, and so does
+ * one another session sent.
  */
 export function runChains(rows: Record<string, unknown>[]): Record<string, unknown>[][] {
   const chains: Record<string, unknown>[][] = [];
@@ -161,11 +162,17 @@ export function runChains(rows: Record<string, unknown>[]): Record<string, unkno
     const id = runOf(row) ?? run;
     const sentAfterYield = row.role === "user" && last !== undefined && waitingOnYield(last);
     const restart = id !== run && row.role === "assistant" && continuesRestart(row);
-    if (!last || sentAfterYield || (id !== run && !restart && !steered && !waitingOnYield(last))) {
+    const requested = isRequest(row);
+    if (
+      !last ||
+      requested ||
+      sentAfterYield ||
+      (id !== run && !restart && !steered && !waitingOnYield(last))
+    ) {
       last = [row];
       chains.push(last);
     } else last.push(row);
-    if (row.role === "user") steered = true;
+    if (row.role === "user" && !requested) steered = true;
     else if (id !== run) steered = false;
     run = id;
   }
@@ -182,7 +189,9 @@ export function turnRows(
     ? rows.findIndex((m) => runOf(m) === runId)
     : rows.findLastIndex((m) => m.role === "user" && sendKeyOf(m) === requestId) + 1;
   if (requestId.startsWith(AGENT_RUN) ? start < 0 : start === 0) return null;
-  return runChains(rows.slice(start))[0] ?? [];
+  const chains = runChains(rows.slice(start));
+  if (requestId.startsWith(AGENT_RUN)) return chains[0] ?? [];
+  return chains.find(([first]) => !isRequest(first)) ?? [];
 }
 
 const OLDER_PAGE = { limit: 1000, maxBytes: 3 * 1024 * 1024 };

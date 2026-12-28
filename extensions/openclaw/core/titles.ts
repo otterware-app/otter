@@ -1,5 +1,5 @@
 import * as S from "effect/Schema";
-import { optionalString, nullableString } from "./rows.ts";
+import { isNonEmptyString, optionalString, nullableString } from "./rows.ts";
 import { read, listAgents, type Gateway } from "./gateway.ts";
 
 import * as Effect from "effect/Effect";
@@ -61,11 +61,15 @@ export const nameSession = Effect.fnUntraced(function* (
 
 export const agentOf = (sessionKey: string) => sessionKey.split(":")[1] ?? "";
 
-/** What the gateway calls a session, for a chat it starts. */
-export function sessionTitle(row: Record<string, unknown>): string | undefined {
-  for (const field of ["displayName", "label", "derivedTitle"])
-    if (typeof row[field] === "string" && row[field]) return row[field] as string;
-  return undefined;
+/** What the gateway calls a session. One without a name goes by its key, which says nothing to you. */
+export function sessionTitle(
+  row: Record<string, unknown>,
+  fields = ["displayName", "label", "derivedTitle"],
+): string | undefined {
+  const key = String(row.key);
+  return fields
+    .map((field) => row[field])
+    .find((name) => isNonEmptyString(name) && !key.endsWith(name)) as string | undefined;
 }
 
 export const shortDate = (at: number) =>
