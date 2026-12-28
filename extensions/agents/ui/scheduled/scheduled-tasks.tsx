@@ -84,6 +84,7 @@ export function ScheduledTasksView({
     if (run) setOpened((before) => new Set(before).add(`${key}:${run.id}`));
     onOpenTask(key);
   };
+  const freshKeys = () => new Set([...rows].flatMap(([key, row]) => (row.isNew ? [key] : [])));
   const showAll = () => setFilter(SHOW_ALL);
   useTaskNavigation(() => {
     if (showsAll(filter)) return false;
@@ -114,12 +115,12 @@ export function ScheduledTasksView({
             <span className="font-normal tabular-nums text-muted-foreground">{count}</span>
           </button>
         ))}
-        {newCount > 0 || filter.onlyNew ? (
+        {newCount > 0 || filter.fresh ? (
           <button
             type="button"
-            aria-pressed={filter.onlyNew}
-            onClick={() => setFilter({ ...filter, onlyNew: !filter.onlyNew })}
-            className={`${filterChip(filter.onlyNew)} shrink-0`}
+            aria-pressed={Boolean(filter.fresh)}
+            onClick={() => setFilter({ ...filter, fresh: filter.fresh ? null : freshKeys() })}
+            className={`${filterChip(Boolean(filter.fresh))} shrink-0`}
           >
             New
             <span className="font-normal tabular-nums text-muted-foreground">{newCount}</span>

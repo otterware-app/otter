@@ -82,6 +82,14 @@ export function rhythmOf({ schedule }: Pick<ScheduledTask, "schedule">): Rhythm 
 const day = (at: number, format: Intl.DateTimeFormatOptions) =>
   new Date(at).toLocaleDateString(undefined, format);
 
+const weekdayIn = (at: number, timeZone?: string) => {
+  try {
+    return new Date(at).toLocaleDateString("en", { weekday: "short", timeZone });
+  } catch {
+    return null;
+  }
+};
+
 /** How often a task runs, short enough for its row, on this device's clock: "Every 15 min", "Daily 8:00 AM". */
 export function cadenceText(task: ScheduledTask): string {
   const { schedule, nextRunAt } = task;
@@ -96,14 +104,20 @@ export function cadenceText(task: ScheduledTask): string {
       return perDay ? `${perDay} times a day` : text;
     }
     case "daily": {
-      if (!nextRunAt) return text;
+      if (!nextRunAt || (schedule.kind === "every" && schedule.everyMs !== DAY)) return text;
       const weekdays =
         schedule.kind === "cron" && cronShape(schedule.expr)?.weekdays.join() === "1,2,3,4,5";
+      // Monday to Friday there can be Sunday to Thursday here.
+      if (weekdays && schedule.tz && weekdayIn(nextRunAt, schedule.tz) !== weekdayIn(nextRunAt))
+        return text;
       return `${weekdays ? "Weekdays" : "Daily"} ${timeText(nextRunAt)}`;
     }
     case "weekly": {
-      const days = schedule.kind === "cron" ? cronShape(schedule.expr)?.weekdays.length : 1;
-      if (!nextRunAt || days !== 1) return text;
+      const once =
+        schedule.kind === "cron"
+          ? cronShape(schedule.expr)?.weekdays.length === 1
+          : schedule.kind === "every" && schedule.everyMs === 7 * DAY;
+      if (!nextRunAt || !once) return text;
       return `${day(nextRunAt, { weekday: "short" })} ${timeText(nextRunAt)}`;
     }
     case "monthly":
@@ -124,11 +138,22 @@ function place(task: ScheduledTask): number {
     if (schedule.kind === "every") return schedule.everyMs;
     return schedule.kind === "cron" ? DAY / (cronShape(schedule.expr)?.perDay ?? 1) : DAY;
   }
-  if (!nextRunAt) return Infinity;
+  if (!nextRunAt || schedule.kind === "other") return Infinity;
+  if (rhythm === "once") return nextRunAt;
   const at = new Date(nextRunAt);
   const minutes = at.getHours() * 60 + at.getMinutes();
-  if (rhythm === "daily") return minutes;
-  return rhythm === "weekly" ? ((at.getDay() + 6) % 7) * 24 * 60 + minutes : nextRunAt;
+  // Its day only when that's always the same one, or a run would move the row.
+  if (schedule.kind === "every") {
+    if (schedule.everyMs === DAY) return minutes;
+    return schedule.everyMs === 7 * DAY ? ((at.getDay() + 6) % 7) * 24 * 60 + minutes : Infinity;
+  }
+  const shape = schedule.kind === "cron" ? cronShape(schedule.expr) : null;
+  if (!shape || rhythm === "daily") return minutes;
+  const first =
+    rhythm === "monthly"
+      ? shape.monthDays[0]
+      : Math.min(...shape.weekdays.map((weekday) => (weekday + 6) % 7));
+  return first * 24 * 60 + minutes;
 }
 
 const inPlace = (a: ScheduledTask, b: ScheduledTask) => {
@@ -167,15 +192,28 @@ const plain = (line: string) =>
     .replace(/(\*\*|__|`)(.+?)\1/g, "$2")
     .trim();
 
+const isJson = (text: string) => {
+  if (!/^\s*[{[]/.test(text)) return false;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** A result in one line: its first sentence or point, without the Markdown; null when it has none. */
 export function resultLine(text: string): string | null {
-  if (NOTHING.test(text) || /^\s*[{[]/.test(text)) return null;
+  if (NOTHING.test(text) || isJson(text)) return null;
   const lines = text
     .replace(/^\s*(```|~~~)[^]*?^\s*\1.*$/gm, "")
     .split("\n")
-    .filter((line) => /[\p{L}\p{N}]/u.test(line) && !/^\s*\|/.test(line));
-  const says = lines.find((line) => !isHeading(line)) ?? lines[0];
-  return (says && plain(says)) || null;
+    .filter((line) => /[\p{L}\p{N}]/u.test(line));
+  const isTable = (line: string) => /^\s*\|/.test(line);
+  const says = lines.find((line) => !isHeading(line) && !isTable(line)) ?? lines[0];
+  if (!says) return null;
+  const cells = says.split("|").map((cell) => cell.trim());
+  return plain(isTable(says) ? cells.filter(Boolean).join(" · ") : says) || null;
 }
 
 /** "# Report", "**Report**" or "Report:" over what it says. */
@@ -183,6 +221,16 @@ const isHeading = (line: string) =>
   /^\s*#{1,6}\s/.test(line) ||
   /^\s*(\*\*|__)[^*_]+\1:?\s*$/.test(line) ||
   /:(\*\*|__)?\s*$/.test(line);
+
+/** A run that chose to say nothing. One without a summary may still have written something: its transcript says. */
+export const isQuiet = (run: TaskRun) =>
+  run.status !== "error" &&
+  (run.status === "skipped" || run.silent === true || NOTHING.test(run.summary ?? ""));
+
+export const runLine = (run: TaskRun): string =>
+  run.status === "error"
+    ? (run.error ?? "It failed.")
+    : ((run.summary && resultLine(run.summary)) ?? "Done");
 
 export type TaskOutcome = {
   kind: "problem" | "result" | "quiet" | "loading";
@@ -193,15 +241,14 @@ export type TaskOutcome = {
   run?: TaskRun;
 };
 
-/** What a task last had to say: what's wrong with it, else its latest result. */
-export function taskOutcome(task: ScheduledTask, runs: TaskRun[] | undefined): TaskOutcome {
+/** What a task last had to say: what's wrong with it, else its latest result. `runs` is null when they can't be read. */
+export function taskOutcome(task: ScheduledTask, runs: TaskRun[] | null | undefined): TaskOutcome {
   const problem = isPaused(task) ? null : taskProblem(task);
   if (problem) return { kind: "problem", text: problem, at: task.lastRun?.at };
-  for (const run of runs ?? []) {
-    const text = run.status === "ok" && !run.silent && run.summary && resultLine(run.summary);
-    if (text) return { kind: "result", text, at: run.at, run };
-  }
+  const run = runs?.find((run) => run.status === "ok" && !isQuiet(run));
+  if (run) return { kind: "result", text: runLine(run), at: run.at, run };
   const at = task.lastRun?.at ?? runs?.[0]?.at;
+  if (runs === null) return { kind: "quiet", text: "Couldn't read what it said", at };
   if (!at) return { kind: "quiet", text: runs ? "No runs yet" : "" };
   return runs
     ? { kind: "quiet", text: "Nothing to report", at }
@@ -238,10 +285,15 @@ export function taskProblems(
   });
 }
 
-export type OverviewFilter = { agent: string | null; onlyNew: boolean; search: string };
-export const SHOW_ALL: OverviewFilter = { agent: null, onlyNew: false, search: "" };
+export type OverviewFilter = {
+  agent: string | null;
+  /** Only what's new, and what was when it was chosen: a task opened from it stays in the list. */
+  fresh: ReadonlySet<string> | null;
+  search: string;
+};
+export const SHOW_ALL: OverviewFilter = { agent: null, fresh: null, search: "" };
 export const showsAll = (filter: OverviewFilter) =>
-  filter.agent === null && !filter.onlyNew && !filter.search.trim();
+  filter.agent === null && !filter.fresh && !filter.search.trim();
 
 export const inOverview = (
   task: ScheduledTask,
@@ -249,7 +301,7 @@ export const inOverview = (
   about: { agent: string; outcome: TaskOutcome; isNew: boolean },
 ) =>
   (filter.agent === null || agentKey(task) === filter.agent) &&
-  (!filter.onlyNew || about.isNew) &&
+  (!filter.fresh || about.isNew || filter.fresh.has(keyOf(task))) &&
   [task.name, about.agent, about.outcome.text]
     .join("\n")
     .toLowerCase()

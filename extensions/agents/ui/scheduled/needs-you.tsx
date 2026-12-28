@@ -3,9 +3,9 @@ import { CircleAlertIcon } from "lucide-react";
 import type { AgentScheduledTasks } from "@otter/contracts/scheduled";
 import { Button } from "@otter/ui/components/button";
 import {
-  enableTask,
+  enableTasks,
   keyOf,
-  runTaskNow,
+  runTasksNow,
   useAgentName,
   useTaskAction,
 } from "../../client/agent-scheduled.ts";
@@ -75,10 +75,7 @@ function TaskProblemLine({
           size="xs"
           variant="ghost"
           disabled={action.isPending || tasks.every((task) => task.running)}
-          onClick={() => {
-            for (const task of tasks)
-              action.mutate(paused ? enableTask(task, true) : runTaskNow(task));
-          }}
+          onClick={() => action.mutate(paused ? enableTasks(tasks) : runTasksNow(tasks))}
         >
           {paused ? "Turn on" : "Run again"}
         </Button>

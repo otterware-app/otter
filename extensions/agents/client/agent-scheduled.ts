@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+  type Query,
+} from "@tanstack/react-query";
 import type {
   AgentScheduledTasks,
   ResultsTo,
@@ -44,14 +50,21 @@ export function useScheduledTasks(mode: "summary" | "live" | "paused" = "summary
   });
 }
 
-/** An agent that can't be read right now keeps showing the tasks it last had. */
+/** An agent that can't be read right now keeps showing the tasks it last had, to read only. */
 export const keepLastTasks = (
   agents: AgentScheduledTasks[],
   before: AgentScheduledTasks[] | undefined,
 ): AgentScheduledTasks[] =>
   agents.map((agent) => {
     const last = agent.error && before?.find((a) => a.provider === agent.provider);
-    return last ? { ...last, error: agent.error } : agent;
+    return last
+      ? {
+          ...agent,
+          readOnly: agent.error,
+          can: { ...agent.can, history: last.can.history },
+          tasks: last.tasks.map((task) => ({ ...task, running: false })),
+        }
+      : agent;
   });
 
 export const keyOf = (task: Pick<ScheduledTask, "provider" | "id">) =>
@@ -243,6 +256,30 @@ export const runTaskNow = (task: ScheduledTask): TaskAction => ({
   failed: "Couldn't start it",
 });
 
+/** Runs those that aren't running already. */
+export const runTasksNow = (tasks: ScheduledTask[]): TaskAction => {
+  const idle = tasks.filter((task) => !task.running);
+  if (idle.length === 1) return runTaskNow(idle[0]);
+  return {
+    run: async () => {
+      const current = captureChatOwner();
+      await Promise.all(idle.map((task) => agentApi.runScheduledTask(task.provider, task.id)));
+      if (current()) host().notice({ tone: "success", title: `${idle.length} tasks are running` });
+    },
+    failed: "Couldn't start them all",
+  };
+};
+
+/** Turns tasks their agent paused back on. */
+export const enableTasks = (tasks: ScheduledTask[]): TaskAction =>
+  tasks.length === 1
+    ? enableTask(tasks[0], true)
+    : {
+        run: () =>
+          Promise.all(tasks.map((t) => agentApi.setScheduledTaskEnabled(t.provider, t.id, true))),
+        failed: "Couldn't turn them all on",
+      };
+
 export const enableTask = (task: ScheduledTask, enabled: boolean): TaskAction => ({
   run: () => agentApi.setScheduledTaskEnabled(task.provider, task.id, enabled),
   failed: enabled ? "Couldn't resume it" : "Couldn't pause it",
@@ -349,33 +386,47 @@ export function useTaskRuns(task: ScheduledTask, active = true) {
   return useQuery({
     ...taskRunsQuery(owner?.id, task),
     enabled: !!owner && active,
-    refetchInterval: task.running ? BUSY_REFRESH_MS : false,
+    ...(task.running ? { refetchInterval: BUSY_REFRESH_MS } : {}),
   });
 }
+
+const RUNS_LOOKS = 3;
 
 const taskRunsQuery = (owner: string | undefined, task: ScheduledTask) => ({
   queryKey: ["agent-scheduled-runs", owner, task.provider, task.id, task.lastRun?.at ?? 0],
   queryFn: () => agentApi.scheduledTaskRuns(task.provider, task.id, 20),
+  staleTime: Infinity,
+  // Read once a run, but its record can come a moment after the run, and a failed read recovers.
+  refetchInterval: ({ state }: Query<TaskRun[]>) => {
+    if (state.status === "error") return 60_000;
+    const missing = state.data && (state.data[0]?.at ?? 0) < (task.lastRun?.at ?? 0);
+    return missing && state.dataUpdateCount < RUNS_LOOKS ? 5_000 : false;
+  },
 });
 
 /** The past runs of every task whose agent keeps them, each read again only once it has run again. */
-export function useAllTaskRuns(agents: AgentScheduledTasks[]): ReadonlyMap<string, TaskRun[]> {
+export function useAllTaskRuns(
+  agents: AgentScheduledTasks[],
+): ReadonlyMap<string, TaskRun[] | null> {
   const owner = useChats((s) => s.owner);
   const [last] = useState(() => new Map<string, TaskRun[]>());
-  const tasks = agents.flatMap((agent) => (agent.can.history ? agent.tasks : []));
+  const tasks = agents.flatMap((agent) =>
+    agent.can.history ? agent.tasks.map((task) => ({ task, reachable: !agent.error })) : [],
+  );
   const queries = useQueries({
-    queries: tasks.map((task) => ({
+    queries: tasks.map(({ task, reachable }) => ({
       ...taskRunsQuery(owner?.id, task),
-      enabled: !!owner,
-      staleTime: Infinity,
+      enabled: !!owner && reachable,
       placeholderData: () => last.get(keyOf(task)),
     })),
   });
   const runs = new Map(
-    queries.flatMap(({ data }, index) => (data ? [[keyOf(tasks[index]), data] as const] : [])),
+    queries.flatMap(({ data, isError }, index) =>
+      data || isError ? [[keyOf(tasks[index].task), data ?? null] as const] : [],
+    ),
   );
   useEffect(() => {
-    for (const [key, data] of runs) last.set(key, data);
+    for (const [key, data] of runs) if (data) last.set(key, data);
   });
   return runs;
 }

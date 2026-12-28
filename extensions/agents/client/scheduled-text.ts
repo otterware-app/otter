@@ -103,12 +103,6 @@ export function cronText(expr: string): string | null {
   return days ? `${days} at ${times.join(", ")}` : null;
 }
 
-/** How often a task runs, when that's all day long; null for one with times of its own. */
-export function intervalText(schedule: TaskSchedule): string | null {
-  if (schedule.kind === "every") return schedule.everyMs < DAY ? everyText(schedule.everyMs) : null;
-  return schedule.kind === "cron" ? cronInterval(schedule.expr) : null;
-}
-
 const onceText = (at: string) => {
   const date = new Date(at);
   return Number.isNaN(date.getTime())
@@ -149,21 +143,11 @@ export function dayTimeText(at: number, now: number): string {
 }
 
 /** Whole days from today to the day of `at`. */
-export const daysAway = (at: number, now: number) =>
+const daysAway = (at: number, now: number) =>
   Math.round((new Date(at).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / DAY);
 
 export const timeText = (at: number) =>
   new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-
-/** When something is next, as short as it stays clear: "8:00 PM" today, "Tue 7:15 AM", "Jan 3". */
-export function shortTimeText(at: number, now: number): string {
-  if (at <= now) return "now";
-  const date = new Date(at);
-  const days = daysAway(at, now);
-  if (days >= 7) return date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
-  const time = timeText(at);
-  return days === 0 ? time : `${date.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
-}
 
 /** How long until `at`: "in 5 min", "in 3 h", "in 2 days"; "now" once it's due. */
 export function untilText(at: number, now: number): string {

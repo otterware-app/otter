@@ -45,7 +45,7 @@ import {
   useTaskModels,
   useTaskRuns,
 } from "../../client/agent-scheduled.ts";
-import { resultLine } from "../../client/scheduled-overview.ts";
+import { isQuiet, runLine } from "../../client/scheduled-overview.ts";
 import { taskRow } from "./navigation";
 import { TaskEditor } from "./task-editor";
 
@@ -125,14 +125,6 @@ type AgentName = ReturnType<typeof useAgentName>;
 const Heading = ({ children }: { children: ReactNode }) => (
   <h3 className="pb-1 text-xs font-medium text-muted-foreground">{children}</h3>
 );
-
-/** A run that said something, or failed: the rest are only counted. */
-const runLine = (run: TaskRun) =>
-  run.status === "error"
-    ? (run.error ?? "It failed.")
-    : run.silent || !run.summary
-      ? null
-      : resultLine(run.summary);
 
 /** One task over the list. ↑ and ↓ go to the tasks beside it, ← and → through what it said. */
 export function TaskDialog({
@@ -225,7 +217,8 @@ function TaskPage({
   onSelectChat: (chatId: string) => void;
 }) {
   const agentName = useAgentName();
-  const [editing, setEditing] = useState(false);
+  // As it was when Edit was pressed: saving over a change made since is refused by its revision.
+  const [editing, setEditing] = useState<ScheduledTask | null>(null);
   const locked = Boolean(agent.readOnly || agent.error);
   const next = taskNext(task, now);
   return (
@@ -237,7 +230,7 @@ function TaskPage({
           {locked ? null : (
             <TaskControls
               task={task}
-              onEdit={taskEditable(task, agent) ? () => setEditing(true) : null}
+              onEdit={taskEditable(task, agent) ? () => setEditing(task) : null}
               onDeleted={onClose}
             />
           )}
@@ -272,9 +265,9 @@ function TaskPage({
       </div>
       {editing ? (
         <TaskEditor
-          task={task}
+          task={editing}
           agents={agents}
-          onClose={() => setEditing(false)}
+          onClose={() => setEditing(null)}
           onCreated={() => {}}
         />
       ) : null}
@@ -295,7 +288,7 @@ function Runs({
   const query = useTaskRuns(task);
   const [picked, setPicked] = useState<string | null>(null);
   const runs = query.data ?? [];
-  const said = runs.filter((run) => runLine(run) !== null);
+  const said = runs.filter((run) => !isQuiet(run));
   const shown = said.find((run) => run.id === picked) ?? said[0];
   const quiet = runs.length - said.length;
 
@@ -388,6 +381,7 @@ function RunResult({
   const { transcript, text } = useRunTranscript(task, run);
   const delivery = runDelivery(run, agent);
   const said = text || run.summary;
+  const nothing = !said && !run.error && !transcript.isLoading;
   return (
     <section aria-live="polite" className="flex flex-col gap-2 text-sm">
       {run.error ? <p className="text-warning-foreground">{run.error}</p> : null}
@@ -395,6 +389,12 @@ function RunResult({
         <ChatMarkdown text={said} />
       ) : transcript.isLoading ? (
         <p className="text-muted-foreground">Loading…</p>
+      ) : nothing ? (
+        <p className="text-muted-foreground">
+          {transcript.isError
+            ? `Couldn't load what it wrote: ${readableError(transcript.error)}`
+            : "It had nothing to say."}
+        </p>
       ) : null}
       <p className="text-xs text-muted-foreground">
         {[runWhen(run, now), runMeta(run)].filter(Boolean).join(" · ")}

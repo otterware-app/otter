@@ -76,6 +76,8 @@ it("says the cadence in a few words, at this device's time", () => {
   expect(text(cron("0 6 * * *"))).toBe(`Daily ${time}`);
   expect(text(cron("0 6 * * 1-5"))).toBe(`Weekdays ${time}`);
   expect(text(cron("0 6 * * 2"))).toBe(`${day} ${time}`);
+  expect(text(every(36 * HOUR))).toBe("Every 36 hours");
+  expect(text(every(72 * HOUR))).toBe("Every 3 days");
 });
 
 it("groups by rhythm in an order that running doesn't change, with paused tasks last", () => {
@@ -102,6 +104,8 @@ describe("resultLine", () => {
     ["**Summary**\n\nSee [the PR](https://x.example/1).", "See the PR."],
     ["```json\n{}\n```\nAll four restored.", "All four restored."],
     ["| a | b |\n| - | - |\nOne row changed.", "One row changed."],
+    ["| Site | State |\n| - | - |\n| a | up |", "Site · State"],
+    ["[Build](https://x.example) failed.", "Build failed."],
     ["## Nothing new", "Nothing new"],
     ["NO_REPLY", null],
     ['{"status":"ok"}', null],
@@ -130,6 +134,16 @@ describe("taskOutcome", () => {
     expect(taskOutcome(task("a", { lastRun }), undefined).kind).toBe("loading");
   });
 
+  it("points at a result only its transcript has, and says when none can be read", () => {
+    const written = run("written");
+    expect(taskOutcome(task("a", { lastRun }), [written])).toMatchObject({
+      kind: "result",
+      text: "Done",
+      run: written,
+    });
+    expect(taskOutcome(task("a", { lastRun }), null).text).toBe("Couldn't read what it said");
+  });
+
   it("is what's wrong, unless the user paused it", () => {
     const failed = { lastRun: { at: tuesday, status: "error" as const, error: "Signed out." } };
     expect(taskOutcome(task("a", failed), []).text).toBe("Signed out.");
@@ -156,7 +170,18 @@ it("says one problem per cause", () => {
   ]);
 });
 
-it("keeps an agent's last tasks while it can't be reached", () => {
+it("keeps the place of a task with several days when its next one changes", () => {
+  const at = (date: number) => new Date(2026, 11, date, 9).getTime();
+  const order = (next: number) =>
+    taskGroups([
+      task("three-days", { schedule: cron("0 9 * * 1,3,5"), nextRunAt: next }),
+      task("tuesdays", { schedule: cron("0 9 * * 2"), nextRunAt: at(29) }),
+    ])[0].tasks.map((t) => t.name);
+  expect(order(at(28))).toEqual(["three-days", "tuesdays"]);
+  expect(order(at(30))).toEqual(["three-days", "tuesdays"]);
+});
+
+it("keeps an agent's last tasks while it can't be reached, to read only", () => {
   const can = {
     create: true,
     deliverToOtter: true,
@@ -164,8 +189,22 @@ it("keeps an agent's last tasks while it can't be reached", () => {
     history: true,
     timeZones: true,
   };
-  const before = [{ provider: "studio", tasks: [task("a")], channels: [], can }];
-  const down = [{ provider: "studio", tasks: [], channels: [], can, error: "Timed out." }];
-  expect(keepLastTasks(down, before)).toEqual([{ ...before[0], error: "Timed out." }]);
+  const cannot = {
+    create: false,
+    deliverToOtter: false,
+    webhooks: false,
+    history: false,
+    timeZones: false,
+  };
+  const before = [{ provider: "studio", tasks: [task("a", { running: true })], channels: [], can }];
+  const down = [{ provider: "studio", tasks: [], channels: [], can: cannot, error: "Timed out." }];
+  expect(keepLastTasks(down, before)).toEqual([
+    {
+      ...down[0],
+      readOnly: "Timed out.",
+      can: { ...cannot, history: true },
+      tasks: [task("a")],
+    },
+  ]);
   expect(keepLastTasks(down, undefined)).toEqual(down);
 });
