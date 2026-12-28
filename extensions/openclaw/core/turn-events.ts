@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 
 import { ownsRun, type Turn } from "./run-state.ts";
-import { compactionId, isCompaction } from "./transcript.ts";
+import { compactionId, isCompaction, receivedIn, runOf } from "./transcript.ts";
 import type { Asks } from "./turn-asks.ts";
 import type { Steps } from "./turn-steps.ts";
 
@@ -78,6 +78,13 @@ export function createTurnListener(
   function onRow(row: Payload): void {
     const origin = decodeRowOrigin(row.__openclaw);
     if (isCompaction(row)) return steps.endCompaction(compactionId(origin.itemId ?? origin.id));
+    const received = receivedIn(row);
+    if (received) {
+      const { id, text, sender } = received;
+      if (id && ownsRun(turn, runOf(row)))
+        turn.emit({ requestId, type: "received", id, text, sender });
+      return;
+    }
     if (!turn.resynced || !isTurnRow(turn, origin)) return;
     run.showedActivity();
     for (const call of toolCallsIn(row))

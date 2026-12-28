@@ -1,4 +1,4 @@
-import type { ChatDelivery, ChatTurn } from "./chats.ts";
+import type { ChatDelivery, ChatSender, ChatTurn } from "./chats.ts";
 /** What an extension contributes: hermes, openclaw, claude… */
 export type ProviderKind = string;
 /** One agent the user added, of a kind: what chats, tasks and every call name. */
@@ -153,6 +153,8 @@ export type ChatEvent =
   | { requestId: string; type: "delta"; id?: string; text: string }
   /** An authoritative replacement for one assistant message. */
   | { requestId: string; type: "text"; id: string; text: string }
+  /** Someone other than you sent the agent something. Said twice, `id` is the same. */
+  | { requestId: string; type: "received"; id: string; text: string; sender: ChatSender }
   /** `id` pairs a step with its result. */
   | { requestId: string; type: "tool"; id?: string; step: ToolStep }
   | { requestId: string; type: "toolResult"; id?: string; output: string }
@@ -201,6 +203,10 @@ export type ChatSessionMessage = {
   text: string;
   toolName?: string;
   toolCalls?: ToolStep[];
+  id?: string;
+  /** A `system` message someone else sent the agent: into the run going (`steered`), else it started one. */
+  sender?: ChatSender;
+  steered?: true;
 };
 
 export type ChatAttachment = {

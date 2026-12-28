@@ -104,11 +104,19 @@ export const toolStep = S.Struct({
   source: S.optional(S.String),
   compaction: S.optional(S.Literal(true)),
 });
+export const chatSender = S.Struct({
+  name: S.optional(S.String),
+  sessionId: S.optional(S.String),
+  scheduled: S.optional(S.Literal(true)),
+});
 export const chatSessionMessage = S.Struct({
   role: S.Literals(["user", "system", "assistant", "tool"]),
   text: S.String,
   toolName: S.optional(S.String),
   toolCalls: S.optional(array(toolStep)),
+  id: S.optional(S.String),
+  sender: S.optional(chatSender),
+  steered: S.optional(S.Literal(true)),
 });
 const talkStart = S.Struct({
   talkId: S.String,
@@ -282,7 +290,12 @@ export const chatMetadata = S.Struct({
 const chatDevice = S.Struct({ id: S.String, name: S.String });
 const chatListing = S.Struct({ ...chatMetadata.fields, lastMessageAt: S.optional(S.Finite) });
 const chatTurnItem = S.Union([
-  S.Struct({ kind: S.Literal("text"), id: S.optional(S.String), text: S.String }),
+  S.Struct({
+    kind: S.Literal("text"),
+    id: S.optional(S.String),
+    text: S.String,
+    sender: S.optional(chatSender),
+  }),
   S.Struct({
     kind: S.Literal("step"),
     id: S.optional(S.String),
@@ -334,7 +347,11 @@ export const delivery = S.optional(
       name: S.optional(S.String),
       schedule: S.optional(S.String),
     }),
-    S.Struct({ kind: S.Literal("message"), from: S.optional(S.String) }),
+    S.Struct({
+      kind: S.Literal("message"),
+      from: S.optional(S.String),
+      sessionId: S.optional(S.String),
+    }),
   ]),
 );
 const chatTurn = S.Struct({

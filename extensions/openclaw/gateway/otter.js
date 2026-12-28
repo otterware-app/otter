@@ -37,7 +37,7 @@ export function otterTargetsNote(sessionKey) {
   const here = agentOf(sessionKey) ? chatTarget(sessionKey) : "chat:<session key>";
   return [
     "Otter delivery targets (channel `otter`), like replying in a thread or a new post in Slack:",
-    `- "${here}": this chat. Any Otter chat is "chat:<its session key>".`,
+    `- "${here}": this chat. Any Otter chat of yours is "chat:<its session key>"; write to another agent's chat with sessions_send.`,
     '- "chat:new": a new Otter chat for each delivery (an automation that should post a fresh chat every run, such as a morning brief or an alert).',
   ].join("\n");
 }
@@ -156,9 +156,23 @@ export async function tell(account, pointer, { fetch = globalThis.fetch, signal 
   return true;
 }
 
+/**
+ * The gateway keeps a delivery among its sender's own sessions, so one to another agent's chat is
+ * kept nowhere, and is still reported as sent. Refused, the agent knows and can send it another way.
+ */
+function refuseOtherAgent({ sessionKey, to }) {
+  const sender = agentOf(sessionKey);
+  const recipient = agentOf(chatOf(to));
+  if (sender && recipient && sender !== recipient)
+    throw new Error(
+      `Not sent: this chat is the agent "${recipient}"'s, and OpenClaw keeps a message only in its sender's own chats. Use sessions_send with the chat's session key.`,
+    );
+}
+
 /** A delivery to Otter: kept on the gateway even when the relay can't be told of it. */
 export async function deliver(ctx, payload, { warn, fetch, look } = {}) {
   const notice = pointerOf({ sessionKey: ctx.sessionKey, to: ctx.to, payload });
+  if (notice.kind === "message") refuseOtherAgent(ctx);
   const result = { channel: "otter", messageId: randomUUID(), timestamp: notice.at };
   if (notice.kind === "message" && (isNewChat(ctx.to) || otterChat(chatOf(ctx.to)))) return result;
   const pointer = await titled(notice, look);

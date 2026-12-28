@@ -15,8 +15,18 @@ export interface ChatStep {
   compaction?: true;
 }
 
+/** Who sent the agent a message that isn't yours: another session, or the scheduler. */
+export interface ChatSender {
+  /** What the agent calls it (a scheduled task's name); else the session's agent says who. */
+  name?: string;
+  /** The session it came from, to open its chat. Never shown. */
+  sessionId?: string;
+  scheduled?: true;
+}
+
 export type ChatTurnItem =
-  | { kind: "text"; id?: string; text: string }
+  /** With a `sender`, what the agent was sent, not what it wrote; empty when only that is known. */
+  | { kind: "text"; id?: string; text: string; sender?: ChatSender }
   | { kind: "step"; id?: string; step: ChatStep; output?: string };
 
 export type ChatContextKind = "draft" | "sent" | "mail" | "mixed" | "quote";
@@ -44,7 +54,11 @@ export interface ChatSentAttachment {
  */
 export type ChatDelivery =
   | { kind: "automation"; jobId?: string; name?: string; schedule?: string }
-  | { kind: "message"; from?: string };
+  | {
+      kind: "message";
+      from?: string;
+      /** The session that sent it. Never shown. */ sessionId?: string;
+    };
 
 export interface ChatTurn {
   id: string;

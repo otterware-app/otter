@@ -11,6 +11,7 @@ import {
   toolStep,
   chatChange,
   approvalDecision,
+  chatSender,
   chatSessionMessage,
 } from "./agents.ts";
 
@@ -142,6 +143,14 @@ export const events = {
       type: S.Literal("text"),
       id: S.String,
       text: S.String,
+      owner: S.optional(S.String),
+    }),
+    S.Struct({
+      requestId: S.String,
+      type: S.Literal("received"),
+      id: S.String,
+      text: S.String,
+      sender: chatSender,
       owner: S.optional(S.String),
     }),
     S.Struct({

@@ -15,7 +15,7 @@ import {
   utf8Encode,
 } from "@otter/core/extension-kit";
 import { transcript } from "./transcript.ts";
-import { writeTitle, keepTitle } from "./titles.ts";
+import { writeTitle, keepTitle, sessionTitle } from "./titles.ts";
 import { forkEntry } from "./forks.ts";
 import type { Session, Methods } from "./session.ts";
 
@@ -96,7 +96,7 @@ export function sessionMethods(
         return (result.sessions ?? []).map((s): ChatSession => ({
           id: String(s.key),
           title:
-            String(s.derivedTitle ?? s.displayName ?? s.label ?? "") ||
+            sessionTitle(s, ["derivedTitle", "displayName", "label"]) ??
             (s.isMain ? "Main chat" : null),
           source: String(s.agentId ?? "openclaw"),
           lastActive: Number(s.updatedAt) || 0,

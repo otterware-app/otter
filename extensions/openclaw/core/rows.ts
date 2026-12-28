@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
 import { recordKey } from "@otter/contracts/formats";
+import type { ChatSender } from "@otter/contracts/chats";
 import { readableItems } from "@otter/shared/schema";
 
 export const rowSchema = S.Record(recordKey, S.Unknown);
@@ -86,13 +87,59 @@ export const TOOL_CALL_PART_TYPES = new Set(["toolCall", "tool_call", "toolUse",
 export const isNonEmptyString = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0;
 
+const provenanceSchema = S.Struct({
+  kind: optionalString,
+  sourceTool: optionalString,
+  sourceSessionKey: optionalString,
+});
+const decodeProvenance = S.decodeUnknownOption(provenanceSchema);
+const provenanceOf = (row: Record<string, unknown>) =>
+  Option.getOrUndefined(decodeProvenance(row.provenance));
+
 /**
- * A message you sent. OpenClaw also writes what wakes the agent as the user's (a hook's
- * failure, a finished command); those are the gateway's, not yours.
+ * A message you sent. OpenClaw also writes what wakes the agent as the user's (a hook's failure,
+ * a finished command, another session's message); those are the gateway's, not yours.
  */
-export const isYours = (row: Record<string, unknown>) =>
-  row.role === "user" &&
-  (row.provenance as { kind?: unknown } | undefined)?.kind !== "internal_system";
+export const isYours = (row: Record<string, unknown>) => {
+  const kind = provenanceOf(row)?.kind;
+  return row.role === "user" && kind !== "internal_system" && kind !== "inter_session";
+};
+
+/** The scheduled task a session belongs to, which only the scheduler makes. */
+export const cronJobOf = (sessionKey: string | undefined): string | undefined =>
+  /^agent:[^:]+:cron:([^:]+)(?::run:[^:]+)?$/.exec(sessionKey ?? "")?.[1];
+
+/** The tools that send another session what its agent answers. The rest is the gateway's own traffic. */
+const SENDING_TOOLS = new Set(["sessions_send", "sessions_spawn", "sessions_create"]);
+
+const decodeSenderSession = S.decodeUnknownOption(S.Struct({ label: optionalString }));
+
+/** What the gateway calls a scheduled task it can't name any more. */
+const UNNAMED_TASK = "Automation";
+
+/** Who sent a row the agent was sent by neither you nor itself, as the gateway recorded it. */
+export function senderOf(row: Record<string, unknown>): ChatSender | undefined {
+  const provenance = provenanceOf(row);
+  if (!provenance || (row.role !== "user" && row.role !== "assistant")) return undefined;
+  const { kind, sourceTool = "", sourceSessionKey } = provenance;
+  // The gateway shows a task's prompt in the session it runs in as sent by the task.
+  const isTask = kind === "internal_system" && sourceTool === "cron" && row.role === "assistant";
+  if (!isTask && (kind !== "inter_session" || !SENDING_TOOLS.has(sourceTool))) return undefined;
+  const label = Option.getOrUndefined(decodeSenderSession(row.senderSession))?.label;
+  if (isTask || cronJobOf(sourceSessionKey))
+    return { scheduled: true, ...(label && label !== UNNAMED_TASK && { name: label }) };
+  return sourceSessionKey ? { sessionId: sourceSessionKey } : {};
+}
+
+const decodeSteer = S.decodeUnknownOption(S.Struct({ steerTargetRunId: optionalString }));
+
+/** The run a message joined while it was going, rather than starting one. */
+export const steeredRun = (row: Record<string, unknown>) =>
+  Option.getOrUndefined(decodeSteer(row.__openclaw))?.steerTargetRunId;
+
+/** Starts a run nobody here asked for: another session's message, or a scheduled task's prompt. */
+export const isRequest = (row: Record<string, unknown>) =>
+  senderOf(row) !== undefined && steeredRun(row) === undefined;
 
 export const stringOf = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;

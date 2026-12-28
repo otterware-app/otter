@@ -1,4 +1,4 @@
-import { type ChatTurn } from "@otter/contracts/chats";
+import { type ChatTurn, type ChatTurnItem } from "@otter/contracts/chats";
 import { type ChatSessionMessage } from "./api.ts";
 
 /** Hydrated user turns show the question, not the context block sent with it. */
@@ -24,6 +24,13 @@ export function turnsFromMessages(messages: ChatSessionMessage[]): ChatTurn[] {
       // A compaction is in the session once it's done.
       for (const step of m.toolCalls ?? [])
         open.items!.push({ kind: "step", step, ...(step.compaction ? { output: "" } : {}) });
+    } else if (m.role === "system" && m.sender) {
+      const item: ChatTurnItem = { kind: "text", id: m.id, text: m.text, sender: m.sender };
+      if (open && m.steered) open.items!.push(item);
+      else {
+        open = { id: `h-${i}`, role: "assistant", text: "", items: [item] };
+        turns.push(open);
+      }
     } else if (m.role === "tool" && open) {
       const pending = open.items!.find((t) => t.kind === "step" && t.output === undefined);
       if (pending?.kind === "step") pending.output = m.text || "(done)";

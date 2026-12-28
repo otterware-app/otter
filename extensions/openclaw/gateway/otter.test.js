@@ -247,6 +247,16 @@ describe("the Otter channel plugin", () => {
     });
   });
 
+  it("refuses a message to another agent's chat, which the gateway would lose", async () => {
+    const cfg = { channels: { otter: {} } };
+    const ctx = { cfg, to: "chat:agent:pine:otter-mail:p", sessionKey: "agent:rowan:main" };
+    await expect(deliver(ctx)).rejects.toThrow(/Not sent.*"pine".*sessions_send/);
+    await expect(deliver({ ...ctx, sessionKey: "agent:pine:main" })).resolves.toBeTruthy();
+    await expect(deliver({ ...ctx, sessionKey: undefined })).resolves.toBeTruthy();
+    const approval = { channelData: { execApproval: { approvalId: "a", state: "pending" } } };
+    await expect(deliver(ctx, approval)).resolves.toBeTruthy();
+  });
+
   it("delivers even when the relay can't be told", async () => {
     const cfg = { channels: { otter: { relayUrl: "https://relay.test", token: "otter_ch_x" } } };
     const ctx = { cfg, sessionKey: "agent:main:otter-mail:c-1", to: "chat:agent:main:main" };

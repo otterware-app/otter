@@ -1,4 +1,12 @@
-import { rowSchema, decodeRow, ownValue, sendKeyOf } from "./rows.ts";
+import {
+  cronJobOf,
+  decodeRow,
+  isRequest,
+  optionalString,
+  ownValue,
+  rowSchema,
+  sendKeyOf,
+} from "./rows.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { readableItems } from "@otter/shared/schema";
@@ -66,6 +74,10 @@ const automationTitle = (delivery: AgentRun["delivery"], at: number): string | u
 
 const decodeActive = S.decodeUnknownSync(
   readableItems(S.String).pipe(S.catchDecoding(() => Effect.succeed(Option.some([])))),
+);
+
+const decodeOrigin = S.decodeUnknownOption(
+  S.Struct({ jobId: optionalString, sessionKey: optionalString }),
 );
 
 const readJob = read(
@@ -151,9 +163,10 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
 
   function onMessage(sessionKey: string, payload: Record<string, unknown>): void {
     const row = Option.getOrUndefined(decodeRow(payload.message));
-    const key = row?.role === "user" ? sendKeyOf(row) : undefined;
+    const requested = row !== undefined && isRequest(row);
+    const key = row?.role === "user" || requested ? sendKeyOf(row) : undefined;
     if (!key) return;
-    remember(sent, key);
+    if (!requested) remember(sent, key);
     for (const turn of turnsIn(sessionKey)) {
       if (!turn.yielded || ownsRun(turn, key)) continue;
       continuing.delete(sessionKey);
@@ -363,12 +376,13 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     session: Record<string, unknown>,
     rows: Record<string, unknown>[],
     runs: string[],
-    agent: string | undefined,
+    names: Map<string, string>,
     version: number,
   ): Effect.fn.Return<void, Error> {
+    const agent = names.get(agentOf(key));
     for (const id of runs) {
       const at = deliveredAt(rows, id);
-      const delivery = yield* deliveryOf(g, rows, id, agent);
+      const delivery = yield* deliveryOf(g, rows, id, key, names);
       if (connection.version !== version) return;
       const title = isWatched
         ? undefined
@@ -398,7 +412,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
           if (runs.length > 0) {
             names ??= yield* agentNames(g);
             started.add(key);
-            yield* announceRuns(g, reading, row, read.rows, runs, names.get(agentOf(key)), version);
+            yield* announceRuns(g, reading, row, read.rows, runs, names, version);
           }
           if (connection.version !== version) return;
           readAt.set(key, reading.changedAt);
@@ -448,27 +462,33 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   });
 
   /**
-   * What a delivery is: an automation's result (`automation-result`, with its job), or a message the
-   * agent sent (`delivery-mirror`: the message tool). Nothing for a run.
+   * What a delivery is: a scheduled task's result, only when the gateway says the scheduler wrote it,
+   * or a message an agent sent. The model on the row names neither: `automation-result` is on both.
+   * Nothing for a run.
    */
   const deliveryOf = Effect.fnUntraced(function* (
     g: Gateway,
     rows: Record<string, unknown>[],
     runId: string,
-    agent: string | undefined,
+    sessionKey: string,
+    names: Map<string, string>,
   ): Effect.fn.Return<AgentRun["delivery"], Error> {
     if (!runId.startsWith("delivery:")) return undefined;
     const row = rows.find((m) => runOf(m) === runId);
-    if (row?.model !== "automation-result") {
-      // The message tool's copy of a reply a turn of this chat sent (`<run>:message-tool:…`): its answer.
-      const key = String(Option.getOrUndefined(decodeRow(row?.__openclaw))?.idempotencyKey);
-      const sender = /^(.+?):message-tool:/.exec(key)?.[1];
-      if (sender && rows.some((m) => runOf(m) === sender)) return undefined;
-      return { kind: "message", ...(agent && { from: agent }) };
+    const origin = Option.getOrUndefined(decodeOrigin(row?.openclawAutomation));
+    const jobId = origin?.jobId ?? cronJobOf(origin?.sessionKey);
+    if (jobId) return { kind: "automation", jobId, ...(yield* jobOf(g, jobId)) };
+    if (row?.model === "automation-result") {
+      const source = origin?.sessionKey;
+      const from = source && names.get(agentOf(source));
+      return { kind: "message", ...(from && { from }), ...(source && { sessionId: source }) };
     }
-    const jobId = Option.getOrUndefined(decodeRow(row.openclawAutomation))?.jobId;
-    const job = typeof jobId === "string" ? yield* jobOf(g, jobId) : null;
-    return { kind: "automation", ...(typeof jobId === "string" ? { jobId } : {}), ...job };
+    // The message tool's copy of a reply a turn of this chat sent (`<run>:message-tool:…`): its answer.
+    const key = String(Option.getOrUndefined(decodeRow(row?.__openclaw))?.idempotencyKey);
+    const sender = /^(.+?):message-tool:/.exec(key)?.[1];
+    if (sender && rows.some((m) => runOf(m) === sender)) return undefined;
+    const agent = names.get(agentOf(sessionKey));
+    return { kind: "message", ...(agent && { from: agent }) };
   });
   const methods: Methods<"watch" | "delivered"> = {
     watch(settings, sessions, started, read, tellBackground) {

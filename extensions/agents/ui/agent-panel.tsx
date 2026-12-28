@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { ArrowRightIcon } from "lucide-react";
 import { ChatContextButton } from "./chat-context-panel";
 import type { MailChatContext } from "../client/chat-context.ts";
-import { isBlank, openChatTab, useChats, watchChat } from "../client/chat-store.ts";
+import { isBlank, openChatTab, showChat, useChats, watchChat } from "../client/chat-store.ts";
 import { ChatSwitcherItems } from "./chat-switcher";
 import { ChatTitle, TitleMenuButton } from "./chat-title";
 import { ChatView } from "./chat-view";
@@ -139,6 +139,7 @@ export function AgentPanel({
           onClearQuote={onClearQuote}
           inputRef={closing ? idleInputRef : inputRef}
           onOpenChange={onOpenChange}
+          onShowChat={showChat}
         />
       ) : null}
     </div>

@@ -31,6 +31,7 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { ChatMarkdown, ChatTextContext } from "./markdown.tsx";
+import { ReceivedMessage } from "./received-message.tsx";
 
 const SYMBOLS: Record<StepIcon, IconName> = {
   terminal: "terminal",
@@ -79,6 +80,8 @@ export function WorkLog({
               <ChatMarkdown markdown={block.text} />
             </View>
           ) : null;
+        if (block.kind === "received")
+          return <ReceivedMessage key={key} item={block.item} turnId={turnId} />;
         if (block.kind === "step")
           return <StepRow key={key} item={block.item} live={live} turnId={turnId} />;
         return (

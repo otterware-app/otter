@@ -1,11 +1,24 @@
-import type { ChatContextMeta, ChatTurn, ChatTurnItem } from "@otter/contracts/chats";
+import type {
+  ChatContextMeta,
+  ChatDelivery,
+  ChatSender,
+  ChatTurn,
+  ChatTurnItem,
+} from "@otter/contracts/chats";
+import { openClawAgentId } from "./agent-providers.ts";
+import type { AgentId } from "./api.ts";
+import { agentNameOf } from "./chat-list.ts";
 import {
   continuesSteer,
   isCompaction,
+  isReceived,
   shownItems,
   splitAnswer,
+  staysInView,
+  type ReceivedItem,
   type ReplyLayout,
 } from "./chat-runs.ts";
+import { useChats } from "./chat-state.ts";
 import type { StepItem } from "./work-log.ts";
 
 /** How many compactions a reply opens with: those ran before the agent read your message. */
@@ -32,6 +45,8 @@ export type ReplyRow = {
   turn: ChatTurn;
   layout: ReplyLayout | undefined;
   live: boolean;
+  /** What started its run when that wasn't your message, over all of it. */
+  request: ReceivedItem | null;
   /** "Working for" at its top, unless the run compacts first (shown above its message). */
   working: boolean;
   /** What it did, as shown: under a closed fold, only the compactions that stay between. */
@@ -112,7 +127,9 @@ function replyRow(
   const all = shownItems(turn);
   const shownAboveMessage = answersMessage ? openingCompactions(all) : 0;
   const compactingFirst = live && all.slice(0, shownAboveMessage).some(isRunning);
-  const items = all.slice(shownAboveMessage);
+  const first = all[shownAboveMessage];
+  const request = isReceived(first) ? first : null;
+  const items = all.slice(shownAboveMessage + (request ? 1 : 0));
   const { work, answer } =
     !live && layout?.answers ? splitAnswer(items) : { work: items, answer: "" };
   const folded = Boolean(layout?.foldedUnder && !expanded.has(layout.foldedUnder));
@@ -121,15 +138,19 @@ function replyRow(
     turn,
     layout,
     live,
+    request,
     working: Boolean(layout?.working) && !compactingFirst,
-    work: folded ? lastOfEachCompactionRun(work) : work,
+    work: folded ? leftInView(work) : work,
     answer,
     showsChanges: !live && Boolean(turn.changes?.length),
   };
 }
 
-const lastOfEachCompactionRun = (items: ChatTurnItem[]) =>
-  items.filter((item, i) => isCompaction(item) && !isCompaction(items[i + 1]));
+/** Compactions in a row are one. */
+const leftInView = (items: ChatTurnItem[]) =>
+  items.filter(
+    (item, i) => staysInView(item) && !(isCompaction(item) && isCompaction(items[i + 1])),
+  );
 
 /**
  * A chat's turns as its transcript shows them: what the voice said for one answer in a call, in
@@ -164,18 +185,43 @@ const spokenText = (turn: ChatTurn) =>
     .join("")
     .trim();
 
-/** The line over a turn no message of yours started: a scheduled task's result, or a message the agent sent. */
+export const isScheduled = (
+  delivered: ChatDelivery,
+): delivered is Extract<ChatDelivery, { kind: "automation" }> =>
+  delivered.kind === "automation" && Boolean(delivered.jobId || delivered.name);
+
+/** Who sent the agent something, by name: the scheduled task, or the agent whose chat it came from. */
+export function senderName(
+  sender: ChatSender,
+  provider: AgentId,
+  agents: Parameters<typeof agentNameOf>[0],
+): string {
+  if (sender.scheduled) return ["Scheduled", sender.name].filter(Boolean).join(" · ");
+  const agent = openClawAgentId(sender.sessionId ?? null);
+  return agent ? `From ${agentNameOf(agents, provider, agent)}` : "From another agent";
+}
+
+/** The chat something was sent from, when it's one of yours here: a chat you don't have isn't named. */
+export const useSourceChat = (provider: AgentId, sessionId: string | undefined) =>
+  useChats((s) =>
+    sessionId
+      ? s.conversations.find((c) => c.provider === provider && c.sessionId === sessionId)
+      : undefined,
+  );
+
+/**
+ * The line over a turn no message of yours started: a scheduled task's result, or a message the agent
+ * sent. A result that names no task came with no word of the scheduler, so it claims none.
+ */
 export function deliveryLabel(turn: ChatTurn): string | null {
   const delivered = turn.delivered;
   if (!delivered) return null;
   const at = turn.startedAt
     ? new Date(turn.startedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
     : null;
-  return delivered.kind === "automation"
-    ? ["Scheduled", delivered.name, at].filter(Boolean).join(" · ")
-    : [delivered.from ? `Sent by ${delivered.from}` : "Sent to you", at]
-        .filter(Boolean)
-        .join(" · ");
+  if (isScheduled(delivered)) return ["Scheduled", delivered.name, at].filter(Boolean).join(" · ");
+  const from = delivered.kind === "message" ? delivered.from : undefined;
+  return [from ? `From ${from}` : "Sent to you", at].filter(Boolean).join(" · ");
 }
 
 /** What a message's mail context is called on its chip. */

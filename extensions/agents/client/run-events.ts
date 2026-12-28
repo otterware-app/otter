@@ -24,6 +24,7 @@ import {
   filesMentioned,
   openReply,
   type OpenReply,
+  withReceived,
   withReply,
   withRunFinished,
   withStepResult,
@@ -42,6 +43,7 @@ const onRunEvent: { [Type in RunEventType]: (run: Run, event: EventOf<Type>) => 
     })),
   delta: (run, { id, text }) => writeReplyText(run, { id, text, replaces: false }),
   text: (run, { id, text }) => writeReplyText(run, { id, text, replaces: true }),
+  received: takeReceived,
   tool: startStep,
   toolResult: finishStep,
   change: recordChange,
@@ -96,6 +98,14 @@ function editReply(
 function writeReplyText(run: Run, write: Parameters<typeof writeText>[1]) {
   editReply(run, (open) => ({
     turns: withReply(open, { items: writeText(open.reply.items, write) }),
+  }));
+}
+
+function takeReceived(run: Run, { id, text, sender }: EventOf<"received">) {
+  editReply(run, (open) => ({
+    turns: withReply(open, {
+      items: withReceived(open.reply.items, { kind: "text", id, text, sender }),
+    }),
   }));
 }
 

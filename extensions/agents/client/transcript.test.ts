@@ -5,6 +5,7 @@ import {
   callTurns,
   contextLabel,
   deliveryLabel,
+  senderName,
   openingCompactions,
   transcriptRows,
   type MessageRow,
@@ -233,6 +234,56 @@ describe("a reply", () => {
   });
 });
 
+describe("what someone else sent the agent", () => {
+  const sender = { sessionId: "agent:main:otter-mail:source" };
+  const received = (id: string, said: string) => ({ ...text(said), id, sender });
+
+  it("stands over the run it started, out of the fold and of the answer", () => {
+    const turns = [
+      reply("a-run:1", [received("r-1", "Check the links"), step("ok"), text("All good.")], {
+        finishedAt: 5_000,
+      }),
+    ];
+    const [row] = rows(turns) as [ReplyRow];
+    expect(row).toMatchObject({ request: received("r-1", "Check the links"), work: [] });
+    expect(row.answer).toBe("All good.");
+    expect(row.layout?.fold?.label).toBe("Worked for 5s");
+  });
+
+  it("needs no fold when the run only answered it", () => {
+    const [row] = rows([
+      reply("a-run:1", [received("r-1", "Pick one"), text("Kestrel")], { finishedAt: 5_000 }),
+    ]) as [ReplyRow];
+    expect(row).toMatchObject({ answer: "Kestrel", work: [] });
+    expect(row.layout?.fold).toBeNull();
+  });
+
+  it("stays in view where it came into a run you started, once that folds", () => {
+    const turns = [
+      ask("u-1"),
+      reply("a-1", [step("ok"), received("r-2", "Mention harbor"), step("ok"), text("Done.")], {
+        finishedAt: 5_000,
+      }),
+    ];
+    const row = rows(turns)[1] as ReplyRow;
+    expect(row).toMatchObject({ request: null, answer: "Done." });
+    expect(row.work).toEqual([received("r-2", "Mention harbor")]);
+  });
+
+  it("is named by its agent, or its task, and never by its session", () => {
+    const agents = {
+      providers: [{ id: "studio", name: "Studio", models: [{ slug: "main", name: "Juniper" }] }],
+      others: [],
+    } as unknown as Parameters<typeof senderName>[2];
+    expect(senderName(sender, "studio", agents)).toBe("From Juniper");
+    expect(senderName({}, "studio", agents)).toBe("From another agent");
+    expect(senderName({ scheduled: true, name: "Brief" }, "studio", agents)).toBe(
+      "Scheduled · Brief",
+    );
+    expect(senderName({ scheduled: true }, "studio", agents)).toBe("Scheduled");
+  });
+});
+
 describe("a call", () => {
   const call = [
     ask("u-1", { spoken: true }),
@@ -276,7 +327,15 @@ describe("labels", () => {
       deliveryLabel(
         reply("a", [], { startedAt: undefined, delivered: { kind: "message", from: "Ops" } }),
       ),
-    ).toBe("Sent by Ops");
+    ).toBe("From Ops");
+    expect(
+      deliveryLabel(reply("a", [], { startedAt: undefined, delivered: { kind: "automation" } })),
+    ).toBe("Sent to you");
+    expect(
+      deliveryLabel(
+        reply("a", [], { startedAt: undefined, delivered: { kind: "automation", jobId: "gone" } }),
+      ),
+    ).toBe("Scheduled");
   });
 
   it("names the mail a message is about", () => {
