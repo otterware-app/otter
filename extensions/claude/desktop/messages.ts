@@ -42,6 +42,9 @@ export function handleMessage(session: Session, value: unknown): void {
   if (isAnswering) keepOpenForSteer(turn);
   if (message.parent_tool_use_id) return;
   switch (message.type) {
+    case "system":
+      if (message.subtype === "init") linkChat(session, turn);
+      return;
     case "stream_event":
       if (message.event) streamText(turn, message.event);
       return;
@@ -52,6 +55,13 @@ export function handleMessage(session: Session, value: unknown): void {
     case "result":
       return handleResult(session, turn, message);
   }
+}
+
+// Claude Code saves nothing for a session stopped before it starts, and resuming its id would fail.
+function linkChat({ sessionId }: Session, turn: ActiveTurn) {
+  if (!turn.startsSession) return;
+  turn.startsSession = false;
+  turn.emit({ requestId: turn.requestId, type: "session", sessionId });
 }
 
 function keepOpenForSteer(turn: ActiveTurn) {

@@ -11,6 +11,8 @@ type PendingApproval = Deferred.Deferred<ApprovalDecision | "cancel">;
 
 export type ActiveTurn = {
   requestId: string;
+  /** The chat doesn't have this session's id yet. */
+  startsSession: boolean;
   emit: Emit;
   text: TextStream;
   approvals: Map<string, PendingApproval>;

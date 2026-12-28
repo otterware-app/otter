@@ -17,6 +17,7 @@ beforeEach(() => {
     (...args: unknown[]) =>
       void log.push([name, ...args]);
   session = {
+    sessionId: "s",
     closed: false,
     hiddenTools: new Set<string>(),
     activity: {
@@ -28,6 +29,7 @@ beforeEach(() => {
     },
     turn: {
       requestId: "r",
+      startsSession: false,
       emit: record("emit"),
       text: { start: record("start"), append: record("append"), snapshot: record("snapshot") },
       steers: 0,
@@ -48,6 +50,16 @@ const user = (content: unknown) => ({ type: "user", message: { content } });
 const success = { type: "result", subtype: "success" };
 const done = ["emit", { requestId: "r", type: "done", responseId: null }];
 const error = (message: string) => ["emit", { requestId: "r", type: "error", message }];
+
+const init = { type: "system", subtype: "init" };
+
+it("links a new chat to its session only once Claude Code has started it", () => {
+  session.turn!.startsSession = true;
+  expect(receive({ type: "system", subtype: "status" })).toEqual([]);
+  expect(receive(init, init)).toEqual([
+    ["emit", { requestId: "r", type: "session", sessionId: "s" }],
+  ]);
+});
 
 it("streams text blocks and their deltas only", () => {
   expect(
@@ -117,7 +129,7 @@ it("ignores a subagent's messages, plain user text, and other kinds of message",
       { ...assistant({ type: "text", text: "x" }), parent_tool_use_id },
       { ...user([{ type: "tool_result", content: "x" }]), parent_tool_use_id },
       user("hello"),
-      { type: "system", subtype: "init" },
+      init,
     ),
   ).toEqual([]);
   expect(receive({ type: "assistant", message: {} })).toEqual([["snapshot", ""], ["start"]]);
