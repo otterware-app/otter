@@ -101,6 +101,24 @@ it("keeps handled warnings as private breadcrumbs without consuming a later erro
   expect(sentry.captureMessage).toHaveBeenCalledOnce();
 });
 
+it.effect("doesn't report a failure again once it was logged below an error", () =>
+  Effect.gen(function* () {
+    sentry.captureMessage.mockClear();
+    const report = (error: Error) =>
+      Effect.fail(error).pipe(
+        Effect.withErrorReporting,
+        Effect.ignore,
+        Effect.provide(effectReports),
+      );
+    const logged = Object.assign(new Error("offline"), { _tag: "LoggedFailure" });
+    reportLog("warn", "handlers", "mail:list failed", { error: logged });
+    yield* report(logged);
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
+    yield* report(Object.assign(new Error("offline"), { _tag: "LoggedFailure" }));
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+  }),
+);
+
 it("keeps named provider warnings private and limits repeats for ten minutes", () => {
   using now = vi.spyOn(Date, "now").mockReturnValue(1000);
   sentry.captureMessage.mockClear();

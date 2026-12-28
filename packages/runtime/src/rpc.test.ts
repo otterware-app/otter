@@ -1,4 +1,6 @@
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as ErrorReporter from "effect/ErrorReporter";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -15,6 +17,7 @@ import {
 import { Backend } from "@otter/contracts/rpc/groups";
 import { openClient, type Port } from "@otter/contracts/rpc/transport";
 import { bindAccountEvents } from "./account-copy.ts";
+import { logger } from "./logger.ts";
 import { operationRegistry } from "./operations.ts";
 import { serveBackend } from "./rpc.ts";
 import { gate } from "./testing.ts";
@@ -58,6 +61,26 @@ it.each([
   const received = await Effect.runPromise(Effect.flip(call("gmail:listAccounts", undefined)));
   expect(received).toBeInstanceOf(error.constructor);
   expect(received).toMatchObject(error);
+});
+
+it("hands Effect's reporter the error it logged, so reports can tell it's the same failure", async () => {
+  const reported: unknown[] = [];
+  const reporter: ErrorReporter.ErrorReporter = {
+    [ErrorReporter.TypeId]: ErrorReporter.TypeId,
+    report: ({ cause }) => void reported.push(Cause.squash(cause)),
+  };
+  const reporting = await Effect.runPromise(
+    Scope.provide(serveBackend(registry), server).pipe(
+      Effect.provide(ErrorReporter.layer([reporter])),
+    ),
+  );
+  registry.bind("gmail", {
+    listAccounts: () => Effect.fail(new ProviderOffline({ message: "Offline" })),
+  });
+  const list = client(reporting, consumer)("gmail:listAccounts", undefined);
+  await Effect.runPromise(Effect.flip(list));
+  expect(reported).toHaveLength(1);
+  expect(reported[0]).toBe(vi.mocked(logger.failure).mock.lastCall?.[2]);
 });
 
 it("keeps an uncertain send separate and never repeats it", async () => {

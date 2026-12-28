@@ -235,6 +235,8 @@ export function scrubBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | null {
 
 const reported = new Map<string, number>();
 const handled = new WeakSet<Error>();
+const logged = new WeakSet<Error>();
+export const wasLogged = (error: unknown) => error instanceof Error && logged.has(error);
 const REPEAT_MS = 10 * 60_000;
 const ignored = new Set([
   "AccountChanged",
@@ -321,6 +323,7 @@ export function reportLog(level: LogLevel, scope: string, message: string, data?
   const error = candidate instanceof Error ? candidate : undefined;
   const failure = namedFailure(error);
   if (level !== "error") {
+    if (error) logged.add(error);
     if (failure && (ignored.has(failure.name) || ErrorReporter.isIgnored(failure.error))) return;
     addBreadcrumb({
       category: scope,
