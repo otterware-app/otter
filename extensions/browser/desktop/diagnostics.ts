@@ -220,6 +220,7 @@ function startChallenge(
     record({ event: "challenge-stalled", tab, vendor, kind, seconds: STALL_MS / 1000 });
     // A stall is not a rejection: it's counted, by vendor and whether an agent held the tab.
     host().logger.error("browser", "A challenge page is still loading after 30 seconds", {
+      level: "warning",
       tags: { vendor, kind, instrumented: String(Boolean(challenge.instrumented)) },
     });
   }, STALL_MS);

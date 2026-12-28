@@ -51,6 +51,13 @@ describe("reportLog", () => {
       tags: { scope: "sync" },
       fingerprint: ["the label list came back empty", "scope:sync"],
     });
+
+    reportLog("error", "browser", "a page is stuck", { level: "warning", tags: { kind: "page" } });
+    expect(sentry.captureMessage).toHaveBeenLastCalledWith("a page is stuck", {
+      level: "warning",
+      tags: { kind: "page", scope: "browser" },
+      fingerprint: ["a page is stuck", "scope:browser"],
+    });
   });
 });
 
