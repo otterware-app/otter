@@ -1,7 +1,7 @@
 # Google OAuth verification
 
 Otter applications use the `otterware` Google Cloud project (number `997327858649`, owned by
-chris.kafrouni@gmail.com). Laurin has Editor access. The consent screen is published for external
+the maintainer's Google account). Laurin has Editor access. The consent screen is published for external
 users. Branding and data access are verified separately, and neither depends on a deploy. Until
 data access is verified, signing in to Gmail or Calendar shows the unverified-app warning and
 Google's 100-user cap applies. Private reviewer credentials and login instructions go to Google
@@ -172,7 +172,7 @@ with it is needed for steps 6–8.
 ### After submitting
 
 Google reviews the submission, which usually takes a few weeks, and answers by email to
-chris.kafrouni@gmail.com. For the restricted Gmail scopes, it then requires a CASA security
+the project owner. For the restricted Gmail scopes, it then requires a CASA security
 assessment from an authorized lab, renewed yearly. Follow the instructions in that email.
 
 ## Next steps

@@ -1,9 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { authorizeNewUser, normalizeEmail } from "./auth-policy";
-import type { Env } from "./types";
-it("allows personal accounts without a drive invitation", () => {
-  expect(authorizeNewUser({ ADMIN_EMAIL: "owner@example.com" } as Env, "person@example.com")).toBe(
-    "user",
-  );
-  expect(normalizeEmail(" PERSON@Example.com ")).toBe("person@example.com");
+import { normalizeEmail } from "./auth-policy";
+it("compares addresses without case or surrounding space", () => {
+  expect(normalizeEmail(" Person@Example.com ")).toBe("person@example.com");
 });

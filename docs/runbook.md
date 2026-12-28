@@ -173,7 +173,7 @@ See [verified background notifications](#verified-background-notifications) for 
 
 ## Accounts and access
 
-- **Apple:** team 838JVGY7W4 (chris.kafrouni@gmail.com, Account Holder). App Store Connect app 6817249947.
+- **Apple:** team 838JVGY7W4 (the maintainer is the Account Holder). App Store Connect app 6817249947.
 - **Google Cloud:** project `otterware`. Until Gmail access is verified, only accounts listed as
   test users (Google Auth Platform → Audience, 100 max) can sign in. See
   `docs/google-verification.md`.

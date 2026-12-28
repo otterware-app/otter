@@ -338,7 +338,7 @@ custom React view requires review and ships with the app.
 
 ## Checking the boundaries
 
-Run `node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts`
+Run `node --test scripts/architecture.test.ts scripts/privacy.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts`
 from the repository root. These checks cover portable imports, package cycles, kit boundaries,
 manifest consistency and registry drift. Run `pnpm typecheck`, `pnpm lint`, `pnpm fmt` and
 `pnpm test` as well. Use [local fixtures](development.md), test every affected host and follow

@@ -218,8 +218,8 @@ describe("discoverImap", () => {
 
   it("uses the mail server itself when it answers IMAP with its own certificate", async () => {
     stubFetch({
-      "https://cloudflare-dns.com/dns-query?name=ternes.info": JSON.stringify({
-        Answer: [{ type: 15, data: "10 w020d192.kasserver.com." }],
+      "https://cloudflare-dns.com/dns-query?name=studio.dev": JSON.stringify({
+        Answer: [{ type: 15, data: "10 mail.host.example." }],
       }),
     });
     const probed: string[] = [];
@@ -227,16 +227,16 @@ describe("discoverImap", () => {
       kind: "web",
       connect: async (host: string) => {
         probed.push(host);
-        if (host !== "w020d192.kasserver.com") throw new Error("certificate isn't trusted");
+        if (host !== "mail.host.example") throw new Error("certificate isn't trusted");
         return { close() {} };
       },
     } as unknown as Platform);
-    expect(await Effect.runPromise(discoverImap("sebastian@ternes.info"))).toEqual({
-      username: "sebastian@ternes.info",
-      imap: { host: "w020d192.kasserver.com", port: 993, security: "tls" },
-      smtp: { host: "w020d192.kasserver.com", port: 465, security: "tls" },
+    expect(await Effect.runPromise(discoverImap("jane@studio.dev"))).toEqual({
+      username: "jane@studio.dev",
+      imap: { host: "mail.host.example", port: 993, security: "tls" },
+      smtp: { host: "mail.host.example", port: 465, security: "tls" },
     });
-    expect(probed).toEqual(["w020d192.kasserver.com"]);
+    expect(probed).toEqual(["mail.host.example"]);
 
     stubFetch({
       "https://cloudflare-dns.com/dns-query?name=spam.dev": JSON.stringify({

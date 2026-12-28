@@ -18,7 +18,7 @@ const TEAM_ID = "838JVGY7W4";
 const PRODUCT_NAME = "Otter";
 const MAC_BUNDLE_NAME = "Otter Mail";
 const LINUX_NAME = "otter-mail";
-const MAINTAINER = "Christophe Kafrouni <chris.kafrouni@gmail.com>";
+const MAINTAINER = "Christophe Kafrouni <dev@otterware.app>";
 const DEFAULT_UPDATE_REPOSITORY = "otterware-app/otter";
 
 const desktopDir = NodePath.join(repoRoot, "apps", "otter-desktop");

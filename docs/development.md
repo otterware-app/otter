@@ -63,7 +63,7 @@ pnpm lint
 pnpm health
 pnpm fmt
 pnpm test
-node --test scripts/architecture.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts
+node --test scripts/architecture.test.ts scripts/privacy.test.ts scripts/extensions.test.ts scripts/extension-catalog.test.ts
 ```
 
 [Architecture tests](../scripts/architecture.test.ts) check imports, runtime cycles, extension

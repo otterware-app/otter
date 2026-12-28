@@ -18,7 +18,7 @@ import {
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 import type { DriveSessionResponse } from "@otter/contracts/relay";
 import { decodeFirst } from "./database";
-import { authorizeNewUser, normalizeEmail } from "./auth-policy";
+import { normalizeEmail } from "./auth-policy";
 import { isPreviewHost } from "./host-policy";
 import type { Env } from "./types";
 
@@ -141,7 +141,7 @@ export function createAuth(env: Env, sql: D1Client) {
                     ...user,
                     id: identity.sub,
                     email: normalizeEmail(user.email),
-                    role: authorizeNewUser(env, user.email),
+                    role: "user",
                   },
                 };
               }),

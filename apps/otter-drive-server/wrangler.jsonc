@@ -29,7 +29,6 @@
     "MAIL_AUTH_URL": "https://relay.mail.otterware.app",
     "MAIL_URL": "https://mail.otterware.app",
     "CONTENT_URL": "https://usercontent.otterware.app",
-    "ADMIN_EMAIL": "chris.kafrouni@gmail.com",
     "EMAIL_FROM": "Otter Drive <noreply@otterware.app>",
   },
   "d1_databases": [
