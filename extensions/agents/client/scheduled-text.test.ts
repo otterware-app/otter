@@ -3,10 +3,12 @@ import {
   cronText,
   durationText,
   everyText,
+  intervalText,
   newWhenForm,
   dayTimeText,
   scheduleOfForm,
   scheduleText,
+  shortTimeText,
   untilText,
   whenFormOf,
   whenProblem,
@@ -32,6 +34,10 @@ describe("cronText", () => {
     expect(cronText("5 * * * *")).toBe("Hourly at :05");
     expect(cronText("0 */2 * * *")).toBe("Every 2 hours");
     expect(cronText("* * * * *")).toBe("Every minute");
+    expect(cronText("4,19,34,49 * * * *")).toBe("Every 15 minutes");
+    expect(cronText("0 9,12,18 * * *")).toBe(
+      `Every day at ${at(9, 0)}, ${at(12, 0)}, ${at(18, 0)}`,
+    );
   });
 
   it("reads each field on its own", () => {
@@ -41,7 +47,7 @@ describe("cronText", () => {
     expect(cronText("0 9 * * 0-7")).toBe(`Every day at ${at(9, 0)}`);
     expect(cronText("0 9 * * 5-7")).toBe(`Sun, Fri, Sat at ${at(9, 0)}`);
     for (const expr of [
-      "0,30 * * * *",
+      "0,20 * * * *",
       "*/5 9 * * *",
       "*/5 */2 * * *",
       "0 */2 1 * *",
@@ -78,6 +84,27 @@ describe("scheduleText", () => {
     expect(scheduleText({ kind: "at", at: "2026-12-01T09:00:00Z" })).toMatch(/^Once, /);
     expect(scheduleText({ kind: "other", text: "When make exits" })).toBe("When make exits");
   });
+});
+
+it("says how often only for a task that runs all day long", () => {
+  const cron = (expr: string) => intervalText({ kind: "cron", expr, tz: "UTC" });
+  expect(cron("6,21,36,51 * * * *")).toBe("Every 15 minutes");
+  expect(cron("0 */2 * * *")).toBe("Every 2 hours");
+  expect(cron("0 9,12,18 * * *")).toBeNull();
+  expect(cron("*/5 * * * 1")).toBeNull();
+  expect(intervalText({ kind: "every", everyMs: 43_200_000 })).toBe("Every 12 hours");
+  expect(intervalText({ kind: "every", everyMs: 86_400_000 })).toBeNull();
+});
+
+it("names the day only when it isn't today", () => {
+  const now = new Date(2026, 11, 28, 18, 0).getTime();
+  const text = (d: number, h: number) => shortTimeText(new Date(2026, 11, d, h, 0).getTime(), now);
+  const day = (d: number, format: Intl.DateTimeFormatOptions) =>
+    new Date(2026, 11, d).toLocaleDateString(undefined, format);
+  expect(text(28, 17)).toBe("now");
+  expect(text(28, 20)).toBe(at(20, 0));
+  expect(text(29, 7)).toBe(`${day(29, { weekday: "short" })} ${at(7, 0)}`);
+  expect(text(36, 12)).toBe(day(36, { day: "numeric", month: "short" }));
 });
 
 describe("dayTimeText", () => {

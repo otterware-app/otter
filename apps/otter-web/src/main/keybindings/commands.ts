@@ -288,7 +288,7 @@ const AGENTS = {
   "scheduled.next": { name: "Next task", scope: "agents.scheduled", keys: ["ArrowDown"] },
   "scheduled.previous": { name: "Previous task", scope: "agents.scheduled", keys: ["ArrowUp"] },
   "scheduled.back": {
-    name: "Back to tasks",
+    name: "Show all tasks",
     scope: "agents.scheduled",
     keys: ["Escape"],
     typing: "chords",

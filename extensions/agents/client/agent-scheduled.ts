@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   AgentScheduledTasks,
   ResultsTo,
@@ -24,10 +25,16 @@ export const BUSY_REFRESH_MS = 3_000;
 /** Tabs stay mounted on iPhone. Only the visible screen polls, while badges share its cache. */
 export function useScheduledTasks(mode: "summary" | "live" | "paused" = "summary") {
   const owner = useChats((s) => s.owner);
+  const qc = useQueryClient();
+  const queryKey = scheduledTasksKey(owner);
   return useQuery({
-    queryKey: scheduledTasksKey(owner),
+    queryKey,
     enabled: !!owner && mode !== "paused",
-    queryFn: () => agentApi.scheduledTasks(),
+    queryFn: async () =>
+      keepLastTasks(
+        await agentApi.scheduledTasks(),
+        qc.getQueryData<AgentScheduledTasks[]>(queryKey),
+      ),
     staleTime: mode === "summary" ? 5 * 60_000 : 5_000,
     refetchInterval: (query) => {
       if (mode !== "live") return false;
@@ -36,6 +43,16 @@ export function useScheduledTasks(mode: "summary" | "live" | "paused" = "summary
     },
   });
 }
+
+/** An agent that can't be read right now keeps showing the tasks it last had. */
+export const keepLastTasks = (
+  agents: AgentScheduledTasks[],
+  before: AgentScheduledTasks[] | undefined,
+): AgentScheduledTasks[] =>
+  agents.map((agent) => {
+    const last = agent.error && before?.find((a) => a.provider === agent.provider);
+    return last ? { ...last, error: agent.error } : agent;
+  });
 
 export const keyOf = (task: Pick<ScheduledTask, "provider" | "id">) =>
   `${task.provider}:${task.id}`;
@@ -286,7 +303,7 @@ export function taskWhen(
 /** What isn't working with a task, when something isn't. */
 export function taskProblem(task: ScheduledTask): string | null {
   if (task.lastRun?.status !== "error" && !task.autoPaused && !task.deliveryProblem) return null;
-  return task.autoPaused ?? task.deliveryProblem ?? `The last run failed: ${task.lastRun?.error}`;
+  return task.autoPaused ?? task.deliveryProblem ?? task.lastRun?.error ?? "Its last run failed.";
 }
 
 export const managedNote = (managedBy: string) =>
@@ -330,11 +347,68 @@ export function taskResults(conversations: Conversation[], task: ScheduledTask):
 export function useTaskRuns(task: ScheduledTask, active = true) {
   const owner = useChats((s) => s.owner);
   return useQuery({
-    queryKey: ["agent-scheduled-runs", owner?.id, task.provider, task.id, task.lastRun?.at ?? 0],
+    ...taskRunsQuery(owner?.id, task),
     enabled: !!owner && active,
-    queryFn: () => agentApi.scheduledTaskRuns(task.provider, task.id, 20),
     refetchInterval: task.running ? BUSY_REFRESH_MS : false,
   });
+}
+
+const taskRunsQuery = (owner: string | undefined, task: ScheduledTask) => ({
+  queryKey: ["agent-scheduled-runs", owner, task.provider, task.id, task.lastRun?.at ?? 0],
+  queryFn: () => agentApi.scheduledTaskRuns(task.provider, task.id, 20),
+});
+
+/** The past runs of every task whose agent keeps them, each read again only once it has run again. */
+export function useAllTaskRuns(agents: AgentScheduledTasks[]): ReadonlyMap<string, TaskRun[]> {
+  const owner = useChats((s) => s.owner);
+  const [last] = useState(() => new Map<string, TaskRun[]>());
+  const tasks = agents.flatMap((agent) => (agent.can.history ? agent.tasks : []));
+  const queries = useQueries({
+    queries: tasks.map((task) => ({
+      ...taskRunsQuery(owner?.id, task),
+      enabled: !!owner,
+      staleTime: Infinity,
+      placeholderData: () => last.get(keyOf(task)),
+    })),
+  });
+  const runs = new Map(
+    queries.flatMap(({ data }, index) => (data ? [[keyOf(tasks[index]), data] as const] : [])),
+  );
+  useEffect(() => {
+    for (const [key, data] of runs) last.set(key, data);
+  });
+  return runs;
+}
+
+const seenKey = (owner: string) => `agents:scheduled-seen:${owner}`;
+
+/** When Scheduled was last open on this device: what's been said since is new. Null the first time. */
+export function useLastVisit(): number | null {
+  const owner = useChats((s) => s.owner?.id);
+  const [visits] = useState(() => new Map<string, number | null>());
+  if (owner && !visits.has(owner)) visits.set(owner, readVisit(owner));
+  useEffect(() => {
+    if (!owner) return;
+    writeVisit(owner);
+    return () => writeVisit(owner);
+  }, [owner]);
+  return owner ? (visits.get(owner) ?? null) : null;
+}
+
+function readVisit(owner: string): number | null {
+  try {
+    return Number(host().storage.get(seenKey(owner))) || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeVisit(owner: string) {
+  try {
+    host().storage.set(seenKey(owner), String(Date.now()));
+  } catch {
+    // Storage is full or refused: nothing is marked new next time.
+  }
 }
 
 /** What a run wrote. */

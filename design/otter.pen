@@ -23211,18 +23211,18 @@
                       "type": "text",
                       "id": "I2cRuZ",
                       "name": "Title",
-                      "fill": "$muted-foreground",
-                      "content": "Active",
+                      "fill": "$foreground",
+                      "content": "Several times an hour",
                       "fontFamily": "$font-sans",
                       "fontSize": "$text-xs",
-                      "fontWeight": "normal"
+                      "fontWeight": "500"
                     },
                     {
                       "type": "text",
                       "id": "EtQPM",
                       "name": "Count",
-                      "fill": "$faint-foreground",
-                      "content": "16",
+                      "fill": "$muted-foreground",
+                      "content": "8",
                       "fontFamily": "$font-sans",
                       "fontSize": "$text-xs",
                       "fontWeight": "normal"
@@ -23286,7 +23286,7 @@
                       "reusable": {
                         "state": "active"
                       },
-                      "width": 292,
+                      "width": 980,
                       "cornerRadius": "$radius-md",
                       "layout": "vertical",
                       "gap": 2,
@@ -23298,7 +23298,7 @@
                           "name": "Top",
                           "clip": true,
                           "width": "fill_container",
-                          "gap": "$space-1.5",
+                          "gap": "$space-2",
                           "alignItems": "center",
                           "children": [
                             {
@@ -23316,7 +23316,7 @@
                               "name": "Title",
                               "fill": "$foreground",
                               "textGrowth": "fixed-width-height",
-                              "width": "fill_container",
+                              "width": 256,
                               "height": 17,
                               "content": "Mail stack health check",
                               "fontFamily": "$font-sans",
@@ -23324,57 +23324,35 @@
                               "fontWeight": "500"
                             },
                             {
-                              "type": "icon",
-                              "id": "wBUTt",
-                              "x": 0,
-                              "y": 0,
-                              "name": "Warning",
-                              "enabled": false,
-                              "width": 12,
-                              "height": 12,
-                              "icon": "circle-alert",
-                              "library": "lucide",
-                              "fill": "$warning"
+                              "type": "text",
+                              "id": "AUSpS",
+                              "name": "Cadence",
+                              "fill": "$muted-foreground",
+                              "content": "Every 15 min",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-xs",
+                              "fontWeight": "normal",
+                              "textGrowth": "fixed-width",
+                              "width": 128
                             },
                             {
-                              "type": "icon",
-                              "id": "oGjlf",
-                              "name": "Lock",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "lock",
-                              "library": "lucide",
-                              "fill": "$faint-foreground"
+                              "type": "text",
+                              "id": "XGmSd",
+                              "name": "Result",
+                              "fill": "$muted-foreground",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "All three mailboxes match.",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-body",
+                              "fontWeight": "normal"
                             },
                             {
                               "type": "text",
                               "id": "y8ANl",
                               "name": "Status",
-                              "fill": "$faint-foreground",
-                              "content": "in 3 min",
-                              "fontFamily": "$font-sans",
-                              "fontSize": "$text-xs",
-                              "fontWeight": "normal"
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "l09TM",
-                          "name": "Sub",
-                          "padding": [
-                            0,
-                            0,
-                            0,
-                            18
-                          ],
-                          "children": [
-                            {
-                              "type": "text",
-                              "id": "AUSpS",
-                              "name": "Schedule",
-                              "fill": "$faint-foreground",
-                              "content": "Every 15 minutes · Scout",
+                              "fill": "$muted-foreground",
+                              "content": "14m",
                               "fontFamily": "$font-sans",
                               "fontSize": "$text-xs",
                               "fontWeight": "normal"
@@ -23390,7 +23368,7 @@
                       "reusable": {
                         "state": "attention"
                       },
-                      "width": 292,
+                      "width": 980,
                       "cornerRadius": "$radius-md",
                       "layout": "vertical",
                       "gap": 2,
@@ -23402,7 +23380,7 @@
                           "name": "Top",
                           "clip": true,
                           "width": "fill_container",
-                          "gap": "$space-1.5",
+                          "gap": "$space-2",
                           "alignItems": "center",
                           "children": [
                             {
@@ -23420,62 +23398,43 @@
                               "name": "Title",
                               "fill": "$foreground",
                               "textGrowth": "fixed-width-height",
-                              "width": "fill_container",
+                              "width": 256,
                               "height": 17,
-                              "content": "Invoice monitori…",
+                              "content": "Invoice monitoring",
                               "fontFamily": "$font-sans",
                               "fontSize": "$text-body",
                               "fontWeight": "500"
                             },
                             {
-                              "type": "icon",
-                              "id": "mzNCF",
-                              "name": "Warning",
-                              "width": 12,
-                              "height": 12,
-                              "icon": "circle-alert",
-                              "library": "lucide",
-                              "fill": "$warning"
+                              "type": "text",
+                              "id": "dd2tg",
+                              "name": "Cadence",
+                              "fill": "$muted-foreground",
+                              "content": "Mon 9:00 AM",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-xs",
+                              "fontWeight": "normal",
+                              "textGrowth": "fixed-width",
+                              "width": 128
                             },
                             {
-                              "type": "icon",
-                              "id": "c3aidz",
-                              "name": "Lock",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "lock",
-                              "library": "lucide",
-                              "fill": "$faint-foreground"
+                              "type": "text",
+                              "id": "UNGSd",
+                              "name": "Result",
+                              "fill": "$warning-foreground",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "The mail server timed out.",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-body",
+                              "fontWeight": "normal"
                             },
                             {
                               "type": "text",
                               "id": "qpG74",
                               "name": "Status",
-                              "fill": "$warning",
-                              "content": "Failed 7 h ago",
-                              "fontFamily": "$font-sans",
-                              "fontSize": "$text-xs",
-                              "fontWeight": "normal"
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "tdtpL",
-                          "name": "Sub",
-                          "padding": [
-                            0,
-                            0,
-                            0,
-                            18
-                          ],
-                          "children": [
-                            {
-                              "type": "text",
-                              "id": "dd2tg",
-                              "name": "Schedule",
-                              "fill": "$faint-foreground",
-                              "content": "Every 7 days · Scout",
+                              "fill": "$warning-foreground",
+                              "content": "7h",
                               "fontFamily": "$font-sans",
                               "fontSize": "$text-xs",
                               "fontWeight": "normal"
@@ -23491,7 +23450,7 @@
                       "reusable": {
                         "state": "paused"
                       },
-                      "width": 292,
+                      "width": 980,
                       "cornerRadius": "$radius-md",
                       "layout": "vertical",
                       "gap": 2,
@@ -23503,7 +23462,7 @@
                           "name": "Top",
                           "clip": true,
                           "width": "fill_container",
-                          "gap": "$space-1.5",
+                          "gap": "$space-2",
                           "alignItems": "center",
                           "children": [
                             {
@@ -23521,7 +23480,7 @@
                               "name": "Title",
                               "fill": "$faint-foreground",
                               "textGrowth": "fixed-width-height",
-                              "width": "fill_container",
+                              "width": 256,
                               "height": 17,
                               "content": "ACME-6063 ticket tracker",
                               "fontFamily": "$font-sans",
@@ -23529,57 +23488,35 @@
                               "fontWeight": "500"
                             },
                             {
-                              "type": "icon",
-                              "id": "YjCO5",
-                              "x": 0,
-                              "y": 0,
-                              "name": "Warning",
-                              "enabled": false,
-                              "width": 12,
-                              "height": 12,
-                              "icon": "circle-alert",
-                              "library": "lucide",
-                              "fill": "$warning"
+                              "type": "text",
+                              "id": "MObB2",
+                              "name": "Cadence",
+                              "fill": "$muted-foreground",
+                              "content": "Every day at 9:00 AM",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-xs",
+                              "fontWeight": "normal",
+                              "textGrowth": "fixed-width",
+                              "width": 128
                             },
                             {
-                              "type": "icon",
-                              "id": "VXP2M",
-                              "name": "Lock",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "lock",
-                              "library": "lucide",
-                              "fill": "$faint-foreground"
+                              "type": "text",
+                              "id": "dd4Sd",
+                              "name": "Result",
+                              "fill": "$muted-foreground",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Nothing to report",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-body",
+                              "fontWeight": "normal"
                             },
                             {
                               "type": "text",
                               "id": "phGt0",
                               "name": "Status",
-                              "fill": "$faint-foreground",
-                              "content": "Paused",
-                              "fontFamily": "$font-sans",
-                              "fontSize": "$text-xs",
-                              "fontWeight": "normal"
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "lmQRx",
-                          "name": "Sub",
-                          "padding": [
-                            0,
-                            0,
-                            0,
-                            18
-                          ],
-                          "children": [
-                            {
-                              "type": "text",
-                              "id": "MObB2",
-                              "name": "Schedule",
-                              "fill": "$faint-foreground",
-                              "content": "Every day · Scout",
+                              "fill": "$muted-foreground",
+                              "content": "9d",
                               "fontFamily": "$font-sans",
                               "fontSize": "$text-xs",
                               "fontWeight": "normal"
@@ -23595,7 +23532,7 @@
                       "reusable": {
                         "state": "selected"
                       },
-                      "width": 292,
+                      "width": 980,
                       "fill": "$accent-surface",
                       "cornerRadius": "$radius-md",
                       "layout": "vertical",
@@ -23608,7 +23545,7 @@
                           "name": "Top",
                           "clip": true,
                           "width": "fill_container",
-                          "gap": "$space-1.5",
+                          "gap": "$space-2",
                           "alignItems": "center",
                           "children": [
                             {
@@ -23626,62 +23563,43 @@
                               "name": "Title",
                               "fill": "$foreground",
                               "textGrowth": "fixed-width-height",
-                              "width": "fill_container",
+                              "width": 256,
                               "height": 17,
-                              "content": "Invoice monitori…",
+                              "content": "Weekly planning brief",
                               "fontFamily": "$font-sans",
                               "fontSize": "$text-body",
                               "fontWeight": "500"
                             },
                             {
-                              "type": "icon",
-                              "id": "Xiwc7",
-                              "name": "Warning",
-                              "width": 12,
-                              "height": 12,
-                              "icon": "circle-alert",
-                              "library": "lucide",
-                              "fill": "$warning"
+                              "type": "text",
+                              "id": "hRJ9g",
+                              "name": "Cadence",
+                              "fill": "$muted-foreground",
+                              "content": "Mon 8:00 AM",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-xs",
+                              "fontWeight": "normal",
+                              "textGrowth": "fixed-width",
+                              "width": 128
                             },
                             {
-                              "type": "icon",
-                              "id": "fPV9Z",
-                              "name": "Lock",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "lock",
-                              "library": "lucide",
-                              "fill": "$faint-foreground"
+                              "type": "text",
+                              "id": "bpLSd",
+                              "name": "Result",
+                              "fill": "$foreground",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Three meetings, and the board deck is due at noon.",
+                              "fontFamily": "$font-sans",
+                              "fontSize": "$text-body",
+                              "fontWeight": "normal"
                             },
                             {
                               "type": "text",
                               "id": "m2ApY",
                               "name": "Status",
-                              "fill": "$warning",
-                              "content": "Failed 7 h ago",
-                              "fontFamily": "$font-sans",
-                              "fontSize": "$text-xs",
-                              "fontWeight": "normal"
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "O3ypJu",
-                          "name": "Sub",
-                          "padding": [
-                            0,
-                            0,
-                            0,
-                            18
-                          ],
-                          "children": [
-                            {
-                              "type": "text",
-                              "id": "hRJ9g",
-                              "name": "Schedule",
-                              "fill": "$faint-foreground",
-                              "content": "Every 7 days · Scout",
+                              "fill": "$muted-foreground",
+                              "content": "3h",
                               "fontFamily": "$font-sans",
                               "fontSize": "$text-xs",
                               "fontWeight": "normal"
