@@ -54,7 +54,27 @@ function turnErrorCode(error: string): string {
   return "agent_error";
 }
 
-/** Reports a turn's error by its allowlisted code alone: text after it (`agent_error: …`) can name the user's files. */
+const TURN_REASONS: [RegExp, string][] = [
+  [/no conversation found|no rollout found|(?:session|thread)[^.]* not found/i, "session_missing"],
+  [/context (?:window|length)|prompt is too long|too many tokens/i, "context_full"],
+  [/rate.?limit|usage limit|quota|credit|overloaded|\b(?:429|529)\b/i, "usage_limit"],
+  [/not logged in|log ?in|api key|unauthori[sz]ed|authenticat|\b40[13]\b/i, "sign_in"],
+  [/timed? ?out|timeout/i, "timeout"],
+  [/fetch failed|network|connection|socket|ECONN|ENOTFOUND/i, "network"],
+  [/restarted before it finished/i, "restarted"],
+  [/reply isn't in|started no run/i, "no_reply"],
+];
+
+function turnErrorReason(error: string): string {
+  const text = error.replace(/^agent_error(?:: )?/, "");
+  if (!text) return "no_detail";
+  return TURN_REASONS.find(([pattern]) => pattern.test(text))?.[1] ?? "other";
+}
+
+/**
+ * Reports a turn's error by its allowlisted code and reason alone: text after the code
+ * (`agent_error: …`) can name the user's files.
+ */
 function reportTurnError(kind: string, error: string): void {
   const code = turnErrorCode(error);
   if (USERS_TO_SETTLE.has(code)) return logger.info("agent", "turn ended", { kind, code });
@@ -63,7 +83,11 @@ function reportTurnError(kind: string, error: string): void {
     : code === "timeout"
       ? "An agent's turn timed out"
       : "An agent's turn failed";
-  logger.failure("agent", message, new Error(code), { agent: kind, phase: "turn" });
+  logger.failure("agent", message, new Error(code), {
+    agent: kind,
+    phase: "turn",
+    ...(code === "agent_error" ? { reason: turnErrorReason(error) } : {}),
+  });
 }
 
 function turnCrash(error: unknown): Error {

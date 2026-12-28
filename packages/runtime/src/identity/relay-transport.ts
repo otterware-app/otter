@@ -75,7 +75,9 @@ export const request = Effect.fnUntraced(function* (
     }
     if (response.status === 204) return null;
     return yield* readBody(response).pipe(
-      Effect.mapError((error) => new OperationFailed({ message: error.message })),
+      Effect.mapError(
+        (error) => new OperationFailed({ message: error.message, reason: "unreadable_answer" }),
+      ),
     );
   });
   return yield* unlessAborted(Effect.scoped(run), opts.signal).pipe(

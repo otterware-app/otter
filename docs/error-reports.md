@@ -23,7 +23,7 @@ The shared reporting policy lives in `packages/shared/src/error-reports.ts`.
   Otter's browser still loading after 30 seconds (tags `vendor`, `kind`, `instrumented`: its
   site, address and page are never sent; the timeline stays on the device, in Browser
   Diagnostics, `extensions/browser/desktop/diagnostics.ts`). The same
-  log message or named failure is sent at most once every ten minutes per process.
+  log message or named failure in the same group is sent at most once every ten minutes per process.
   Effect and the platform logger share that limit and deduplicate the same error object.
 - **Breadcrumbs**, attached to the next error: our own `info`/`warn` log lines, routes,
   clicks, and the requests made.
@@ -42,9 +42,12 @@ The shared reporting policy lives in `packages/shared/src/error-reports.ts`.
   (`agent_error`, `http_500`), never the text after it; an error that names the user's files
   is a `UserError` (below); and a staged attachment's path (`assistant-attachments/[file]`) and
   the path a Node file error quotes are scrubbed.
-- **Tags**: `scope`, and for a handler that failed on a mailbox, `provider` (`gmail`, `imap`,
+- **Tags**: `scope`, a failed handler's `operation` (`gmail:sendMessage`), and for a handler that failed on a mailbox, `provider` (`gmail`, `imap`,
   `outlook`) and for IMAP `server` (a known provider's host or `other`). The channel is the
-  `environment` (`stable`, `nightly`). Pass them as `logger.failure(scope, message, err, tags)`.
+  `environment` (`stable`, `nightly`). What went wrong is a `status`, a `cause` (the innermost
+  error's kind or system code, `SchemaError`, `ENOSPC`) and a `reason` from a fixed list: an
+  `OperationFailed`'s (`FailureReason`) or an agent turn's (`session_missing`, `usage_limit`;
+  `other` when its text matches none). Pass them as `logger.failure(scope, message, err, tags)`.
 
 Settings → General → Support → **Send error reports** (on by default, per device; on the iPhone,
 Otter Mail's Settings → Support) turns them off; reports from before the app knows the choice are
@@ -66,7 +69,8 @@ text, filenames and credentials out of span names and log messages. Only operati
 attributes such as provider, agent kind and HTTP status survive on Effect spans.
 
 A tagged failure logged at info or warn adds a breadcrumb with its name and safe tags.
-An error report is grouped by its `_tag`. Reports contain that name, severity and selected
+An error report is grouped by its `_tag`, scope, phase, provider, agent, status, reason and
+cause, so a new problem opens its own issue. Reports contain that name, severity and selected
 tags. The message, cause and other fields stay local. Signed-out, offline, timeout and
 rate-limit failures are warnings. Account changes, cancelled operations and user refusals
 are omitted. For an unexpected error that the caller handles, use

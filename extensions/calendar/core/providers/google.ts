@@ -129,7 +129,9 @@ const askCalendar = Effect.fnUntraced(function* <A>(
     }
     yield* calendarValue(owner.assertActive);
     return yield* S.decodeUnknownEffect(S.fromJsonString(answer))(text || "{}").pipe(
-      Effect.mapError((error) => new OperationFailed({ message: error.message })),
+      Effect.mapError(
+        (error) => new OperationFailed({ message: error.message, reason: "unreadable_answer" }),
+      ),
     );
   }
 });

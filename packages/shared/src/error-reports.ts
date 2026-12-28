@@ -1,4 +1,5 @@
 import * as ErrorReporter from "effect/ErrorReporter";
+import * as S from "effect/Schema";
 import {
   addBreadcrumb,
   captureException,
@@ -14,6 +15,7 @@ import {
   type TransactionEvent,
 } from "@sentry/core";
 
+import { FailureReason } from "@otter/contracts/failures";
 import { releaseChannel } from "./release-channel.ts";
 
 export const SENTRY_DSN = {
@@ -81,12 +83,14 @@ export function errorReportOptions(opts: {
     beforeBreadcrumb: scrubBreadcrumb,
     beforeSend: (event: ErrorEvent, hint?: EventHint) => {
       const failure = namedFailure(hint?.originalException);
-      if (failure && !shouldReport(failure.name, failure.error)) return null;
+      const report = failure && namedReport(failure, event.tags);
+      if (report && !shouldReport(report.fingerprint.join("\n"), failure.error, failure.name))
+        return null;
       const scrubbed = scrubEvent(
         failure
           ? {
               ...event,
-              ...namedReport(failure, event.tags),
+              ...report,
               message: failure.name,
               exception: undefined,
               extra: undefined,
@@ -245,6 +249,7 @@ const ignored = new Set([
   "SyncCancelled",
   "UserError",
 ]);
+const isFailureReason = S.is(FailureReason);
 const severity = {
   Fatal: "fatal",
   Error: "error",
@@ -262,7 +267,13 @@ const reportTags = new Set([
   "stage",
   "reason",
   "status",
+  "operation",
+  "cause",
 ]);
+/** What tells one failure from another of its kind. `operation` is left out: one cause can fail many. */
+const GROUPED_BY = ["scope", "phase", "provider", "agent", "status", "reason", "cause"];
+const groupOf = (tags: ReportTags) =>
+  GROUPED_BY.flatMap((key) => (tags[key] ? [`${key}:${tags[key]}`] : []));
 
 export function isProviderWarning(name: string) {
   return (
@@ -273,10 +284,11 @@ export function isProviderWarning(name: string) {
   );
 }
 
-function shouldReport(key: string, error?: Error): boolean {
+function shouldReport(key: string, error?: Error, name?: string): boolean {
   if (error) {
-    if (handled.has(error) || ErrorReporter.isIgnored(error) || ignored.has(key)) return false;
-    if (key === "OperationFailed" && error.cause instanceof Error) {
+    if (handled.has(error) || ErrorReporter.isIgnored(error) || (name && ignored.has(name)))
+      return false;
+    if (name === "OperationFailed" && error.cause instanceof Error) {
       const cause = namedFailure(error.cause);
       if (handled.has(error.cause) || (cause && ignored.has(cause.name))) return false;
     }
@@ -301,9 +313,36 @@ function namedFailure(error: unknown) {
   return { name, error };
 }
 
+/** The innermost cause by its kind or system code, never its message. */
+function causeOf(error: Error): string | undefined {
+  let kind: string | undefined;
+  let cause = error.cause;
+  for (let depth = 0; depth < 5 && cause instanceof Error; depth++) {
+    const code = "code" in cause ? cause.code : undefined;
+    const name = namedFailure(cause)?.name ?? cause.name;
+    if (
+      typeof code === "string" &&
+      /^(?:E[A-Z0-9]{2,15}|(?:ERR|SQLITE)_[A-Z0-9_]{2,40})$/.test(code)
+    )
+      kind = code;
+    else if (name !== "Error" && /^[A-Z][A-Za-z0-9]{2,47}$/.test(name)) kind = name;
+    cause = cause.cause;
+  }
+  return kind;
+}
+
+function detailsOf(error: Error): ReportTags {
+  const details: ReportTags = {};
+  const cause = causeOf(error);
+  if (cause) details.cause = cause;
+  if ("status" in error && Number.isInteger(error.status)) details.status = String(error.status);
+  if ("reason" in error && isFailureReason(error.reason)) details.reason = error.reason;
+  return details;
+}
+
 function namedReport({ name, error }: { name: string; error: Error }, tags?: Event["tags"]) {
   let level: SeverityLevel = "error";
-  const values = { ...ErrorReporter.getAttributes(error), ...tags };
+  const values = { ...detailsOf(error), ...ErrorReporter.getAttributes(error), ...tags };
   const safe: ReportTags = { failure: name };
   for (const [key, value] of Object.entries(values)) {
     if (reportTags.has(key) && typeof value === "string" && /^[a-z0-9_:.-]{1,47}$/i.test(value))
@@ -311,7 +350,7 @@ function namedReport({ name, error }: { name: string; error: Error }, tags?: Eve
   }
   if (isProviderWarning(name)) level = "warning";
   else if (ErrorReporter.severity in error) level = severity[ErrorReporter.getSeverity(error)];
-  return { tags: safe, fingerprint: [name], level };
+  return { tags: safe, fingerprint: [name, ...groupOf(safe)], level };
 }
 
 export function reportLog(level: LogLevel, scope: string, message: string, data?: unknown): void {
@@ -334,17 +373,23 @@ export function reportLog(level: LogLevel, scope: string, message: string, data?
     return;
   }
   if (failure) {
-    if (!shouldReport(failure.name, failure.error)) return;
-    captureMessage(failure.name, namedReport(failure, { ...tagsIn(data), scope }));
+    const report = namedReport(failure, { ...tagsIn(data), scope });
+    if (!shouldReport(report.fingerprint.join("\n"), failure.error, failure.name)) return;
+    captureMessage(failure.name, report);
     return;
   }
   const text = scrubText(message);
-  if (!shouldReport(`${scope}\n${text}`, error)) return;
   const tags = { ...tagsIn(data), scope };
+  const group = groupOf(tags);
+  if (!shouldReport([text, ...group].join("\n"), error)) return;
   if (error) {
-    captureException(error, { tags, contexts: { log: { message: text } } });
+    captureException(error, {
+      tags,
+      contexts: { log: { message: text } },
+      fingerprint: ["{{ default }}", ...group],
+    });
   } else {
-    captureMessage(text, { level: "error", tags, fingerprint: [scope, text] });
+    captureMessage(text, { level: "error", tags, fingerprint: [text, ...group] });
   }
 }
 

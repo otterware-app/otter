@@ -237,7 +237,11 @@ const oauth = Effect.fnUntraced(
       );
     return yield* decode(response).pipe(
       Effect.mapError(
-        () => new OperationFailed({ message: "Todoist returned an unreadable sign-in response." }),
+        () =>
+          new OperationFailed({
+            message: "Todoist returned an unreadable sign-in response.",
+            reason: "unreadable_answer",
+          }),
       ),
     );
   },

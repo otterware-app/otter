@@ -208,7 +208,10 @@ const readTurnHistory = Effect.fnUntraced(function* ({
     const older = yield* page({ ...OLDER_PAGE, cursor });
     if (older.windowReset)
       return yield* Effect.fail(
-        new OperationFailed({ message: "The session changed while it was read." }),
+        new OperationFailed({
+          message: "The session changed while it was read.",
+          reason: "session_changed",
+        }),
       );
     all.unshift(...(older.messages ?? []));
     cursor = older.olderCursor;

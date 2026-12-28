@@ -189,6 +189,7 @@ export function oauthTokens<T extends Access>(
                   provider === "gmail"
                     ? "Google did not return an ID token. Sign in to this account again."
                     : "Microsoft did not return an ID token. Sign in to this mailbox again.",
+                reason: "no_id_token",
               }),
             );
           return idToken;

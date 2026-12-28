@@ -399,7 +399,10 @@ export const askGraph = <A>(
       S.decodeUnknownEffect(answer)(value).pipe(
         Effect.mapError(
           () =>
-            new OperationFailed({ message: "Outlook answered in a way Otter doesn't understand." }),
+            new OperationFailed({
+              message: "Outlook answered in a way Otter doesn't understand.",
+              reason: "unreadable_answer",
+            }),
         ),
       ),
     ),

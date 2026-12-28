@@ -68,7 +68,7 @@ describe("an agent's turn", () => {
       "agent",
       "An agent's turn failed",
       new Error("agent_error"),
-      { agent: "openclaw", phase: "turn" },
+      { agent: "openclaw", phase: "turn", reason: "other" },
     );
     expect(JSON.stringify(failure.mock.calls)).not.toContain("Synthetic");
     expect(broadcast).toHaveBeenCalledWith("agent:chatEvent", {
@@ -89,6 +89,21 @@ describe("an agent's turn", () => {
     });
     expect(failure.mock.calls[0]![2]).toEqual(new Error("agent_error"));
     expect(JSON.stringify(failure.mock.calls)).not.toContain("confidential_board_minutes");
+  });
+
+  it.each([
+    ["No conversation found with session ID: 1a2b", "session_missing"],
+    ["Prompt is too long", "context_full"],
+    ["You've hit your usage limit", "usage_limit"],
+    ["Please log in again", "sign_in"],
+    ["fetch failed", "network"],
+    ["", "no_detail"],
+  ])("gives the reason for a vague failure: %s", async (text, reason) => {
+    await send(reason, { type: "error", message: text ? `agent_error: ${text}` : "agent_error" });
+    expect(failure.mock.calls[0]!.slice(2)).toEqual([
+      new Error("agent_error"),
+      { agent: "openclaw", phase: "turn", reason },
+    ]);
   });
 
   it("doesn't report what the user did or has to fix", async () => {
