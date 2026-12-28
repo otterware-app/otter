@@ -84,7 +84,6 @@ export { gatewayConnectionProvider } from "@otter/extension-agents/core/connecti
 export { deleteAgentChannel, makeAgentChannel } from "@otter/extension-agents/core/channels";
 export { dataUrl, readAttachment, TurnRefused } from "@otter/extension-agents/core/attachments";
 export { chatFile, chatFilePath, downloadChatFile } from "@otter/extension-agents/core/files";
-export { REMOTE_TOOL_INSTRUCTIONS } from "@otter/extension-agents/core/instructions";
 export { TextStream } from "@otter/extension-agents/core/text-stream";
 export {
   TOOL_OUTPUT_CHARS,

@@ -112,9 +112,11 @@ export function createToolBroker({ now = Date.now, setTimer = setTimeout } = {})
       return undefined;
     },
 
+    /** Each device describes the tools it has: the one with the most speaks for them. */
     instructions() {
-      for (const d of devices.values()) if (alive(d) && d.instructions) return d.instructions;
-      return undefined;
+      const able = [...devices.values()].filter((d) => alive(d) && d.instructions);
+      able.sort((a, b) => b.tools.length - a.tools.length || b.seen - a.seen);
+      return able[0]?.instructions;
     },
 
     /** The run a message started came from this device: its calls go there first. */

@@ -10,7 +10,6 @@ import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 import * as Schedule from "effect/Schedule";
 import {
-  REMOTE_TOOL_INSTRUCTIONS,
   agentSettings,
   hostsTools,
   Device,
@@ -19,6 +18,7 @@ import {
   type ToolCaller,
 } from "@otter/core/extension-kit";
 import { callGatewayTool, gatewayTools } from "./installed-tools.ts";
+import { lentToolInstructions } from "./instructions.ts";
 import * as Effect from "effect/Effect";
 import { OPENCLAW_DEFAULTS, type OpenClawSettings } from "./settings.ts";
 
@@ -144,7 +144,7 @@ export function createToolHost(
             device: toolDevice,
             tools,
             sessions: [...new Set([...turns.values()].map((t) => t.sessionKey))],
-            instructions: available ? REMOTE_TOOL_INSTRUCTIONS : undefined,
+            instructions: lentToolInstructions(tools),
             waitMs: TOOLS_POLL_MS,
           },
           { timeoutMs: TOOLS_POLL_MS + 15_000 },
