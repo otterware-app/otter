@@ -265,6 +265,34 @@ describe("what another session sends the agent", () => {
     expect(transcript([sentBy("run-7", text)])).toMatchObject([{ text }]);
   });
 
+  it("keeps all of what a scheduled run forwards, too", () => {
+    const text = "Tide table\nCurrent time: 09:00\nPlease check.";
+    const provenance = {
+      kind: "inter_session",
+      sourceSessionKey: "agent:main:cron:brief:run:1",
+      sourceTool: "sessions_send",
+    };
+    expect(transcript([{ ...sentBy("run-8", text), provenance }])).toMatchObject([
+      { text, sender: { scheduled: true } },
+    ]);
+  });
+
+  it("leaves a run still going out of an opened session, to be followed live", async () => {
+    gateway(() => ({
+      messages: [mine("req-1", "Hello"), reply("req-1", "Hi."), request],
+      sessionInfo: { activeRunIds: ["run-2"] },
+    }));
+    expect(await Effect.runPromise(openclaw.readSession(settings, HERE))).toEqual([
+      { role: "user", text: "Hello" },
+      { role: "assistant", text: "Hi." },
+    ]);
+    gateway(() => ({
+      messages: [mine("req-1", "Hello")],
+      sessionInfo: { activeRunIds: ["req-1"] },
+    }));
+    expect(await Effect.runPromise(openclaw.readSession(settings, HERE))).toHaveLength(1);
+  });
+
   it("shows nothing of an envelope the gateway left on, only that something came", () => {
     const raw = {
       ...request,

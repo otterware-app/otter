@@ -1,9 +1,11 @@
-import { optionalString } from "./rows.ts";
+import { DELIVERED_BACKLOG_MS, deliveredSince } from "./deliveries.ts";
+import { isYours, optionalString } from "./rows.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { readableItems } from "@otter/shared/schema";
 import { read, readChatHistory, readSessions, FILE_TIMEOUT_MS } from "./gateway.ts";
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import {
   evaluate,
@@ -14,7 +16,7 @@ import {
   type ChatSession,
   utf8Encode,
 } from "@otter/core/extension-kit";
-import { transcript } from "./transcript.ts";
+import { runOf, transcript } from "./transcript.ts";
 import { writeTitle, keepTitle, sessionTitle } from "./titles.ts";
 import { forkEntry } from "./forks.ts";
 import type { Session, Methods } from "./session.ts";
@@ -109,10 +111,17 @@ export function sessionMethods(
     readSession(settings, sessionId) {
       return Effect.gen(function* () {
         const g = yield* gateway(settings);
-        const result = yield* g.client
+        const { messages, sessionInfo } = yield* g.client
           .request("chat.history", { sessionKey: sessionId, limit: 500 })
           .pipe(readChatHistory);
-        return transcript(result.messages ?? []);
+        const rows = messages ?? [];
+        const yours = new Set(rows.filter(isYours).map(runOf));
+        const going = (sessionInfo?.activeRunIds ?? []).filter((run) => !yours.has(run));
+        const recent = (yield* Clock.currentTimeMillis) - DELIVERED_BACKLOG_MS;
+        // Runs you didn't start that still go, and what was just delivered, come as turns of their
+        // own once the chat is watched.
+        const comes = new Set<unknown>([...going, ...deliveredSince(rows, recent)]);
+        return transcript(rows.filter((row) => !comes.has(runOf(row))));
       });
     },
 

@@ -1,6 +1,14 @@
 import { openClawStep, type ChatSessionMessage, type ToolStep } from "@otter/core/extension-kit";
 import { openClawMessageText as textOf } from "./openclaw-stream.ts";
-import { isRequest, isYours, senderOf, sendKeyOf, steeredRun, stringOf } from "./rows.ts";
+import {
+  isRequest,
+  isTaskPrompt,
+  isYours,
+  senderOf,
+  sendKeyOf,
+  steeredRun,
+  stringOf,
+} from "./rows.ts";
 
 /** Tools the chat doesn't show as steps: a yield is the turn waiting, not something it did. */
 export const UNSHOWN_TOOLS = new Set(["sessions_yield"]);
@@ -58,7 +66,7 @@ export function receivedIn(row: Record<string, unknown>) {
   if (!sender) return undefined;
   const id = stringOf((row.__openclaw as { id?: unknown } | undefined)?.id);
   const sent = textOf(row);
-  const text = (sender.scheduled ? withoutPreamble(sent) : sent).trim();
+  const text = (isTaskPrompt(row) ? withoutPreamble(sent) : sent).trim();
   return { ...(id && { id }), text: ENVELOPE.test(text) ? "" : text, sender };
 }
 

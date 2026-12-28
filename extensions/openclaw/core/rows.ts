@@ -117,13 +117,22 @@ const decodeSenderSession = S.decodeUnknownOption(S.Struct({ label: optionalStri
 /** What the gateway calls a scheduled task it can't name any more. */
 const UNNAMED_TASK = "Automation";
 
+/** A scheduled task's prompt in the session it runs in, which the gateway shows as sent by the task. */
+export const isTaskPrompt = (row: Record<string, unknown>) => {
+  const provenance = provenanceOf(row);
+  return (
+    row.role === "assistant" &&
+    provenance?.kind === "internal_system" &&
+    provenance.sourceTool === "cron"
+  );
+};
+
 /** Who sent a row the agent was sent by neither you nor itself, as the gateway recorded it. */
 export function senderOf(row: Record<string, unknown>): ChatSender | undefined {
   const provenance = provenanceOf(row);
   if (!provenance || (row.role !== "user" && row.role !== "assistant")) return undefined;
   const { kind, sourceTool = "", sourceSessionKey } = provenance;
-  // The gateway shows a task's prompt in the session it runs in as sent by the task.
-  const isTask = kind === "internal_system" && sourceTool === "cron" && row.role === "assistant";
+  const isTask = isTaskPrompt(row);
   if (!isTask && (kind !== "inter_session" || !SENDING_TOOLS.has(sourceTool))) return undefined;
   const label = Option.getOrUndefined(decodeSenderSession(row.senderSession))?.label;
   if (isTask || cronJobOf(sourceSessionKey))
