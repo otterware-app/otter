@@ -13,7 +13,7 @@ import {
   type Emit,
 } from "@otter/core/extension-kit";
 import { OpenClawText, openClawMessageText as textOf } from "./openclaw-stream.ts";
-import { runOf, isSpoken, isDelivery, transcript } from "./transcript.ts";
+import { answeredHere, runOf, isSpoken, isDelivery, transcript } from "./transcript.ts";
 
 export type Turn = {
   requestId: string;
@@ -104,6 +104,10 @@ export type RunState = {
   active: string[];
   waiting: boolean;
   spawned: (string | null)[];
+  /** It sent its answer with the message tool. */
+  answered: boolean;
+  /** What the gateway wrote for you when the run ended before it could answer. */
+  failure?: string;
 };
 
 /** A subagent a tool call starts, by its label when it has one. */
@@ -194,6 +198,22 @@ export function turnRows(
   return chains.find(([first]) => !isRequest(first)) ?? [];
 }
 
+/** The gateway's note that a run of the turn failed before its reply: under its own run, or the one a restart gave up on. */
+function failureIn(rows: Record<string, unknown>[], runs: Set<unknown>): string | undefined {
+  const note = rows.findLast((m) => {
+    if (m.customType !== "run-failed-before-reply" || m.display !== true) return false;
+    const run = runOf(m);
+    return runs.has(typeof run === "string" ? run.replace(/^restart-resume:/, "") : run);
+  });
+  return (note && textOf(note).trim()) || undefined;
+}
+
+/** How a turn that's over ended: answered, or as the gateway says it failed. */
+export const endingOf = (requestId: string, state?: RunState): ChatEvent =>
+  state?.failure && !state.answered
+    ? { requestId, type: "error", message: `agent_error: ${state.failure}` }
+    : { requestId, type: "done", responseId: null };
+
 const OLDER_PAGE = { limit: 1000, maxBytes: 3 * 1024 * 1024 };
 const MAX_OLDER_PAGES = 4;
 
@@ -238,14 +258,17 @@ export const runState = Effect.fnUntraced(function* (
   const waiting =
     rows && last ? waitingOnYield(rows) && all.findLast((m) => !isDelivery(m)) === last : false;
   const chain = new Set((rows ?? []).map(runOf));
+  const failure = failureIn(all, new Set([...chain, turn.runId, turn.requestId, ...turn.steers]));
   const ids = info.activeRunIds ?? (info.hasActiveRun ? [turn.runId] : []);
   return {
     found: rows !== null,
-    messages: rows ? transcript(rows) : [],
+    messages: rows ? transcript(rows, turn.sessionKey) : [],
     // While it waits on a yield, the run that starts is its continuation.
     active: ids.filter((id) => ownsRun(turn, id) || chain.has(id) || waiting),
     waiting,
     spawned: rows ? spawnedIn(rows) : [],
+    answered: rows ? answeredHere(rows, turn.sessionKey) : false,
+    ...(failure && { failure }),
   };
 });
 

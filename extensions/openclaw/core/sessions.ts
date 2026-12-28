@@ -121,7 +121,10 @@ export function sessionMethods(
         // Runs you didn't start that still go, and what was just delivered, come as turns of their
         // own once the chat is watched.
         const comes = new Set<unknown>([...going, ...deliveredSince(rows, recent)]);
-        return transcript(rows.filter((row) => !comes.has(runOf(row))));
+        return transcript(
+          rows.filter((row) => !comes.has(runOf(row))),
+          sessionId,
+        );
       });
     },
 

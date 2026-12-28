@@ -234,6 +234,31 @@ describe("a reply", () => {
   });
 });
 
+describe("a run that wrote nothing back", () => {
+  const silent = (turns: ChatTurn[], streaming = false) =>
+    rows(turns, { streaming }).flatMap((r) => (r.kind === "reply" ? [r.layout?.silent] : []));
+
+  it("says so at its end, once it's over", () => {
+    const steered = [
+      ask("u-1"),
+      reply("a-1", [step("ok")], { finishedAt: 5 }),
+      ask("u-2", { intent: "steer" }),
+      reply("a-2", [step("ok")], { finishedAt: 5 }),
+    ];
+    expect(silent(steered)).toEqual([false, true]);
+    expect(silent([ask("u-1"), reply("a-1", [step("ok")])], true)).toEqual([false]);
+  });
+
+  it("doesn't when it answered, failed, or you asked nothing", () => {
+    const over = { finishedAt: 5 };
+    expect(silent([ask("u-1"), reply("a-1", [step("ok"), text("Done.")], over)])).toEqual([false]);
+    expect(silent([ask("u-1"), reply("a-1", [step("ok")], { ...over, error: "Boom" })])).toEqual([
+      false,
+    ]);
+    expect(silent([reply("a-run:1", [step("ok")], over)])).toEqual([false]);
+  });
+});
+
 describe("what someone else sent the agent", () => {
   const sender = { sessionId: "agent:main:otter-mail:source" };
   const received = (id: string, said: string) => ({ ...text(said), id, sender });

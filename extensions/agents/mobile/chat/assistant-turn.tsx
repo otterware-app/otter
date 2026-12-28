@@ -1,5 +1,5 @@
 import { chatChangeKey, chatChangeLine, mergeChatChanges } from "../../client/chat-changes.ts";
-import { formatDuration, isReceived } from "../../client/chat-runs.ts";
+import { formatDuration, isReceived, NO_REPLY } from "../../client/chat-runs.ts";
 import { STOPPED, retryTurn } from "../../client/chat-store.ts";
 import { clockText } from "../../client/chat-time.ts";
 import { replyBubbles } from "../../client/reply-bubbles.ts";
@@ -104,6 +104,11 @@ export function AssistantTurn({
         </View>
       ) : null}
       <Answer row={row} live={isLive} speaking={speaking} onFork={onFork} />
+      {layout?.silent && !row.detached ? (
+        <Text size="sm" color="mutedForeground">
+          {NO_REPLY}
+        </Text>
+      ) : null}
       {row.working && !work.length ? <TypingBubble /> : null}
       {turn.error ? (
         <Failure error={turn.error} name={name} retry={row.retry} turnId={turn.id} />

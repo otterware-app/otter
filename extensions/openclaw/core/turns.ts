@@ -26,6 +26,7 @@ import {
   runState,
   waitOn,
   catchUp,
+  endingOf,
   AGENT_RUN,
   newTurn,
 } from "./run-state.ts";
@@ -86,18 +87,20 @@ export function turnMethods(
     let started = false;
     let lastLostClient: Gateway["client"] | null = null;
 
-    const emitTranscript = Effect.fnUntraced(function* (known?: RunState): Effect.fn.Return<void> {
-      const state = known ?? (yield* runState(turn).pipe(Effect.catch(() => Effect.succeed(null))));
+    const readBack = Effect.fnUntraced(function* (known?: RunState) {
+      const state =
+        known ?? (yield* runState(turn).pipe(Effect.catch(() => Effect.succeed(undefined))));
       if (active() && state?.found)
         emit({ requestId, type: "transcript", messages: state.messages });
+      return state;
     });
 
     const settle = Effect.fnUntraced(function* (state?: RunState): Effect.fn.Return<void> {
       turn.ending = true;
       if (state && !state.found && turn.finals.size === 0)
         return turn.finish(missingRun(requestId, REPLY_NOT_FOUND));
-      if (turn.resynced || steps.needTranscript()) yield* emitTranscript(state);
-      turn.finish({ requestId, type: "done", responseId: null });
+      const read = turn.resynced || steps.needTranscript() ? yield* readBack(state) : state;
+      turn.finish(endingOf(requestId, read));
     });
 
     function adopt(runId: string): void {
@@ -138,6 +141,18 @@ export function turnMethods(
       } else if ([turn.runId, ...turn.steers].every((id) => turn.finals.has(id)))
         activity.run(settle());
       else activity.run(check());
+    }
+
+    function runFailed(message: string): void {
+      const failed = { requestId, type: "error" as const, message };
+      // One picked up again can have used the tool before it was.
+      if (!steps.usesMessage() && !turn.resynced) return turn.finish(failed);
+      turn.ending = true;
+      activity.run(
+        Effect.map(readBack(), (state) =>
+          turn.finish(state?.answered ? { requestId, type: "done", responseId: null } : failed),
+        ),
+      );
     }
 
     const pickUp = Effect.fnUntraced(function* (): Effect.fn.Return<void, ConnectionFailure> {
@@ -191,6 +206,7 @@ export function turnMethods(
       showedActivity: checkOnceQuiet,
       started: adopt,
       ended: runEnded,
+      failed: runFailed,
     });
     const onClose = (client: Gateway["client"]) => {
       lastLostClient = client;
@@ -387,8 +403,7 @@ export function turnMethods(
         if (!state.found && !state.active.includes(turn.runId))
           return emit(missingRun(requestId, "not_received"));
         takeOver(turn, state);
-        if (state.active.length === 0 && !state.waiting)
-          return emit({ requestId, type: "done", responseId: null });
+        if (state.active.length === 0 && !state.waiting) return emit(endingOf(requestId, state));
         yield* follow(turn, settings, () => asks.watchSession(turn));
       });
     },
