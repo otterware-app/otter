@@ -353,19 +353,23 @@ export async function reconnectChat(id: string, provider: ProviderSnapshot): Pro
   patchConversation(id, (c) => ({ ...c, provider: provider.id, updatedAt: Date.now() }));
 }
 
+/**
+ * Opens one of an agent's sessions as a chat here: the one it already has, or a new one read from
+ * the agent. Returns the chat.
+ */
 export function openServerSession(
   session: ChatSession,
   provider: AgentId,
   providerName: string,
-): void {
-  if (!get().owner) return;
+): string | undefined {
+  if (!get().owner) return undefined;
   const current = captureChatOwner();
   const existing = get().conversations.find(
     (c) => c.sessionId === session.id && c.provider === provider,
   );
   if (existing) {
     showChat(existing.id);
-    return;
+    return existing.id;
   }
   const convo: Conversation = {
     ...newConversation(provider),
@@ -389,9 +393,13 @@ export function openServerSession(
       (messages) => {
         if (!current()) return;
         const hydrated = turnsFromMessages(messages);
-        patchConversation(convo.id, (c) =>
-          c.turns.length > 0 ? c : { ...c, turns: hydrated, updatedAt: Date.now() },
-        );
+        patchConversation(convo.id, (c) => {
+          // You wrote in it first; a run of the agent's own only comes after what was there.
+          if (c.turns.some((t) => t.role === "user")) return c;
+          const known = new Set(c.turns.map((t) => t.id));
+          const before = hydrated.filter((t) => !known.has(t.id));
+          return { ...c, turns: [...before, ...c.turns], updatedAt: Date.now() };
+        });
       },
       () => {
         if (current()) host().notice({ tone: "error", title: "Couldn't open the session" });
@@ -400,4 +408,5 @@ export function openServerSession(
     .finally(() => {
       if (current()) set((s) => (s.hydrating === convo.id ? { hydrating: null } : s));
     });
+  return convo.id;
 }

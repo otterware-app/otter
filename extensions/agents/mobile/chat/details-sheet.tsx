@@ -7,7 +7,14 @@ import {
   tabTitle,
   taskLine,
 } from "../../client/chat-details.ts";
-import { loadChat, useChats, type Conversation } from "../../client/chat-store.ts";
+import {
+  loadChat,
+  openServerSession,
+  useChats,
+  type Conversation,
+} from "../../client/chat-store.ts";
+import { relatedLine, useRelatedSessions } from "../../client/agent-sessions.ts";
+import { openChat } from "@otter/otter-agents-mobile/extension-kit/frame/navigation";
 import type { ChatTab } from "@otter/contracts/chats";
 import { showNotice } from "@otter/mobile/notices";
 import { Icon, type IconName } from "@otter/ui-native/components/icon";
@@ -114,6 +121,7 @@ function Details({ convo }: { convo: Conversation }) {
           ) : null}
         </Card>
       ) : null}
+      <Related convo={convo} />
       {sessionId ? <Scheduled sessionId={sessionId} /> : null}
       <TabSection title="Outputs" empty="Nothing made yet" tabs={outputs} onOpen={open} />
       <TabSection title="Sources" empty="Nothing read yet" tabs={sources} onOpen={open} />
@@ -178,6 +186,34 @@ function TabSection({
             </Text>
           </Pressable>
         ) : null}
+      </Card>
+    </Section>
+  );
+}
+
+/** The chats that started this one, and that it started. */
+function Related({ convo }: { convo: Conversation }) {
+  const sessions = useRelatedSessions(convo);
+  const { name } = useChatProvider(convo);
+  if (sessions.length === 0) return null;
+  return (
+    <Section title="Related chats">
+      <Card>
+        {sessions.map((session) => (
+          <Row
+            key={session.id}
+            icon="bubble.left.and.bubble.right"
+            title={session.title ?? "Untitled chat"}
+            subtitle={relatedLine(session)}
+            chevron
+            onPress={() => {
+              const chat = openServerSession(session, convo.provider, name);
+              if (!chat) return;
+              router.back();
+              openChat(chat);
+            }}
+          />
+        ))}
       </Card>
     </Section>
   );

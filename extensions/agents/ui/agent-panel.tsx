@@ -103,6 +103,7 @@ export function AgentPanel({
           <ChatContextButton
             convo={active}
             onOpenTask={onOpenTask}
+            onShowChat={showChat}
             // What it opens shows in the workspace, beside the chat.
             onOpen={(tab) => {
               if (tab.ref.kind === "page" && !features.browser) {

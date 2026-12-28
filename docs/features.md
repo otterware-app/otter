@@ -730,6 +730,11 @@ What another chat's agent asks of this one (`sessions_send`, or the task that op
 session) shows on the agent's side, never as your message: "From Rowan" and the first line, over the
 run it started or where it joined one going. A click opens all of it, and the name opens that chat.
 The gateway's own traffic between sessions (a subagent reporting back) stays out.
+A chat's details list the chats that started it and that it started ("Related chats"), with what each
+is doing as the gateway has it: Working, Waiting, Failed or Stopped. Opening one that has no chat here
+makes it one, and a run going in it is followed. Helpers an agent hides, scheduled runs and sessions
+this device can't see aren't listed. "Find on your agents…", under the chats' filter (the iPhone's
+"On your agents"), lists every agent's chats that aren't here yet.
 OpenClaw keeps a delivery only among its sender's own chats, so the plugin refuses one to another
 agent's chat, which would be lost, and tells the agent to use `sessions_send`.
 Something new from the agent in a settled or snoozed chat (a scheduled task still running) brings

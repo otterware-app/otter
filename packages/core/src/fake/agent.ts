@@ -27,7 +27,7 @@ import type {
 } from "@otter/contracts/agent-provider";
 import { DEMO_AGENTS, DEMO_MODELS, gatewaySession } from "./chats.ts";
 import { readFakeFile } from "./files.ts";
-import { fakeSession, fakeSessions } from "./sessions.ts";
+import { fakeRelatedSessions, fakeSession, fakeSessions } from "./sessions.ts";
 import { scriptedSchedules } from "./schedules.ts";
 
 /** Each kind of agent the extensions bring, run by the script. */
@@ -456,6 +456,8 @@ export function scriptedAgent(id: string, kind: string): ChatProvider<AgentSetti
     listSkills: () => evaluate(() => SKILLS),
     listSessions: (_settings, limit, everywhere) =>
       evaluate(() => fakeSessions(id, everywhere).slice(0, limit)),
+    relatedSessions: (_settings, sessionId) =>
+      evaluate(() => (id === DEMO_AGENTS.studio ? fakeRelatedSessions(sessionId) : [])),
     otherSessions: id === DEMO_AGENTS.brokk,
     readSession: (_settings, sessionId) => evaluate(() => fakeSession(id, sessionId)),
     readFile: (_settings, _sessionId, href) => evaluate(() => readFakeFile(href)),

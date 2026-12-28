@@ -352,6 +352,39 @@ describe("the chat store", () => {
     expect(JSON.stringify([...app.storage])).not.toContain("private");
   });
 
+  it("keeps what an opened session said when a run in it is followed before that's read", async () => {
+    const read = saveGate();
+    core.answers["agent:sessionMessages"] = async () => {
+      await read.promise;
+      return [
+        { role: "user", text: "Earlier" },
+        { role: "assistant", text: "Then." },
+      ];
+    };
+    const id = store.openServerSession(
+      {
+        id: "session-live",
+        title: "Live",
+        source: "hermes",
+        messageCount: 1,
+        preview: "",
+        lastActive: 123,
+      },
+      agent.id,
+      agent.name,
+    )!;
+    core.emit("agent:runStarted", {
+      provider: agent.id,
+      sessionId: "session-live",
+      requestId: "run:2",
+    });
+    await settle();
+    expect(chat(id)?.turns.map((turn) => turn.id)).toEqual(["a-run:2"]);
+    read.resolve();
+    await settle();
+    expect(chat(id)?.turns.map((turn) => turn.id)).toEqual(["h-0", "h-1", "a-run:2"]);
+  });
+
   it("ignores a delayed Hermes session read even if the new account has no agents", async () => {
     const read = saveGate();
     core.answers["agent:sessionMessages"] = async () => {

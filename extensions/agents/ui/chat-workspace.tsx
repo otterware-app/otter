@@ -199,7 +199,12 @@ export function ChatWorkspace({
   const dock = useDetailsDock(columnRef, !blank);
   const details =
     dock.docked && dock.shown && convo ? (
-      <ChatDetailsDock convo={convo} onOpen={openDetail} onOpenTask={onOpenTask} />
+      <ChatDetailsDock
+        convo={convo}
+        onOpen={openDetail}
+        onOpenTask={onOpenTask}
+        onShowChat={onSelectChat}
+      />
     ) : null;
   const findBar = useFindInChat(chatKey, !blank, columnRef);
 
@@ -249,6 +254,7 @@ export function ChatWorkspace({
               <ChatContextButton
                 convo={convo}
                 onOpenTask={onOpenTask}
+                onShowChat={onSelectChat}
                 onOpen={openDetail}
                 docked={dock.docked}
                 anchor={barRef}

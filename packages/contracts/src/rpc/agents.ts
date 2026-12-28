@@ -92,6 +92,11 @@ const chatSession = S.Struct({
   messageCount: S.Finite,
   preview: S.NullOr(S.String),
 });
+const relatedSession = S.Struct({
+  ...chatSession.fields,
+  relation: S.Literals(["parent", "child"]),
+  state: S.optional(S.Literals(["working", "waiting", "failed", "stopped"])),
+});
 const sessionRef = S.Struct({
   owner: S.optional(S.String),
   provider: S.String,
@@ -609,6 +614,11 @@ export const Agents = RpcGroup.make(
     success: chatSession,
     error: RequestFailure,
     stream: true,
+  }),
+  Rpc.make("agent:relatedSessions", {
+    payload: sessionRef,
+    success: S.NullOr(array(relatedSession)),
+    error: RequestFailure,
   }),
   Rpc.make("agent:sessionMessages", {
     payload: sessionRef,

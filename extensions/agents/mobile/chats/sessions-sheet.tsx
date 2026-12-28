@@ -1,14 +1,13 @@
-import { isProviderUsable, useAgentProviders } from "../../client/agent-providers.ts";
-import { agentApi, type ChatSession } from "../../client/api.ts";
+import { useAgentSessions } from "../../client/agent-sessions.ts";
+import type { ChatSession } from "../../client/api.ts";
 import { shortAgo, useNow } from "../../client/chat-shelves.ts";
-import { openServerSession, useChats } from "../../client/chat-store.ts";
+import { openServerSession } from "../../client/chat-store.ts";
 import { Button } from "@otter/ui-native/components/button";
 import { EmptyState } from "@otter/ui-native/components/empty-state";
 import { Sheet } from "@otter/ui-native/components/sheet";
 import { Spinner } from "@otter/ui-native/components/spinner";
 import { Text } from "@otter/ui-native/components/text";
 import { alpha, useTheme } from "@otter/ui-native/theme";
-import { useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { useState } from "react";
 import { Pressable, SectionList, View } from "react-native";
@@ -20,41 +19,13 @@ import { SearchField } from "./search-field.tsx";
 /** "On your agents" (ChatsScreen.swift's SessionsSheet): sessions the agents keep that aren't chats here. */
 export function SessionsSheet() {
   const theme = useTheme();
-  const providers = useAgentProviders().data?.providers ?? [];
-  const usable = providers.filter(isProviderUsable);
-  const ownerId = useChats((s) => s.owner?.id);
-  const conversations = useChats((s) => s.conversations);
   const now = useNow(60_000);
   const [query, setQuery] = useState("");
   const [everywhere, setEverywhere] = useState(false);
-  const sessions = useQuery({
-    enabled: Boolean(ownerId),
-    queryKey: ["agent-sessions", ownerId, usable.map((p) => p.id), everywhere],
-    queryFn: async () =>
-      Object.fromEntries(
-        await Promise.all(
-          usable.map(async (p) => [
-            p.id,
-            await agentApi.sessions(p.id, 40, everywhere).catch(() => [] as ChatSession[]),
-          ]),
-        ),
-      ) as Record<string, ChatSession[]>,
-  });
-  const needle = query.trim().toLowerCase();
-  const sections = usable.flatMap((agent) => {
-    const known = new Set(
-      conversations.filter((c) => c.provider === agent.id).map((c) => c.sessionId),
-    );
-    const data = (sessions.data?.[agent.id] ?? []).filter(
-      (s) =>
-        !known.has(s.id) &&
-        (!needle || (s.title ?? s.preview ?? "").toLowerCase().includes(needle)),
-    );
-    return data.length > 0 ? [{ agent, data }] : [];
-  });
-  const open = (session: ChatSession, agent: (typeof usable)[number]) => {
-    openServerSession(session, agent.id, agent.name);
-    openChat(useChats.getState().activeId);
+  const { sections, pending, failed, hasMore } = useAgentSessions(query, everywhere);
+  const open = (session: ChatSession, agent: (typeof sections)[number]["agent"]) => {
+    const chat = openServerSession(session, agent.id, agent.name);
+    if (chat) openChat(chat);
   };
 
   return (
@@ -63,7 +34,7 @@ export function SessionsSheet() {
       onCancel={() => router.back()}
       cancelLabel="Close"
       trailing={
-        usable.some((p) => p.otherSessions) ? (
+        hasMore ? (
           <Button
             title="Show all"
             size="lg"
@@ -87,15 +58,19 @@ export function SessionsSheet() {
           </View>
         }
         ListEmptyComponent={
-          sessions.isPending ? (
+          pending ? (
             <View style={{ paddingTop: 80 }}>
               <Spinner />
             </View>
           ) : (
             <EmptyState
               icon="bubble.left.and.bubble.right"
-              title="No other sessions"
-              description="Chats your agents keep that aren't here yet show up in this list."
+              title={failed.length > 0 ? "Couldn't ask your agents" : "No other sessions"}
+              description={
+                failed.length > 0
+                  ? `${failed.join(", ")} didn't answer. Check the connection in Settings.`
+                  : "Chats your agents keep that aren't here yet show up in this list."
+              }
             />
           )
         }

@@ -1,5 +1,5 @@
 import { DELIVERED_BACKLOG_MS, deliveredSince } from "./deliveries.ts";
-import { isYours, optionalString } from "./rows.ts";
+import { isYours, optionalString, rowSchema, stringOf } from "./rows.ts";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
 import { readableItems } from "@otter/shared/schema";
@@ -14,10 +14,11 @@ import {
   downloadChatFile,
   fromBase64,
   type ChatSession,
+  type RelatedSession,
   utf8Encode,
 } from "@otter/core/extension-kit";
 import { runOf, transcript } from "./transcript.ts";
-import { writeTitle, keepTitle, sessionTitle } from "./titles.ts";
+import { agentOf, writeTitle, keepTitle, sessionTitle } from "./titles.ts";
 import { forkEntry } from "./forks.ts";
 import type { Session, Methods } from "./session.ts";
 
@@ -65,10 +66,60 @@ const readCopy = read(S.Struct({ key: S.String }));
 
 const readFork = read(S.Struct({ sessionKey: S.String }));
 
+const readDescribed = read(
+  S.Struct({
+    session: S.optional(S.NullOr(rowSchema)).pipe(
+      S.catchDecoding(() => Effect.succeed(Option.some(undefined))),
+    ),
+  }),
+);
+
+/** Sessions you'd open: not the scheduler's, the gateway's own, or the helpers an agent hides. */
+const LISTED = {
+  includeDerivedTitles: true,
+  includeLastMessage: true,
+  excludeCron: true,
+  excludeSubagents: true,
+  excludeSystem: true,
+};
+
+const chatSession = (s: Record<string, unknown>): ChatSession => ({
+  id: String(s.key),
+  title:
+    sessionTitle(s, ["derivedTitle", "displayName", "label"]) ?? (s.isMain ? "Main chat" : null),
+  source: String(s.agentId ?? "openclaw"),
+  lastActive: Number(s.updatedAt) || 0,
+  messageCount: s.lastMessagePreview ? 1 : 0,
+  preview: s.lastMessagePreview ? String(s.lastMessagePreview) : null,
+});
+
+/** What a session's doing: a run going says so first, whatever its last one came to. */
+function stateOf(row: Record<string, unknown>): RelatedSession["state"] {
+  if (row.hasActiveRun === true || row.status === "queued") return "working";
+  if (row.subagentRunState === "paused") return "waiting";
+  if (row.status === "failed" || row.status === "timeout") return "failed";
+  return row.status === "killed" ? "stopped" : undefined;
+}
+
+const related = (
+  row: Record<string, unknown>,
+  relation: RelatedSession["relation"],
+): RelatedSession => {
+  const state = stateOf(row);
+  return { ...chatSession(row), relation, ...(state && { state }) };
+};
+
 export function sessionMethods(
   gateway: Session["connection"]["gateway"],
 ): Methods<
-  "listSkills" | "retitle" | "listSessions" | "readSession" | "readFile" | "fork" | "deleteSession"
+  | "listSkills"
+  | "retitle"
+  | "listSessions"
+  | "relatedSessions"
+  | "readSession"
+  | "readFile"
+  | "fork"
+  | "deleteSession"
 > {
   return {
     listSkills: () => Effect.succeed([]),
@@ -87,24 +138,42 @@ export function sessionMethods(
         const g = yield* gateway(settings);
         const result = yield* g.client
           .request("sessions.list", {
+            ...LISTED,
             limit,
-            includeDerivedTitles: true,
-            includeLastMessage: true,
-            excludeCron: true,
-            excludeSubagents: true,
-            excludeSystem: true,
           })
           .pipe(readSessions);
-        return (result.sessions ?? []).map((s): ChatSession => ({
-          id: String(s.key),
-          title:
-            sessionTitle(s, ["derivedTitle", "displayName", "label"]) ??
-            (s.isMain ? "Main chat" : null),
-          source: String(s.agentId ?? "openclaw"),
-          lastActive: Number(s.updatedAt) || 0,
-          messageCount: s.lastMessagePreview ? 1 : 0,
-          preview: s.lastMessagePreview ? String(s.lastMessagePreview) : null,
-        }));
+        return result.sessions.map(chatSession);
+      });
+    },
+
+    relatedSessions(settings, sessionId) {
+      return Effect.gen(function* () {
+        const g = yield* gateway(settings);
+        const describe = (key: string) =>
+          g.client.request("sessions.describe", { key }).pipe(
+            readDescribed,
+            Effect.map(({ session }) => session),
+          );
+        const [here, { sessions }] = yield* Effect.all(
+          [
+            describe(sessionId),
+            g.client
+              .request("sessions.list", { ...LISTED, spawnedBy: sessionId, limit: 50 })
+              .pipe(readSessions),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const parentKey = stringOf(here?.parentSessionKey);
+        // From the list, which leaves out what you wouldn't open: a helper, a scheduled run, one that's gone.
+        const parent = parentKey
+          ? (yield* g.client
+              .request("sessions.list", { ...LISTED, agentId: agentOf(parentKey), limit: 200 })
+              .pipe(readSessions)).sessions.find((row) => row.key === parentKey)
+          : undefined;
+        return [
+          ...(parent ? [related(parent, "parent")] : []),
+          ...sessions.filter((row) => row.key !== sessionId).map((row) => related(row, "child")),
+        ];
       });
     },
 

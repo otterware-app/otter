@@ -99,7 +99,8 @@ const REVIEW_DRAFT = (() => {
 export const PLANNING_PACK_SESSION = "demo-session-14";
 
 /** The Studio chat another of its agents was sent work from. */
-const OFFSITE_SOURCE = "demo-session-2";
+export const OFFSITE_SOURCE = "demo-session-2";
+export const OFFSITE_SESSION = "demo-session-16";
 
 /** A picture as you'd give an agent one: an emoji on a color. */
 const picture = (emoji: string, color: string) =>

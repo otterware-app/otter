@@ -1,4 +1,4 @@
-import { ListFilterIcon } from "lucide-react";
+import { FolderSearchIcon, ListFilterIcon } from "lucide-react";
 import { AgentAvatar } from "../agent-providers";
 import { chatAgents } from "../../client/chat-list.ts";
 import {
@@ -17,11 +17,13 @@ export function AgentFilter({
   filter,
   pickAgent,
   agentName,
+  onFindSessions,
 }: {
   agents: ReturnType<typeof chatAgents>;
   filter: string | null;
   pickAgent: (filter: string | null) => void;
   agentName: AgentName;
+  onFindSessions: () => void;
 }) {
   const selected = filter ? agents.get(filter) : null;
   return (
@@ -65,6 +67,10 @@ export function AgentFilter({
               {agentName(id, agent)}
             </DropdownMenuItem>
           ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem icon={<FolderSearchIcon />} onClick={onFindSessions}>
+          Find on your agents…
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

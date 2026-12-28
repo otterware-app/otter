@@ -9,6 +9,7 @@ import {
   type BrowserViewRequest,
   type ChatSessionMessage,
   type ForkPoint,
+  type RelatedSession,
   type WatchedSession,
   type Skill,
 } from "@otter/contracts/agent-provider";
@@ -62,6 +63,15 @@ export const listSessions = Effect.fnUntraced(function* (
 ): Effect.fn.Return<ChatSession[], Error> {
   const { provider, settings } = yield* agentOf(id);
   return yield* provider.listSessions(settings, Math.min(Math.max(limit, 1), 200), everywhere);
+});
+
+/** Null when its agent keeps no such thing. */
+export const relatedSessions = Effect.fnUntraced(function* (
+  id: AgentId,
+  sessionId: string,
+): Effect.fn.Return<RelatedSession[] | null, Error> {
+  const { provider, settings } = yield* agentOf(id);
+  return provider.relatedSessions ? yield* provider.relatedSessions(settings, sessionId) : null;
 });
 
 export const readSession = Effect.fnUntraced(function* (

@@ -8,6 +8,7 @@ import type {
   ApprovalDecision,
   Skill,
   ChatSession,
+  RelatedSession,
   ChatSessionMessage,
   ChatAttachment,
   BrowserView,
@@ -177,6 +178,9 @@ export const agentApi = {
   /** Otter's own sessions, or with `everywhere` every one the agent has (`otherSessions`). */
   sessions: (provider: AgentId, limit = 40, everywhere = false): Promise<ChatSession[]> =>
     ipc("agent:sessions", { provider, limit, everywhere }),
+
+  relatedSessions: (provider: AgentId, sessionId: string): Promise<RelatedSession[] | null> =>
+    ipc("agent:relatedSessions", { provider, sessionId }),
 
   sessionMessages: (provider: ProviderKind, sessionId: string): Promise<ChatSessionMessage[]> =>
     ipc("agent:sessionMessages", { provider, sessionId }),

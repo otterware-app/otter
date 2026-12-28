@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import { CalendarClockIcon, CircleAlertIcon, SquarePenIcon } from "lucide-react";
@@ -12,6 +13,7 @@ import { AgentFilter } from "./agent-filter";
 import { ChatRow, useChatTitles } from "./chat-row";
 import { ChatSearchInput, ChatSearchResults, useChatSearch } from "./chat-search";
 import { DraftRow } from "./draft-row";
+import { SessionsDialog } from "./sessions-dialog";
 import { ShelfMarker } from "./shelf-marker";
 import { useShelfList } from "./use-shelf-list";
 import { useSidebarChats } from "./use-sidebar-chats";
@@ -49,6 +51,7 @@ export function AgentSidebar({
     newDrafts.length,
     setHeld,
   );
+  const [finding, setFinding] = useState(false);
   const editor = useChatTitles();
   const empty = newDrafts.length === 0 && list.items.length === 0;
   return (
@@ -72,8 +75,10 @@ export function AgentSidebar({
             filter={filter}
             pickAgent={pickAgent}
             agentName={agentName}
+            onFindSessions={() => setFinding(true)}
           />
         </div>
+        {finding ? <SessionsDialog onClose={() => setFinding(false)} onSelect={onSelect} /> : null}
       </div>
       <SidebarBody contentClassName="flex flex-col" flushBottom>
         {search.searching ? (

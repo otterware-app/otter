@@ -2,8 +2,18 @@
  * Sessions on the made-up agents that aren't Otter chats yet ("On your agents"): opening one reads
  * it and makes it a chat. brokk, as Hermes does, lists only Otter's own unless asked for every one.
  */
-import type { ChatSession, ChatSessionMessage } from "@otter/contracts/agent-provider";
-import { DEMO_AGENTS, STUDIO_SESSIONS, gatewaySession } from "./chats.ts";
+import type {
+  ChatSession,
+  ChatSessionMessage,
+  RelatedSession,
+} from "@otter/contracts/agent-provider";
+import {
+  DEMO_AGENTS,
+  OFFSITE_SESSION,
+  OFFSITE_SOURCE,
+  STUDIO_SESSIONS,
+  gatewaySession,
+} from "./chats.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -109,4 +119,21 @@ export function fakeSessions(agent: string, everywhere = false): ChatSession[] {
 export function fakeSession(agent: string, id: string): ChatSessionMessage[] {
   if (agent === DEMO_AGENTS.studio && STUDIO_SESSIONS[id]) return STUDIO_SESSIONS[id];
   return SESSIONS[agent]?.find((s) => s.id === id)?.messages ?? [];
+}
+
+/** "Offsite venue checks" was started from another Studio chat, which has a newsletter draft going too. */
+export function fakeRelatedSessions(sessionId: string): RelatedSession[] {
+  const parent = gatewaySession("main", OFFSITE_SOURCE);
+  const child = gatewaySession("research", OFFSITE_SESSION);
+  const chat = { source: "main", lastActive: Date.now(), messageCount: 1, preview: null };
+  if (sessionId === child)
+    return [
+      { ...chat, id: parent, title: "What do I owe Priya for Q4 planning?", relation: "parent" },
+    ];
+  if (sessionId !== parent) return [];
+  const newsletter = SESSIONS[DEMO_AGENTS.studio]![0]!;
+  return [
+    { ...chat, id: child, title: "Offsite venue checks", relation: "child", state: "working" },
+    { ...chat, id: newsletter.id, title: newsletter.title, relation: "child" },
+  ];
 }
