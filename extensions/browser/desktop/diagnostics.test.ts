@@ -191,7 +191,10 @@ it("reports a challenge still loading once, as a stall, by vendor and agent only
   expect(mocks.logger.error).toHaveBeenCalledWith(
     "browser",
     "A challenge page is still loading after 30 seconds",
-    { tags: { vendor: "cloudflare", kind: "interstitial", instrumented: "true" } },
+    {
+      level: "warning",
+      tags: { vendor: "cloudflare", kind: "interstitial", instrumented: "true" },
+    },
   );
   expect(report().challenges[0]).toMatchObject({
     outcome: "loading",

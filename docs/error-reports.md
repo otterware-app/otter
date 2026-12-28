@@ -20,9 +20,9 @@ The shared reporting policy lives in `packages/shared/src/error-reports.ts`.
   React's error boundaries, a Durable Object's request or alarm, an agent's failed turn or
   check (tags `agent`, `phase`),
   a mailbox that hasn't synced for 6 hours of failing awake time (`sync-health`), a challenge page in
-  Otter's browser still loading after 30 seconds (tags `vendor`, `kind`, `instrumented`: its
-  site, address and page are never sent; the timeline stays on the device, in Browser
-  Diagnostics, `extensions/browser/desktop/diagnostics.ts`). The same
+  Otter's browser still loading after 30 seconds (a warning, as the site may be at fault; tags
+  `vendor`, `kind`, `instrumented`: its site, address and page are never sent; the timeline
+  stays on the device, in Browser Diagnostics, `extensions/browser/desktop/diagnostics.ts`). The same
   log message or named failure in the same group is sent at most once every ten minutes per process.
   Effect and the platform logger share that limit and deduplicate the same error object.
 - **Breadcrumbs**, attached to the next error: our own `info`/`warn` log lines, routes,
@@ -56,6 +56,8 @@ held, then sent or dropped.
 ## Logging so it's reported
 
 - `logger.error(scope, message, err)`: someone should look at this. Pass the Error itself.
+- `logger.error(scope, message, { level: "warning", tags })`: worth counting, but not a failure
+  of ours; sent as a warning.
 - `logger.failure(scope, message, err)`: something failed; a warning when it's the network's
   doing (offline, timed out, rate limited) or a mailbox is signed out, else an error.
 - `logger.warn` / `logger.info`: context, sent only as breadcrumbs.

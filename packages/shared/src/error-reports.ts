@@ -389,8 +389,15 @@ export function reportLog(level: LogLevel, scope: string, message: string, data?
       fingerprint: ["{{ default }}", ...group],
     });
   } else {
-    captureMessage(text, { level: "error", tags, fingerprint: [text, ...group] });
+    captureMessage(text, { level: levelIn(data), tags, fingerprint: [text, ...group] });
   }
+}
+
+/** `level: "warning"` reports something worth counting that isn't a failure of ours. */
+function levelIn(data: unknown): SeverityLevel {
+  return data && typeof data === "object" && "level" in data && data.level === "warning"
+    ? "warning"
+    : "error";
 }
 
 function tagsIn(data: unknown): ReportTags {
