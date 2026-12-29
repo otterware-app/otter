@@ -11,6 +11,7 @@ import {
 } from "@otter/core/extension-kit";
 import { OPENCLAW_DEFAULTS, type OpenClawSettings } from "./settings.ts";
 
+import { matchAccess } from "./access.ts";
 import { OpenClawText } from "./openclaw-stream.ts";
 import {
   type Gateway,
@@ -266,6 +267,8 @@ export function turnMethods(
         if (state.found) return {};
       }
       retrying = true;
+      yield* matchAccess(turn.gateway, turn.sessionKey, settings.runtimeMode);
+      if (!going()) return "gave up";
       return yield* sendAsOwner(turn.gateway, message, tools.device);
     });
     return yield* send.pipe(Effect.retry({ schedule: reconnectSchedule(), while: transient }));

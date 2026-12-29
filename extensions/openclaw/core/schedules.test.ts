@@ -7,11 +7,11 @@ import {
   deliveryChannels,
   cronError,
   listTasks,
+  changeTask,
   promptedTask,
   removeTask,
   runRows,
   saveTask,
-  setTaskPrompt,
   taskModels,
   taskOf,
   taskRuns,
@@ -750,7 +750,7 @@ describe("a scheduled task's prompt, changed for an agent", () => {
       revision: "sha256:rev",
     });
     expect(await Effect.runPromise(promptedTask(g, "brief"))).toEqual(task);
-    await Effect.runPromise(setTaskPrompt(g, task, "Summarise my inbox and my calendar"));
+    await Effect.runPromise(changeTask(g, task, { prompt: "Summarise my inbox and my calendar" }));
     expect(calls.at(-1)).toEqual({
       method: "cron.update",
       params: {
@@ -759,6 +759,22 @@ describe("a scheduled task's prompt, changed for an agent", () => {
         expectedConfigRevision: "sha256:rev",
       },
     });
+  });
+
+  it("replaces the tools its runs may use, and keeps the rest", async () => {
+    const { g, calls } = fakeGateway(() => list(brief));
+    const task = await Effect.runPromise(promptedTask(g, "brief"));
+    await Effect.runPromise(changeTask(g, task, { tools: ["read", "message"] }));
+    expect(calls.at(-1)?.params.patch).toEqual({
+      payload: { ...brief.payload, toolsAllow: ["read", "message"] },
+    });
+
+    const event = { ...brief, payload: { kind: "systemEvent", text: "Check in" } };
+    const { g: other } = fakeGateway(() => list(event));
+    const reminder = await Effect.runPromise(promptedTask(other, "brief"));
+    await expect(
+      Effect.runPromise(changeTask(other, reminder, { tools: ["read"] })),
+    ).rejects.toThrow(/no tools/);
   });
 
   it("asks which when two share the name, and says which there are when none has it", async () => {
@@ -787,11 +803,11 @@ describe("a scheduled task's prompt, changed for an agent", () => {
     );
     const task = await Effect.runPromise(promptedTask(g, "brief"));
     now = { ...unrevised, payload: { ...brief.payload, model: "openai/gpt-6.2-sol" } };
-    await expect(Effect.runPromise(setTaskPrompt(g, task, "Something else"))).rejects.toThrow(
-      /changed on the gateway/,
-    );
+    await expect(
+      Effect.runPromise(changeTask(g, task, { prompt: "Something else" })),
+    ).rejects.toThrow(/changed on the gateway/);
     now = unrevised;
-    await Effect.runPromise(setTaskPrompt(g, task, "Something else"));
+    await Effect.runPromise(changeTask(g, task, { prompt: "Something else" }));
     expect(calls.at(-1)?.params).toEqual({
       id: "brief",
       patch: { payload: { ...brief.payload, message: "Something else" } },
