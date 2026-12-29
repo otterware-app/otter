@@ -61,6 +61,8 @@ export const nameSession = Effect.fnUntraced(function* (
 
 export const agentOf = (sessionKey: string) => sessionKey.split(":")[1] ?? "";
 
+export const isOtterChat = (sessionKey: string) => sessionKey.split(":")[2] === "otter-mail";
+
 /**
  * What the gateway calls a session. One without a name goes by its key, which says nothing to you.
  * An agent's main session holds all it was ever sent, so only a name it was given is its own.

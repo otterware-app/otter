@@ -19,7 +19,12 @@ const secrets = {
   set: () => evaluate(() => {}),
   delete: () => evaluate(() => {}),
 };
-const schedules = hermesAgent.create({ id: "hermes-1", secrets, recheck: () => {} }).schedules!;
+const schedules = hermesAgent.create({
+  id: "hermes-1",
+  secrets,
+  chatDeleted: () => Effect.succeed(false),
+  recheck: () => {},
+}).schedules!;
 
 afterEach(() => setTestHttpClient());
 

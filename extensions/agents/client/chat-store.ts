@@ -176,7 +176,6 @@ export {
   isElsewhere,
   useChats,
   setDraft,
-  deliveredChatId,
 } from "./chat-state.ts";
 export {
   searchChatMessages,

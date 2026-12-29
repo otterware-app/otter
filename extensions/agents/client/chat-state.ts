@@ -225,7 +225,3 @@ export const inPlace = (c: Conversation) => ({ returnedAt: c.returnedAt ?? c.upd
 export function setDraft(convoId: string, text: string): void {
   set((s) => ({ drafts: { ...s.drafts, [convoId]: text } }));
 }
-
-/** The id of the chat for an agent's session that had none: every device gives it the same. */
-export const deliveredChatId = (provider: AgentId, sessionId: string) =>
-  `${provider}-${sessionId}`.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 64);

@@ -33,9 +33,9 @@ import {
   set,
   get,
   isBlank,
-  deliveredChatId,
   useChats,
 } from "./chat-state.ts";
+import { deliveredChatId } from "@otter/contracts/chats";
 import { tellWatching, stopWatching } from "./chat-presence.ts";
 
 const readActive = S.decodeUnknownSync(S.String);

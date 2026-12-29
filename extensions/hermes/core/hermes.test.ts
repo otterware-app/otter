@@ -44,7 +44,9 @@ const secrets = {
   set: () => evaluate(() => {}),
   delete: () => evaluate(() => {}),
 };
-const create = (id = "hermes-1") => hermesAgent.create({ id, secrets, recheck: () => {} });
+const chatDeleted = () => Effect.succeed(false);
+const create = (id = "hermes-1") =>
+  hermesAgent.create({ id, secrets, chatDeleted, recheck: () => {} });
 let hermes: ReturnType<typeof create>;
 const settings = {
   baseUrl: "https://hermes.test/v1",
@@ -453,6 +455,7 @@ it("keeps a rejected authorization header out of the connection error", async ()
   const provider = hermesAgent.create({
     id: "bad-key",
     secrets: { ...secrets, get: () => evaluate(() => "private-key\nsecond-line") },
+    chatDeleted,
     recheck: () => {},
   });
   try {

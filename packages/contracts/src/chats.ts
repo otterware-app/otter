@@ -6,6 +6,19 @@ export type ChatProvider = string;
 /** Kinds of agent whose chats run on the device that started them. */
 export const LOCAL_AGENT_KINDS: readonly string[] = ["claude", "codex"];
 
+/** The longest the relay takes. */
+const CHAT_ID_LENGTH = 64;
+
+/**
+ * The id of the chat for an agent's session that had none: every device gives it the same. One too
+ * long keeps the session's end, which tells it from the agent's others.
+ */
+export function deliveredChatId(provider: ChatProvider, sessionId: string): string {
+  const id = (text: string) => text.replace(/[^a-zA-Z0-9_-]/g, "-");
+  const room = CHAT_ID_LENGTH - provider.length - 1;
+  return `${id(provider)}-${id(sessionId).slice(-room)}`;
+}
+
 export interface ChatStep {
   kind: "command" | "read" | "edit" | "search" | "web" | "skill" | "tool";
   title: string;

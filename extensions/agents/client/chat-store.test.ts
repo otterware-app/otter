@@ -1,3 +1,4 @@
+import { deliveredChatId } from "@otter/contracts/chats";
 import { testPort } from "@otter/client/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { QueryClient } from "@tanstack/react-query";
@@ -1327,7 +1328,7 @@ describe("the chat store", () => {
       await settle();
       event({ requestId: "n1", type: "text", id: "x", text: "Automation paused." });
       event({ requestId: "n1", type: "done", responseId: null });
-      const id = store.deliveredChatId(agent.id, MAIN);
+      const id = deliveredChatId(agent.id, MAIN);
       expect(chat(id).title).toBe("Main chat");
       expect(await shelfOf(id)).toBe("settled");
       expect(store.useChats.getState().unseen.size).toBe(0);
@@ -2015,7 +2016,7 @@ describe("the chat store, as the phone uses it", () => {
         requestId,
         chat: { title: "Delivered" },
       });
-      return store.deliveredChatId(agent.id, sessionId);
+      return deliveredChatId(agent.id, sessionId);
     }
 
     function sync(listings: ChatListing[], turns: Record<string, unknown[]> = {}) {
@@ -2126,15 +2127,22 @@ describe("the chat store, as the phone uses it", () => {
   });
 
   it("gives a delivered chat the id every device gives it", () => {
-    expect(store.deliveredChatId("6f2c1d", "agent:main:otter-mail:x")).toBe(
+    expect(deliveredChatId("6f2c1d", "agent:main:otter-mail:x")).toBe(
       "6f2c1d-agent-main-otter-mail-x",
     );
-    const long = store.deliveredChatId(
-      "6f2c1d0e-0000-4000-8000-000000000001",
-      "20261113_120000_abcdef0123456789",
-    );
-    expect(long).toHaveLength(64);
-    expect(long.startsWith("6f2c1d0e-0000-4000-8000-000000000001-2026")).toBe(true);
+  });
+
+  it("keeps apart the chats of an agent whose name is long, in the 64 characters an id has", () => {
+    const provider = "6f2c1d0e-0000-4000-8000-000000000001";
+    const ids = [
+      "agent:lighthousekeeper:otter-mail:4146d259-6f09-43bf-a050-72bd823d62ae",
+      "agent:lighthousekeeper:otter-mail:9a6a5bbc-74fb-47d2-8c11-0d5f6a7b8c9d",
+    ].map((session) => deliveredChatId(provider, session));
+    expect(new Set(ids).size).toBe(2);
+    for (const id of ids) {
+      expect(id).toMatch(/^[a-zA-Z0-9_-]{64}$/);
+      expect(id.startsWith(`${provider}-`)).toBe(true);
+    }
   });
 });
 

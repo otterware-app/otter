@@ -78,6 +78,8 @@ export type AgentSecrets = {
 export type AgentContext = {
   readonly id: AgentId;
   readonly secrets: AgentSecrets;
+  /** Whether the chat a session its agent opened had in Otter was deleted, here or on another device. */
+  chatDeleted(sessionId: string): Effect.Effect<boolean, Error>;
   /** Checks its status again, as when its connection is back after a check that failed. */
   recheck(): void;
 };
