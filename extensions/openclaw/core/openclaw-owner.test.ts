@@ -80,12 +80,12 @@ function answer(extra: (method: string, params: unknown) => unknown = () => unde
   });
 }
 
-function send() {
+function send(runtimeMode: OpenClawSettings["runtimeMode"] = "approval-required") {
   const events: ChatEvent[] = [];
   void Effect.runPromise(
     openclaw.sendTurn(
       { requestId: "req-1", input: "Get my check-ins automation", sessionId: "s" },
-      settings,
+      { ...settings, runtimeMode },
       (e) => events.push(e),
     ),
   );
@@ -188,6 +188,66 @@ describe("device calls at the end of a run", () => {
       ),
     );
     expect(fixture.invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("the access a chat's session has on the gateway", () => {
+  const patches = () =>
+    fixture.request.mock.calls.filter(([method]) => method === "sessions.patch").map(([, p]) => p);
+  const inMode = (permissionMode?: string) =>
+    answer((method) =>
+      method === "sessions.describe" ? { session: { key: "s", permissionMode } } : undefined,
+    );
+
+  it("is full before the message goes, when the agent has full access", async () => {
+    connect(["chat.send"]);
+    answer();
+    send("full-access");
+    await sendsWith("chat.send");
+    expect(patches()).toEqual([{ key: "s", permissionMode: "full" }]);
+    expect(methods().indexOf("sessions.patch")).toBeLessThan(methods().indexOf("chat.send"));
+  });
+
+  it("is taken back when the agent is supervised, leaving other modes alone", async () => {
+    connect(["chat.send"]);
+    inMode("full");
+    send();
+    await sendsWith("chat.send");
+    expect(patches()).toEqual([{ key: "s", permissionMode: null }]);
+
+    reset();
+    connect(["chat.send"]);
+    inMode("guarded");
+    send();
+    await sendsWith("chat.send");
+    expect(patches()).toEqual([]);
+  });
+
+  it("doesn't send a supervised message while full access can't be taken back", async () => {
+    connect(["chat.send"]);
+    answer((method) => {
+      if (method === "sessions.describe") return { session: { permissionMode: "full" } };
+      if (method === "sessions.patch") return new GatewayProtocolRequestError({ message: "no" });
+    });
+    const events = send();
+    await vi.waitFor(() => expect(events.some((e) => e.type === "error")).toBe(true));
+    expect(methods()).not.toContain("chat.send");
+  });
+
+  it("sends anyway when the gateway refuses full access, or the device can't give it", async () => {
+    connect(["chat.send"]);
+    answer((method) =>
+      method === "sessions.patch" ? new GatewayProtocolRequestError({ message: "no" }) : undefined,
+    );
+    send("full-access");
+    await sendsWith("chat.send");
+
+    reset();
+    connect(["chat.send"], ["operator.read", "operator.write"]);
+    answer();
+    send("full-access");
+    await sendsWith("chat.send");
+    expect(patches()).toEqual([]);
   });
 });
 

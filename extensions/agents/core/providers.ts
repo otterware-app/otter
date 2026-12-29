@@ -9,7 +9,9 @@ import { broadcast } from "@otter/runtime/events";
 import { logger } from "@otter/runtime/logger";
 import { forkForBackend, subscribe, supervised } from "@otter/runtime/background";
 import { evaluate } from "@otter/runtime/effects";
-import { onAgentsChanged, undisturbed } from "@otter/runtime/identity/account-sync";
+import { chatKey } from "@otter/contracts/agent-sync";
+import { deliveredChatId } from "@otter/contracts/chats";
+import { entryRemoved, onAgentsChanged, undisturbed } from "@otter/runtime/identity/account-sync";
 import { getOtterUser, onOtterAccountChange } from "@otter/runtime/identity/otter-account";
 import {
   agentExists,
@@ -98,6 +100,7 @@ function startProvider(entry: AgentEntry, type: AgentType): Running {
           return now?.kind === type.kind && sameDestination(active, now);
         }).pipe(undisturbed);
       }),
+      chatDeleted: (sessionId) => entryRemoved(chatKey(deliveredChatId(id, sessionId))),
       recheck() {
         run(Effect.suspend(() => (current() ? Effect.asVoid(recheck(id)) : Effect.void)));
       },

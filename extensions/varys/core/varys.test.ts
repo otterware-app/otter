@@ -45,6 +45,7 @@ const paired = (id: string): AgentContext => ({
     set: () => evaluate(() => {}),
     delete: () => evaluate(() => {}),
   },
+  chatDeleted: () => Effect.succeed(false),
   recheck: () => {},
 });
 

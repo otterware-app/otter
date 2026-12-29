@@ -805,22 +805,30 @@ export const promptedTask = Effect.fnUntraced(function* (
   };
 });
 
-/** Replaces what the task asks, unless it changed since it was read. */
-export const setTaskPrompt = Effect.fnUntraced(function* (
+/** Replaces what the task asks, the tools its runs may use or both, unless it changed since it was read. */
+export const changeTask = Effect.fnUntraced(function* (
   g: CronGateway,
   task: PromptedTask,
-  prompt: string,
+  { prompt, tools }: { prompt?: string; tools?: readonly string[] },
 ) {
+  const runsAgent = task.payload.kind === "agentTurn";
+  if (tools && !runsAgent)
+    return yield* Effect.fail(new Error("This scheduled task has no tools of its own to change."));
   // Without a revision to name, the gateway can't refuse a stale write: look again first.
   if (!task.revision) {
     const now = yield* call(g, "cron.get", { id: task.id }).pipe(readJob);
     if (JSON.stringify(now.payload) !== JSON.stringify(task.payload))
       return yield* Effect.fail(new Error(CHANGED));
   }
-  const key = task.payload.kind === "agentTurn" ? "message" : "text";
   yield* call(g, "cron.update", {
     id: task.id,
-    patch: { payload: { ...task.payload, [key]: prompt } },
+    patch: {
+      payload: {
+        ...task.payload,
+        ...(prompt ? { [runsAgent ? "message" : "text"]: prompt } : {}),
+        ...(tools ? { toolsAllow: tools } : {}),
+      },
+    },
     ...(task.revision ? { expectedConfigRevision: task.revision } : {}),
   });
 });

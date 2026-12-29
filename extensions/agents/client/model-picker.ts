@@ -213,17 +213,19 @@ export const RUNTIME_MODES: { value: RuntimeMode; label: string; description: st
   },
 ];
 
-/** For an agent whose gateway asks before its own tools (OpenClaw): the mode covers only Otter's. */
+/** For an agent that runs on a gateway (OpenClaw): the mode covers Otter's tools and the gateway's. */
 export const TOOL_RUNTIME_MODES: typeof RUNTIME_MODES = [
   {
     value: "approval-required",
     label: "Supervised",
-    description: "Ask before it changes your mail or calendars, or uses the browser.",
+    description:
+      "Ask before it changes your mail or calendars, or uses the browser. Its gateway decides what else asks.",
   },
   {
     value: "full-access",
     label: "Full access",
-    description: "Let it change your mail and calendars, and use the browser, without asking.",
+    description:
+      "Let it change your mail and calendars, use the browser, run commands and change its own setup, without asking.",
   },
 ];
 

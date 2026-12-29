@@ -1,5 +1,5 @@
 import type { StartedRun as AgentRun } from "@otter/contracts/events";
-import { LOCAL_AGENT_KINDS, type ChatTurn } from "@otter/contracts/chats";
+import { deliveredChatId, LOCAL_AGENT_KINDS, type ChatTurn } from "@otter/contracts/chats";
 import { host } from "@otter/client/host";
 import { disabledAgents, openClawAgentId } from "./agent-providers.ts";
 import { agentApi, type ApprovalDecision, type AgentId } from "./api.ts";
@@ -16,7 +16,6 @@ import {
   patchConversation,
   compactingIn,
   setDraft,
-  deliveredChatId,
   newConversation,
   captureChatOwner,
   inPlace,

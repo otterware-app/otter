@@ -7,6 +7,7 @@ import type { AgentSyncRequest } from "@otter/contracts/agent-sync";
 
 import { gatewayConnectionProvider } from "@otter/extension-agents/core/connections";
 import type { AgentContext, ChatProvider } from "@otter/contracts/agent-provider";
+import { deliveredChatId } from "@otter/contracts/chats";
 import { importLocalAgentData } from "@otter/extension-agents/core/local-import";
 import { scriptedAgent } from "../fake/agent.ts";
 import {
@@ -202,6 +203,19 @@ it("reads and adopts partial synced chats without rewriting their missing fields
     turns,
   });
   expect(await core.invoke("chats:get", { id: "other", owner })).toBeNull();
+});
+
+it("tells an agent which chats of its sessions were deleted", async () => {
+  const { core, create } = await fixture();
+  const { chatDeleted } = create.mock.calls[0]![0];
+  const session = "agent:pine:otter-mail:opened";
+  const id = deliveredChatId("first", session);
+  expect(await time.run(chatDeleted(session))).toBe(false);
+  await time.run(mutate([{ op: "chat.set", chat: { id, title: "Opened", provider: "first" } }]));
+  expect(await time.run(chatDeleted(session))).toBe(false);
+  await time.run(mutate([{ op: "chat.delete", id }]));
+  expect(await time.run(chatDeleted(session))).toBe(true);
+  expect(await core.invoke("chats:get", { id })).toBeNull();
 });
 
 it("lists each configured gateway without opening a new provider or reading its secret", async () => {

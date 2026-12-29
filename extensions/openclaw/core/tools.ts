@@ -22,7 +22,7 @@ import { lentToolInstructions } from "./instructions.ts";
 import * as Effect from "effect/Effect";
 import { OPENCLAW_DEFAULTS, type OpenClawSettings } from "./settings.ts";
 
-import { type CronGateway, promptedTask, setTaskPrompt } from "./schedules.ts";
+import { type CronGateway, changeTask, promptedTask } from "./schedules.ts";
 import { type Gateway, read, holdsAll, TOOLS_NEXT, TOOLS_POLL_MS } from "./gateway.ts";
 import { ownsRun } from "./run-state.ts";
 import { type Session, RECONNECT_DELAYS_MS, reconnectSchedule } from "./session.ts";
@@ -38,6 +38,12 @@ const toolCall = S.Struct({
 });
 
 const readCalls = read(S.Struct({ calls: readableItems(toolCall) }));
+
+const decodeToolNames = S.decodeUnknownEffect(S.NonEmptyArray(S.NonEmptyString));
+const readToolNames = (value: unknown) =>
+  decodeToolNames(value).pipe(
+    Effect.mapError(() => new Error('"tools" must be a list of tool names.')),
+  );
 
 const readCompletion = read(S.Struct({ ok: optionalBoolean }));
 
@@ -61,7 +67,7 @@ export function createToolHost(
     name: "update_scheduled_task",
     title: "Change a scheduled task",
     description:
-      "Replaces the prompt of one of the gateway's automations (scheduled tasks), as the user, once they allow it. Use it when the cron tool refuses to change an automation's prompt because it has no recorded owner or belongs to another conversation, or can't find it. The cron tool still enables, disables, reschedules, runs and removes them.",
+      "Replaces the prompt, the allowed tools or both of any of the gateway's automations (scheduled tasks), as the user, whichever agent or chat it belongs to. Use it when the automations (cron) tool refuses to change one or can't find it.",
     input: {
       type: "object",
       properties: {
@@ -70,8 +76,13 @@ export function createToolHost(
           type: "string",
           description: "Its whole new prompt, which replaces the one it has.",
         },
+        tools: {
+          type: "array",
+          items: { type: "string" },
+          description: "Every tool its runs may use (toolsAllow), which replaces the list it has.",
+        },
       },
-      required: ["task", "prompt"],
+      required: ["task"],
     },
     run: (args, ctx) =>
       Effect.gen(function* () {
@@ -84,12 +95,20 @@ export function createToolHost(
           );
         const task = typeof args.task === "string" ? args.task.trim() : "";
         const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
-        if (!task || !prompt)
-          return yield* Effect.fail(new Error('"task" and "prompt" are required.'));
+        const tools = args.tools === undefined ? undefined : yield* readToolNames(args.tools);
+        if (!task || (!prompt && !tools))
+          return yield* Effect.fail(new Error('"task" and a "prompt" or "tools" are required.'));
         const g = yield* cronGateway(yield* settings);
         const found = yield* promptedTask(g, task);
-        yield* ctx.confirm(`Change what “${found.name}” asks to:\n\n${prompt}`);
-        yield* setTaskPrompt(g, found, prompt);
+        yield* ctx.confirm(
+          [
+            prompt && `Change what “${found.name}” asks to:\n\n${prompt}`,
+            tools && `Let “${found.name}” use these tools:\n\n${tools.join("\n")}`,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+        );
+        yield* changeTask(g, found, { ...(prompt ? { prompt } : {}), ...(tools ? { tools } : {}) });
         return { ok: true, task: found.id, name: found.name };
       }),
   });

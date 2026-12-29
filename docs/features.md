@@ -685,7 +685,9 @@ needs its site in the gateway's `gateway.controlUi.allowedOrigins`. Each chat is
 session, so the gateway's other conversations can be resumed; the gateway's agents are the models
 to pick, each with its picture (or emoji) from the gateway, which also marks its chats (title,
 tabs, history; other providers' chats show the provider's mark) on Mac and web. Replies, tool steps, steering and command approvals come through; it works on mail with
-its own skills. A run belongs to the gateway, not the app: when the connection drops it's
+its own skills. An agent with full access has it on the gateway too: each message sets its session's
+permission mode, so commands and changes to OpenClaw's own setup go ahead without asking. Supervised
+takes that back, and the gateway's own settings decide again. A run belongs to the gateway, not the app: when the connection drops it's
 followed again on the next one (on waking, one that went quiet while the Mac slept is replaced
 at once), and a chat whose reply was cut off by quitting picks the run up
 on the next launch, showing what it did meanwhile and streaming the rest (the chat says so while
@@ -714,9 +716,11 @@ When a run ends in one of Otter's chats, the plugin (0.2.7) tells the relay that
 pushes it to Otter Agents on the iPhone.
 Like Slack's threads and channel posts, a delivery either goes to one of Otter's chats
 (`--to chat:<session key>`, kept in that session) or starts a new chat each time
-(`--to chat:new`, named for its scheduled task and day: "Morning brief · Sat, Nov 8"); those are
-the only targets (what's sent to the owner, `otter:owner`, starts a chat too). A chat no device
-has yet starts one. A chat open in the app also catches up when the gateway says its session changed,
+(`--to chat:new`, named for its scheduled task and day: "Morning brief · Sat, Nov 8", or by what an agent's message
+opens with); those are the only targets (what's sent to the owner, `otter:owner`, starts a chat
+too). A chat no device has yet starts one. It needs no pointer: Otter looks for the chats agents
+opened in the last day whenever it connects, and when the gateway says one changed. One you
+deleted stays deleted. A chat open in the app also catches up when the gateway says its session changed,
 so a scheduled job's result written straight into it shows up without a pointer. Each chat
 remembers how far it has read its session (by the gateway's row numbers), so what arrived while
 no device was looking shows up, in its place, even after you've written in the chat since; a
@@ -749,11 +753,11 @@ Settings › Agents › OpenClaw's "Send as the gateway's owner" adds `otter:own
 `commands.ownerAllowFrom` (and `plugins.entries.otter.hooks.allowConversationAccess`, so the
 plugin can tell the agent, in an Otter chat, about these targets). Scheduled tasks made from a
 chat then deliver back to it over the channel. Without the plugin, or before that, sends stay
-`chat.send`. Neither lets the agent change the prompt of a scheduled task another chat made (or
+`chat.send`. Neither lets the agent change a scheduled task another chat made (or
 one with no recorded owner): OpenClaw allows that to a channel owner only on channels it ships or
 installs from its catalog, and to its own apps. The agent asks Otter instead (`update_scheduled_task`,
-one of the tools the plugin lends): the app changes it over its own connection, as the user,
-after asking in the chat unless it has full access, and only from a chat, never from a scheduled
+one of the tools the plugin lends): the app changes its prompt or the tools its runs may use, over
+its own connection, as the user, after asking in the chat unless it has full access, and only from a chat, never from a scheduled
 run.
 
 Hermes connects to its API server (port 8642, usually served on the tailnet), with its

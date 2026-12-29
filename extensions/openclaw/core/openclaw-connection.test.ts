@@ -231,6 +231,90 @@ describe("an OpenClaw connection", () => {
     expect(calls("sessions.subscribe")).toHaveLength(subscriptions + 1);
   });
 
+  describe("a chat an agent opened, which no pointer told of", () => {
+    const OPENED = "agent:pine:otter-mail:opened";
+    const at = Date.parse("2026-11-09T09:59:00Z");
+    const row = (extra: object = {}) => ({
+      key: OPENED,
+      createdVia: "channel",
+      createdAt: at,
+      lastActivityAt: at,
+      ...extra,
+    });
+    const opening = {
+      role: "assistant",
+      model: "automation-result",
+      content: "\n**Harbor factory**: two jobs\nI'll check them against the new rules.",
+      __openclaw: { id: "opening", seq: 1, recordTimestampMs: at },
+    };
+    let sessions: object[];
+    const started = vi.fn();
+    const watch = async () => {
+      gateway((method) => {
+        if (method === "sessions.list") return { sessions };
+        if (method === "chat.history") return { sessionId: "t", messages: [opening] };
+        if (method === "agents.list") return { agents: [{ id: "pine", name: "Pine" }] };
+      });
+      openclaw.watch!(settings, [], started);
+      await flush();
+    };
+    beforeEach(() => {
+      started.mockReset();
+      sessions = [row()];
+    });
+
+    it("comes in on the next connection", async () => {
+      sessions = [];
+      await watch();
+      fixture.clients[0]!.options.onClose();
+      sessions = [row()];
+      await flush(2_000);
+      expect(started).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          sessionId: OPENED,
+          requestId: "run:delivery:opening",
+          chat: { title: "Harbor factory: two jobs" },
+        }),
+      );
+    });
+
+    it("comes in while connected, once", async () => {
+      sessions = [];
+      await watch();
+      sessions = [row()];
+      const changed = () =>
+        fixture.onEvent({ event: "sessions.changed", payload: { sessionKey: OPENED } });
+      changed();
+      await flush(2_000);
+      expect(started).toHaveBeenCalledOnce();
+      changed();
+      await flush(2_000);
+      expect(started).toHaveBeenCalledOnce();
+      expect(calls("chat.history")).toHaveLength(1);
+    });
+
+    it.each([
+      ["you started", { createdActor: { type: "human", id: "owner" } }],
+      ["archived on the gateway", { archived: true }],
+      ["from days ago", { createdAt: at - 3 * 86_400_000 }],
+      ["of another kind", { key: "agent:pine:dashboard:x" }],
+    ])("isn't one %s", async (_name, extra) => {
+      sessions = [row(extra)];
+      await watch();
+      expect(calls("sessions.list")).toHaveLength(1);
+      expect(started).not.toHaveBeenCalled();
+    });
+
+    it("stays deleted, until the agent sends something there", async () => {
+      agent.deleted.add(OPENED);
+      await watch();
+      expect(started).not.toHaveBeenCalled();
+      openclaw.delivered!(settings, OPENED, "message");
+      await flush();
+      expect(started).toHaveBeenCalledOnce();
+    });
+  });
+
   it("cancels a pending delivery lookup, reconnect and heartbeat on shutdown", async () => {
     gateway();
     openclaw.watch!(settings, [{ id: "s", since: 0 }], () => {});

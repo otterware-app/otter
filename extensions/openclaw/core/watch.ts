@@ -17,7 +17,7 @@ import { read, readChatHistory, readSessions, type Gateway } from "./gateway.ts"
 import * as Effect from "effect/Effect";
 import * as Clock from "effect/Clock";
 import type * as Fiber from "effect/Fiber";
-import { logger, type AgentRun } from "@otter/core/extension-kit";
+import { logger, type AgentContext, type AgentRun } from "@otter/core/extension-kit";
 import { ownsRun, AGENT_RUN, type Turn } from "./run-state.ts";
 import {
   remember,
@@ -41,6 +41,7 @@ import {
   agentNames,
   deliveredAt,
   agentOf,
+  isOtterChat,
   shortDate,
   sessionTitle,
   type Job,
@@ -69,6 +70,13 @@ interface ReadRows {
 const isQuiet = ({ active, changedAt, since, backlog }: Reading): boolean =>
   active.length === 0 && changedAt <= since && changedAt <= backlog;
 
+/** A chat an agent opened (`chat:new`): one started from a device says who created it. */
+const openedByAgent = (row: Record<string, unknown>): boolean =>
+  isOtterChat(String(row.key)) &&
+  row.createdVia === "channel" &&
+  !row.createdActor &&
+  row.archived !== true;
+
 const automationTitle = (delivery: AgentRun["delivery"], at: number): string | undefined =>
   delivery?.kind === "automation" && delivery.name
     ? `${delivery.name} · ${shortDate(at)}`
@@ -91,6 +99,13 @@ const readJob = read(
   }),
 );
 
+/** What an agent's message opens with, which names the chat it starts. */
+const openingLine = (rows: Record<string, unknown>[], runId: string): string | undefined =>
+  openClawMessageText(rows.find((m) => runOf(m) === runId))
+    .split("\n")
+    .map((line) => line.replace(/^#+\s+|\*\*|`/g, "").trim())
+    .find(Boolean);
+
 /** Whether a delivery is a copy of what a run of this chat said, which that run shows. */
 function repeatsReply(rows: Record<string, unknown>[], runId: string, sessionKey: string) {
   const row = rows.find((m) => runOf(m) === runId);
@@ -103,7 +118,10 @@ function repeatsReply(rows: Record<string, unknown>[], runId: string, sessionKey
   ).some((said) => said.role === "assistant" && said.text.trim() === text);
 }
 
-export function createWatcher({ connection, activity, turns, listeners, closeListeners }: Session) {
+export function createWatcher(
+  { connection, activity, turns, listeners, closeListeners }: Session,
+  { chatDeleted }: Pick<AgentContext, "chatDeleted">,
+) {
   const { gateway } = connection;
 
   let watching: Watching | null = null;
@@ -210,7 +228,11 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
   listeners.add(({ event, payload: received }) => {
     const payload = received ?? {};
     const { sessionKey } = payload;
-    if (typeof sessionKey !== "string" || !watching?.sessions.has(sessionKey)) return;
+    if (typeof sessionKey !== "string" || !watching) return;
+    if (!watching.sessions.has(sessionKey)) {
+      if (event === "sessions.changed" && isOtterChat(sessionKey)) catchUpSoon();
+      return;
+    }
     ownValue(eventHandlers, event)?.(sessionKey, payload);
   });
 
@@ -277,8 +299,8 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
 
   /**
    * Sessions the gateway delivered to that no chat here watches (a job that runs in a session of
-   * its own, or a push tapped for a session with no chat here yet): caught up on like the agent's
-   * Otter session, so they start a chat. True once what was delivered has had time to be written:
+   * its own, a push tapped for a session with no chat here yet, or one an agent opened): caught up
+   * on like the agent's Otter session, so they start a chat. True once what was delivered has had time to be written:
    * then the session's last run starts the chat even when nothing in it is new, and the pointer goes.
    */
   const pointed = new Map<string, Pointer>();
@@ -367,6 +389,25 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
     return !isWatched && pointer?.kind ? tappedRuns(missed, rows, active, pointer) : missed;
   }
 
+  /**
+   * Chats an agent opened lately that aren't here: the pointer to one is sent once, to the devices
+   * connected then, and what an agent says in the chat it's in sends none. One deleted stays so.
+   */
+  const openedChats = Effect.fnUntraced(function* (
+    sessions: Record<string, unknown>[],
+  ): Effect.fn.Return<[string, Pointer][], Error> {
+    const now = yield* Clock.currentTimeMillis;
+    const found: [string, Pointer][] = [];
+    for (const row of sessions) {
+      const key = String(row.key);
+      const { isWatched, backlog, changedAt } = readingOf(row, key, now);
+      if (isWatched || pointed.has(key) || readAt.get(key) === changedAt) continue;
+      if (!openedByAgent(row) || !(Number(row.createdAt) > backlog)) continue;
+      if (!(yield* chatDeleted(key))) found.push([key, { settled: true }]);
+    }
+    return found;
+  });
+
   const sessionsToCatchUp = Effect.fnUntraced(function* (
     g: Gateway,
     delivered: Map<string, Pointer>,
@@ -376,6 +417,10 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
       .request("sessions.list", { limit: 200 })
       .pipe(readSessions);
     background.sync(g, sessions, listing);
+    for (const [key, pointer] of yield* openedChats(sessions)) {
+      pointed.set(key, pointer);
+      delivered.set(key, pointer);
+    }
     const listed = new Set(sessions.map((row) => String(row.key)));
     const unlisted = [...delivered.keys()].filter((key) => !listed.has(key));
     return [...sessions, ...unlisted.map((key) => ({ key }))];
@@ -402,6 +447,7 @@ export function createWatcher({ connection, activity, turns, listeners, closeLis
             ? undefined
             : automationTitle(delivery, at ?? (yield* Clock.currentTimeMillis))) ??
           sessionTitle(session) ??
+          (delivery?.kind === "message" ? openingLine(rows, id) : undefined) ??
           agent);
       const isQuiet = session.isMain === true && isNotice(rows.find((m) => runOf(m) === id));
       announce(key, id, {

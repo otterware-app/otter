@@ -887,7 +887,7 @@ describe("what an agent delivers to Otter", () => {
     ]);
   });
 
-  it("starts a chat named for the agent for a session the gateway delivered to, with what's new, and catches up when told", async () => {
+  it("starts a chat named by the message for a session the gateway delivered to, with what's new, and catches up when told", async () => {
     const now = Date.now();
     let messages = [delivered("d-old", "Old news.", now - 2 * 24 * 60 * 60 * 1000)];
     gateway((method) => {
@@ -922,7 +922,7 @@ describe("what an agent delivers to Otter", () => {
         {
           sessionId: "agent:main:otter-mail:n-1",
           requestId: "run:delivery:d-new",
-          chat: { title: "Rowan" },
+          chat: { title: "Waiting on your approval." },
           deliveredAt: now,
           delivery: { kind: "message" },
         },
@@ -1328,7 +1328,7 @@ describe("what an agent delivers to Otter", () => {
           {
             sessionId: key,
             requestId: "run:delivery:d-far",
-            chat: { title: "Rowan" },
+            chat: { title: "Your report is ready." },
             deliveredAt: now,
             delivery: { kind: "message" },
           },

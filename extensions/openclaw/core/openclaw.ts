@@ -101,7 +101,7 @@ export function createOpenClaw(agent: AgentContext): OpenClawProvider {
     },
   });
   const session = { connection, activity, turns, listeners, closeListeners };
-  const watcher = createWatcher(session);
+  const watcher = createWatcher(session, agent);
 
   const { gateway, reset, allowFullAccess, allowOwner, hasCredentials, settingsView } = connection;
   const connect = (settings: OpenClawSettings) =>
