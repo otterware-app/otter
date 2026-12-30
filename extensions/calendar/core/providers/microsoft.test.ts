@@ -193,4 +193,54 @@ describe("Outlook's calendar delta", () => {
     expect(graph).toHaveBeenCalledTimes(2);
     expect(graph.mock.calls[1][1]).toMatch(/^\/me\/events\/series\?/);
   });
+
+  it("reads the times of a later delta, which end in Z", async () => {
+    const at = (time: string) => ({
+      dateTime: `${time}.0000000Z`,
+      timeZone: "tzone://Microsoft/Utc",
+    });
+    graph.mockResolvedValueOnce({
+      value: [
+        {
+          id: "moved",
+          type: "singleInstance",
+          subject: "Moved",
+          start: at("2026-11-23T09:00:00"),
+          end: at("2026-11-23T10:30:00"),
+        },
+        {
+          id: "off",
+          type: "singleInstance",
+          subject: "Off",
+          isAllDay: true,
+          start: at("2026-11-24T00:00:00"),
+          end: at("2026-11-25T00:00:00"),
+        },
+        {
+          ...occurrence(25),
+          start: at("2026-11-25T09:00:00"),
+          end: at("2026-11-25T09:15:00"),
+        },
+        master,
+      ],
+      "@odata.deltaLink": "next",
+    });
+    const changes = await Effect.runPromise(syncEvents(ME, "cal", { ...range, token: "/delta" }));
+    expect(changes.token).toBe("next");
+    expect(changes.events.map((e) => [e.id, e.start, e.end])).toEqual([
+      ["moved", "2026-11-23T09:00:00.000Z", "2026-11-23T10:30:00.000Z"],
+      ["off", "2026-11-24", "2026-11-25"],
+      ["series-25", "2026-11-25T09:00:00.000Z", "2026-11-25T09:15:00.000Z"],
+    ]);
+  });
+
+  it("fails on a time it can't read, rather than dropping the event", async () => {
+    graph.mockResolvedValueOnce({
+      value: [{ id: "bad", type: "singleInstance", start: { dateTime: "soon" } }],
+      "@odata.deltaLink": "next",
+    });
+    await expect(
+      Effect.runPromise(syncEvents(ME, "cal", { ...range, token: "/delta" })),
+    ).rejects.toThrow("Invalid time value");
+  });
 });
