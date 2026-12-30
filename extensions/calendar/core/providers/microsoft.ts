@@ -197,10 +197,13 @@ export const respond = Effect.fnUntraced(function* (
   return true;
 });
 
+/** Graph's UTC times carry no Z, except in the changes a delta link answers. */
+const utcTime = (dateTime: string) => new Date(dateTime.replace(/(\.\d+)?Z?$/, "Z"));
+
 function isoTime(time: ApiTime | null | undefined, allDay: boolean): string {
   if (!time?.dateTime) return "";
   if (allDay) return time.dateTime.slice(0, 10);
-  return new Date(`${time.dateTime.replace(/\.\d+$/, "")}Z`).toISOString();
+  return utcTime(time.dateTime).toISOString();
 }
 
 function toEvent(e: ApiEvent): CalendarEvent {
@@ -744,7 +747,7 @@ const scheduleAnswer = S.Struct({
   ),
 });
 const utc = (time: ApiTime | null | undefined) =>
-  time?.dateTime ? new Date(`${time.dateTime.replace(/Z$/, "")}Z`).toISOString() : "";
+  time?.dateTime ? utcTime(time.dateTime).toISOString() : "";
 
 export const schedule = Effect.fnUntraced(function* (
   accountId: string,

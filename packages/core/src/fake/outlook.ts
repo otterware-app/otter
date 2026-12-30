@@ -405,6 +405,11 @@ const graphTime = (time: number) => ({
   dateTime: new Date(time).toISOString().replace("Z", "0000"),
   timeZone: "UTC",
 });
+/** The same in the changes a calendar's delta link answers. */
+const deltaTime = (time: unknown) => ({
+  dateTime: new Date(parseTime(time)).toISOString().replace("Z", "0000Z"),
+  timeZone: "tzone://Microsoft/Utc",
+});
 /** A Graph time: UTC, or (a repeating event's) the wall clock in its zone; all-day dates stay UTC days. */
 function parseTime(time: unknown, allDay = false): number {
   const { dateTime = "", timeZone = "UTC" } = (time ?? {}) as {
@@ -1511,7 +1516,10 @@ export async function installFakeOutlook(
     calendarDeltas.set(next, ids);
     const link = new URL(req.url);
     link.searchParams.set("$deltatoken", next);
-    return ok({ value: [...items, ...removed], "@odata.deltaLink": link.toString() });
+    const value = seen
+      ? items.map((e) => ({ ...e, start: deltaTime(e.start), end: deltaTime(e.end) }))
+      : items;
+    return ok({ value: [...value, ...removed], "@odata.deltaLink": link.toString() });
   }
 
   function calendarView(box: Mailbox, req: Req): Answer {
